@@ -1,46 +1,125 @@
-import type { AppRPC } from "@grabbr/contracts/rpc";
-import { BrowserView, Updater, Utils } from "electrobun/bun";
+import {
+  type AppRPC,
+  CancelDownloadParamsSchema,
+  OpenExternalUrlParamsSchema,
+  SelectFileParamsSchema,
+  SetPreferenceParamsSchema,
+  ShowItemInFolderParamsSchema,
+  StartDownloadParamsSchema,
+} from "@grabbr/contracts/rpc";
+import type { PreferenceKey, PreferenceMap } from "@grabbr/shared/preferences";
+import { Effect, ManagedRuntime, Schema } from "effect";
+import { BrowserView } from "electrobun/main/browser-view";
 
-import { cancelDownload, startDownload } from "../services/download";
-import { clearPreferences, getPreferences, setPreference } from "../services/preferences";
-import { getVersion, updateYtdlp } from "../services/update";
+import type { AppEnvironment } from "../runtime.ts";
+import { BinarySetup } from "../services/BinarySetup.ts";
+import { DesktopBridge } from "../services/DesktopBridge.ts";
+import { DownloadManager } from "../services/DownloadManager.ts";
+import { PreferencesRepository } from "../services/PreferencesRepository.ts";
+import { YtDlpService } from "../services/YtDlpService.ts";
 
-export const rpc = BrowserView.defineRPC<AppRPC>({
-  maxRequestTime: Infinity,
-  handlers: {
-    requests: {
-      getPreferences: () => getPreferences(),
-      setPreference: ({ key, value }) => setPreference(key, value),
-      clearPreferences: () => clearPreferences(),
-      startDownload: ({ url }) => startDownload(url),
-      cancelDownload: ({ id }) => cancelDownload(id),
-      ytdlpUpdate: async () => await updateYtdlp(),
-      ytdlpVersion: async () => await getVersion(),
-      openExternalUrl: ({ url }) => {
-        Utils.openExternal(url);
+const decodeStartDownload = Schema.decodeUnknownEffect(StartDownloadParamsSchema);
+const decodeCancelDownload = Schema.decodeUnknownEffect(CancelDownloadParamsSchema);
+const decodeSelectFile = Schema.decodeUnknownEffect(SelectFileParamsSchema);
+const decodeShowItemInFolder = Schema.decodeUnknownEffect(ShowItemInFolderParamsSchema);
+const decodeOpenExternalUrl = Schema.decodeUnknownEffect(OpenExternalUrlParamsSchema);
+const decodeSetPreference = Schema.decodeUnknownEffect(SetPreferenceParamsSchema);
+
+export const createAppRpc = <E>(runtime: ManagedRuntime.ManagedRuntime<AppEnvironment, E>) =>
+  BrowserView.defineRPC<AppRPC>({
+    maxRequestTime: Infinity,
+    handlers: {
+      requests: {
+        getPreferences: () => runtime.runPromise(PreferencesRepository.use((repo) => repo.getAll)),
+
+        setPreference: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { key, value } = yield* decodeSetPreference(rawParams);
+              const repo = yield* PreferencesRepository;
+              yield* repo.set(key as PreferenceKey, value as PreferenceMap[PreferenceKey]);
+            }),
+          ),
+
+        clearPreferences: () =>
+          runtime.runPromise(PreferencesRepository.use((repo) => repo.reset())),
+
+        startDownload: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { url } = yield* decodeStartDownload(rawParams);
+              const manager = yield* DownloadManager;
+              return yield* manager.startDownload(url);
+            }),
+          ),
+
+        cancelDownload: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { id } = yield* decodeCancelDownload(rawParams);
+              const manager = yield* DownloadManager;
+              yield* manager.cancelDownload(id);
+            }),
+          ),
+
+        pauseDownload: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { id } = yield* decodeCancelDownload(rawParams);
+              const manager = yield* DownloadManager;
+              yield* manager.pauseDownload(id);
+            }),
+          ),
+
+        resumeDownload: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { id } = yield* decodeCancelDownload(rawParams);
+              const manager = yield* DownloadManager;
+              yield* manager.resumeDownload(id);
+            }),
+          ),
+
+        ytdlpUpdate: () => runtime.runPromise(YtDlpService.use((ytdlp) => ytdlp.update)),
+
+        ytdlpVersion: () => runtime.runPromise(YtDlpService.use((ytdlp) => ytdlp.getVersion)),
+
+        getBinariesStatus: () => runtime.runPromise(BinarySetup.use((setup) => setup.getStatus)),
+
+        setupFfmpeg: () => runtime.runPromise(BinarySetup.use((setup) => setup.setupFfmpeg)),
+
+        setupYtdlp: () => runtime.runPromise(BinarySetup.use((setup) => setup.setupYtDlp)),
+
+        openExternalUrl: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { url } = yield* decodeOpenExternalUrl(rawParams);
+              const bridge = yield* DesktopBridge;
+              yield* bridge.openExternalUrl(url);
+            }),
+          ),
+
+        selectFile: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { extensions } = yield* decodeSelectFile(rawParams ?? {});
+              const bridge = yield* DesktopBridge;
+              return yield* bridge.selectFile(extensions);
+            }),
+          ),
+
+        selectFolder: () => runtime.runPromise(DesktopBridge.use((bridge) => bridge.selectFolder)),
+
+        showItemInFolder: (rawParams) =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const { filePath } = yield* decodeShowItemInFolder(rawParams);
+              const bridge = yield* DesktopBridge;
+              yield* bridge.showItemInFolder(filePath);
+            }),
+          ),
+
+        applyUpdate: () => runtime.runPromise(DesktopBridge.use((bridge) => bridge.applyUpdate)),
       },
-      selectFile: async ({ extensions }) => {
-        const paths = await Utils.openFileDialog({
-          startingFolder: Utils.paths.home,
-          allowedFileTypes: extensions ? extensions.join(",") : "*",
-          canChooseFiles: true,
-          canChooseDirectory: false,
-          allowsMultipleSelection: false,
-        });
-        return paths?.[0] ?? null;
-      },
-      selectFolder: async () => {
-        const paths = await Utils.openFileDialog({
-          startingFolder: Utils.paths.home,
-          allowedFileTypes: "*",
-          canChooseFiles: false,
-          canChooseDirectory: true,
-          allowsMultipleSelection: false,
-        });
-        return paths?.[0] ?? null;
-      },
-      showItemInFolder: ({ filePath }) => Utils.showItemInFolder(filePath),
-      applyUpdate: () => Updater.applyUpdate(),
     },
-  },
-});
+  });

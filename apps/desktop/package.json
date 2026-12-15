@@ -1,25 +1,27 @@
 {
   "name": "desktop",
-  "version": "v0.2.3",
+  "version": "1.0.0",
   "private": true,
-  "type": "module",
+  "description": "Multimedia Downloader",
   "scripts": {
-    "check:types": "tsgo --noEmit",
-    "start": "turbo -F ui build && electrobun dev",
-    "dev": "electrobun dev --watch",
-    "build": "electrobun build",
-    "build:stable": "electrobun build --env=stable",
-    "build:canary": "electrobun build --env=canary",
-    "scripts:bin": "bun run scripts/pre-build/index.ts"
+    "dev": "hutch electrobun dev --watch",
+    "build": "hutch electrobun build --env=stable",
+    "build:canary": "hutch electrobun build --env=canary",
+    "start": "hutch electrobun dev",
+    "check-types": "tsrs --noEmit",
+    "test": "bun test",
+    "clean": "rm -rf .cottontail-tmp .hutch build dist artifacts"
   },
   "dependencies": {
     "@grabbr/contracts": "workspace:*",
     "@grabbr/shared": "workspace:*",
-    "electrobun": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@grabbr/config": "workspace:*",
-    "@typescript/native-preview": "catalog:",
-    "resedit-cli": "^3.1.0"
+    "@types/bun": "latest",
+    "electrobun": "^2.0.8",
+    "resedit-cli": "^3.1.1",
+    "typescript": "catalog:"
   }
 }

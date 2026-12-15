@@ -1,3 +1,7 @@
 {
-  "extends": "@grabbr/config/tsconfig.base.json"
+  "extends": "@grabbr/config/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts"]
 }

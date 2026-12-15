@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { Loading03Icon } from "@hugeicons/core-free-icons";
-  import { CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
-  import { MultiplicationSignCircleIcon } from "@hugeicons/core-free-icons";
-  import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-  import { Alert02Icon } from "@hugeicons/core-free-icons";
+  import {
+    Alert02Icon,
+    CheckmarkCircle02Icon,
+    InformationCircleIcon,
+    Loading03Icon,
+    MultiplicationSignCircleIcon,
+  } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { mode } from "mode-watcher";
   import { Toaster as Sonner, type ToasterProps as SonnerProps } from "svelte-sonner";
@@ -14,8 +16,11 @@
 <Sonner
   theme={mode.current}
   class="toaster group"
-  style="--normal-bg: var(--color-popover); --normal-text: var(--color-popover-foreground); --normal-border: var(--color-border);"
-  toastOptions={{ class: "font-sans! rounded-4xl! px-6! text-sm! select-none" }}
+  toastOptions={{
+    classes: {
+      toast: "cn-toast",
+    },
+  }}
   {...restProps}
 >
   {#snippet loadingIcon()}

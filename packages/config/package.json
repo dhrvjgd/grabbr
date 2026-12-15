@@ -1,7 +1,5 @@
 {
   "name": "@grabbr/config",
-  "private": true,
-  "devDependencies": {
-    "@typescript/native-preview": "catalog:"
-  }
+  "version": "0.0.0",
+  "private": true
 }

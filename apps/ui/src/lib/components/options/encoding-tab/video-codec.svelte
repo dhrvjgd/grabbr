@@ -1,7 +1,4 @@
 <script lang="ts">
-  import { ToggleGroup, ToggleGroupItem } from "$lib/components/ui/toggle-group";
-  import { Tooltip, TooltipContent, TooltipTrigger } from "$lib/components/ui/tooltip";
-  import { preferences } from "$lib/preferences.svelte";
   import {
     FFmpegEncoderEnum,
     FFmpegVCodecAMFEnum,
@@ -9,6 +6,9 @@
     FFmpegVCodecNVIDIAEnum,
     FFmpegVCodecQSVEnum,
   } from "@grabbr/shared/ffmpeg";
+
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import { preferences } from "#lib/preferences.svelte";
 
   const CODECS = {
     [FFmpegEncoderEnum.CPU]: [
@@ -27,39 +27,33 @@
       { label: "H264", value: FFmpegVCodecQSVEnum.H264_QSV },
       { label: "H265", value: FFmpegVCodecQSVEnum.HEVC_QSV },
     ],
-  };
+  } as const;
 
-  const vCodec = $derived(
-    preferences.data.video.custom.postProcessing.postProcessorArgs[
-      preferences.data.video.custom.postProcessing.postProcessorArgs.encoder
-    ].videoCodec,
-  );
-  const options = $derived(
-    CODECS[preferences.data.video.custom.postProcessing.postProcessorArgs.encoder],
-  );
+  const ppArgs = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs);
+  const enabled = $derived(ppArgs.enabled);
+  const activeEncoder = $derived(ppArgs.encoder);
+  const vCodec = $derived(ppArgs[activeEncoder].videoCodec);
+  const options = $derived(CODECS[activeEncoder]);
 </script>
 
-<div class="space-y-1">
-  <div class="font-medium">Video Codec</div>
+<div class="space-y-1.5">
+  <div class="font-medium" class:opacity-50={!enabled}>Video Codec</div>
   <ToggleGroup
     type="single"
+    spacing={1}
+    class="max-w-full flex-wrap"
+    disabled={!enabled}
     value={vCodec}
     onValueChange={(value) => {
-      preferences.update(
-        `video.custom.postProcessing.postProcessorArgs.${preferences.data.video.custom.postProcessing.postProcessorArgs.encoder}.videoCodec`,
+      if (!value) return;
+      void preferences.update(
+        `video.custom.postProcessing.postProcessorArgs.${activeEncoder}.videoCodec`,
         value as never,
       );
     }}
   >
-    {#each options as { label, value }}
-      <Tooltip>
-        <TooltipTrigger>
-          {#snippet child({ props })}
-            <ToggleGroupItem {...props} {value}>{label}</ToggleGroupItem>
-          {/snippet}
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
+    {#each options as { label, value } (value)}
+      <ToggleGroupItem {value}>{label}</ToggleGroupItem>
     {/each}
   </ToggleGroup>
 </div>

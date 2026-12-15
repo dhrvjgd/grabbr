@@ -1,43 +1,29 @@
-import type { ElectrobunConfig } from "electrobun/bun";
+import type { ElectrobunConfig } from "electrobun";
 
-const webBuildDir = "../ui/dist";
-const isWindows = process.platform === "win32";
-const ext = isWindows ? ".exe" : "";
+const isDev = Bun.env["ELECTROBUN_BUILD_ENV"] === "dev";
 
 export default {
   app: {
     name: "Grabbr",
     description: "Multimedia Downloader",
     identifier: "grabbr",
-    version: "0.2.3",
+    version: "0.3.0",
   },
   runtime: {
     exitOnLastWindowClosed: true,
   },
   build: {
     mainProcess: "bun",
-    useAsar: true,
-    asarUnpack: [
-      "*.node",
-      "*.dll",
-      "*.dylib",
-      "*.so",
-      `bin/ffmpeg${ext}`,
-      `bin/ffprobe${ext}`,
-      `bin/yt-dlp${ext}`,
-    ],
     bun: {
       entrypoint: "src/index.ts",
-      minify: true,
-      format: "esm",
+      minify: !isDev,
     },
+    // Media binaries (ffmpeg/ffprobe/yt-dlp) are intentionally not bundled;
+    // the first-run setup dialog downloads them into the user data folder.
     copy: {
-      [webBuildDir]: "views/mainview",
-      [`bin/ffmpeg${ext}`]: `bin/ffmpeg${ext}`,
-      [`bin/ffprobe${ext}`]: `bin/ffprobe${ext}`,
-      [`bin/yt-dlp${ext}`]: `bin/yt-dlp${ext}`,
+      dist: "views/main",
     },
-    watchIgnore: [`${webBuildDir}/**`],
+    watchIgnore: ["dist/**"],
     mac: {
       defaultRenderer: "native",
       bundleCEF: false,
@@ -47,7 +33,6 @@ export default {
         "com.apple.security.cs.allow-unsigned-executable-memory": true,
         "com.apple.security.cs.allow-dyld-environment-variables": true,
         "com.apple.security.cs.disable-library-validation": true,
-        "com.apple.security.network.client": true,
       },
     },
     linux: {
@@ -60,16 +45,12 @@ export default {
       bundleCEF: false,
       icon: "assets/icon.ico",
     },
-    // bunVersion: "1.3.14",
   },
   release: {
     baseUrl: "https://github.com/dhrvjgd/grabbr/releases/latest/download/",
     generatePatch: true,
   },
   scripts: {
-    preBuild: "scripts/pre-build/index.ts",
-    postBuild: "scripts/post-build/index.ts",
-    // postWrap: ,
-    postPackage: "scripts/post-package/index.ts",
+    postBuild: "scripts/post-build.ts",
   },
 } satisfies ElectrobunConfig;

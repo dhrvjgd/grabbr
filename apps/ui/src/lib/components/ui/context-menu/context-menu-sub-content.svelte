@@ -1,20 +1,33 @@
 <script lang="ts">
-  import { cn } from "$lib/utils.js";
   import { ContextMenu as ContextMenuPrimitive } from "bits-ui";
+  import type { ComponentProps } from "svelte";
+
+  import { cn, type WithoutChildrenOrChild } from "#lib/utils.js";
+
+  import ContextMenuPortal from "./context-menu-portal.svelte";
 
   let {
     ref = $bindable(null),
     class: className,
+    align = "start",
+    alignOffset = -3,
+    portalProps,
     ...restProps
-  }: ContextMenuPrimitive.SubContentProps = $props();
+  }: ContextMenuPrimitive.SubContentProps & {
+    portalProps?: WithoutChildrenOrChild<ComponentProps<typeof ContextMenuPortal>>;
+  } = $props();
 </script>
 
-<ContextMenuPrimitive.SubContent
-  bind:ref
-  data-slot="context-menu-sub-content"
-  class={cn(
-    "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 ring-foreground/5 dark:ring-foreground/10 bg-popover text-popover-foreground min-w-32 rounded-2xl p-1 shadow-lg ring-1 duration-100",
-    className,
-  )}
-  {...restProps}
-/>
+<ContextMenuPortal {...portalProps}>
+  <ContextMenuPrimitive.SubContent
+    bind:ref
+    data-slot="context-menu-sub-content"
+    {align}
+    {alignOffset}
+    class={cn(
+      "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 bg-popover text-popover-foreground z-50 min-w-32 origin-(--bits-context-menu-content-transform-origin) overflow-hidden rounded-lg border p-1 shadow-lg duration-100",
+      className,
+    )}
+    {...restProps}
+  />
+</ContextMenuPortal>

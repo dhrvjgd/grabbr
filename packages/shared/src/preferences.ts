@@ -1,6 +1,9 @@
+import { Schema, SchemaAST } from "effect";
+
 import {
   FFmpegACodecEnum,
   FFmpegEncoderEnum,
+  FFmpegEncoderSchema,
   FFmpegPresetAMFEnum,
   FFmpegPresetCPUEnum,
   FFmpegPresetNVENCEnum,
@@ -14,40 +17,50 @@ import {
 import type { DeepKeyOf, DeepValue } from "./utils";
 import {
   AudioFormatEnum,
+  AudioPreferencesSchema,
   AudioQualityEnum,
+  BasePreferencesSchema,
   JsRuntimesEnum,
   VideoCodecEnum,
   VideoMergeOutputFormatEnum,
-  type AudioPreferences,
-  type BasePreferences,
-  type VideoPreferences,
+  VideoPreferencesSchema,
 } from "./ytdlp";
 
-export type Preferences = {
-  type: MediaTypeEnum;
-  downloadMode: DownloadModeEnum;
-  supportedEncoders: FFmpegEncoderEnum[];
-  appVersion: string;
-  base: BasePreferences;
-  audio: AudioPreferences;
-  video: VideoPreferences;
-};
+export const MediaTypeEnum = {
+  AUDIO: "audio",
+  VIDEO: "video",
+} as const;
+export type MediaTypeEnum = (typeof MediaTypeEnum)[keyof typeof MediaTypeEnum];
+
+export const DownloadModeEnum = {
+  ASK: "ask",
+  SELECT: "select",
+} as const;
+export type DownloadModeEnum = (typeof DownloadModeEnum)[keyof typeof DownloadModeEnum];
+
+export const MediaTypeSchema = Schema.Literals([MediaTypeEnum.AUDIO, MediaTypeEnum.VIDEO]);
+export const DownloadModeSchema = Schema.Literals([DownloadModeEnum.ASK, DownloadModeEnum.SELECT]);
+
+export const PreferencesSchema = Schema.Struct({
+  type: MediaTypeSchema,
+  downloadMode: DownloadModeSchema,
+  supportedEncoders: Schema.Array(FFmpegEncoderSchema),
+  encoderDetectionError: Schema.optional(Schema.String),
+  appVersion: Schema.String,
+  base: BasePreferencesSchema,
+  audio: AudioPreferencesSchema,
+  video: VideoPreferencesSchema,
+});
+
+export type Preferences = typeof PreferencesSchema.Type;
 
 export type PreferenceMap = {
   [K in DeepKeyOf<Preferences>]: DeepValue<Preferences, K>;
 };
 
-export const enum MediaTypeEnum {
-  AUDIO = "audio",
-  VIDEO = "video",
-}
+export type PreferenceKey = keyof PreferenceMap;
 
-export const enum DownloadModeEnum {
-  ASK = "ask",
-  SELECT = "select",
-}
-
-export const DefaultPreferences: Readonly<Preferences> = {
+export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSchema)({
   type: MediaTypeEnum.AUDIO,
   downloadMode: DownloadModeEnum.ASK,
   supportedEncoders: [FFmpegEncoderEnum.CPU],
@@ -59,6 +72,7 @@ export const DefaultPreferences: Readonly<Preferences> = {
       noPart: true,
       restrictFilenames: true,
       output: "",
+      cookies: "",
     },
     videoSelection: { noPlaylist: true },
   },
@@ -121,4 +135,92 @@ export const DefaultPreferences: Readonly<Preferences> = {
       },
     },
   },
-} as const;
+});
+
+export const getByPath = (obj: unknown, path: string): unknown =>
+  path.split(".").reduce<unknown>((acc, segment) => {
+    if (acc !== null && typeof acc === "object") {
+      return (acc as Record<string, unknown>)[segment];
+    }
+    return undefined;
+  }, obj);
+
+// Deep-clone plain JSON-shaped data by traversal. Unlike structuredClone,
+// this also works on Proxy-wrapped objects (e.g. Svelte $state), which
+// structuredClone rejects with a DataCloneError.
+const clonePlain = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((item) => clonePlain(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const out: Record<string, unknown> = {};
+      for (const [key, entry] of Object.entries(value)) {
+        out[key] = clonePlain(entry);
+      }
+      return out;
+    }
+    return value;
+  }
+  return value;
+};
+
+export const withByPath = <T extends Record<string, unknown>>(
+  obj: T,
+  path: string,
+  value: unknown,
+): T => {
+  const clone = clonePlain(obj) as Record<string, unknown>;
+  const segments = path.split(".");
+  let current: Record<string, unknown> = clone;
+
+  for (let i = 0; i < segments.length - 1; i++) {
+    const key = segments[i]!;
+    const next = current[key];
+    if (next === null || typeof next !== "object" || Array.isArray(next)) {
+      current[key] = {};
+    }
+    current = current[key] as Record<string, unknown>;
+  }
+
+  const leaf = segments[segments.length - 1];
+  if (leaf !== undefined) {
+    current[leaf] = value;
+  }
+
+  return clone as T;
+};
+
+export const decodePreferences = Schema.decodeUnknownEffect(PreferencesSchema);
+
+const hasAstPath = (ast: SchemaAST.AST, segments: ReadonlyArray<string>): boolean => {
+  if (segments.length === 0) return true;
+
+  if (SchemaAST.isUnion(ast)) {
+    return ast.types.some(
+      (member) =>
+        !SchemaAST.isUndefined(member) && !SchemaAST.isNull(member) && hasAstPath(member, segments),
+    );
+  }
+
+  if (SchemaAST.isObjects(ast)) {
+    const [head, ...tail] = segments;
+    if (head === undefined) return false;
+    const prop = ast.propertySignatures.find((ps) => ps.name === head);
+    if (prop) {
+      return hasAstPath(prop.type, tail);
+    }
+    if (ast.indexSignatures.length > 0 && tail.length === 0) {
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+};
+
+export const isPreferencePath = (key: string): key is PreferenceKey => {
+  const segments = key.split(".");
+  return segments.every((s) => s.length > 0) && hasAstPath(PreferencesSchema.ast, segments);
+};

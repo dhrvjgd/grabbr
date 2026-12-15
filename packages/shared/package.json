@@ -1,26 +1,24 @@
 {
   "name": "@grabbr/shared",
+  "version": "0.0.0",
+  "private": true,
   "type": "module",
   "exports": {
-    "./ffmpeg": {
-      "types": "./src/ffmpeg.ts",
-      "import": "./src/ffmpeg.ts"
-    },
-    "./preferences": {
-      "types": "./src/preferences.ts",
-      "import": "./src/preferences.ts"
-    },
-    "./utils": {
-      "types": "./src/utils.ts",
-      "import": "./src/utils.ts"
-    },
-    "./ytdlp": {
-      "types": "./src/ytdlp.ts",
-      "import": "./src/ytdlp.ts"
-    }
+    "./ffmpeg": "./src/ffmpeg.ts",
+    "./ytdlp": "./src/ytdlp.ts",
+    "./preferences": "./src/preferences.ts",
+    "./url": "./src/url.ts",
+    "./utils": "./src/utils.ts"
+  },
+  "scripts": {
+    "check-types": "tsrs --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@grabbr/config": "workspace:*",
-    "@typescript/native-preview": "catalog:"
+    "typescript": "catalog:"
   }
 }

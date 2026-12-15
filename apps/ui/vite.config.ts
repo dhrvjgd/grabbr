@@ -1,18 +1,25 @@
-import { resolve } from "path";
+import path from "path";
 
-import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
+import { electrobunViteAliases } from "../desktop/.hutch/devkit/api/config/electrobun-vite.ts";
+
 export default defineConfig({
   resolve: {
-    alias: {
-      $lib: resolve("./src/lib"),
-    },
+    alias: [
+      { find: "#lib", replacement: path.resolve("./src/lib") },
+      ...electrobunViteAliases(path.resolve("../desktop/.hutch/devkit")),
+    ],
   },
-  build: { cssMinify: "lightningcss", ssr: false },
-  appType: "spa",
-  server: { port: 5174, strictPort: true },
-  preview: { port: 5174, strictPort: true },
-  plugins: [tailwindcss({ optimize: { minify: true } }), svelte()],
+  build: { outDir: "../desktop/dist", emptyOutDir: true },
+  plugins: [
+    tailwindcss({ optimize: { minify: true } }),
+    svelte({
+      configFile: false,
+      preprocess: vitePreprocess(),
+      compilerOptions: { runes: true },
+    }),
+  ],
 });

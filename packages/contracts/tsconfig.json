@@ -1,3 +1,13 @@
 {
-  "extends": "@grabbr/config/tsconfig.base.json"
+  "extends": "@grabbr/config/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "electrobun/rpc": ["../../apps/desktop/.hutch/devkit/api/shared/rpc.ts"],
+      "electrobun/updater-types": [
+        "../../apps/desktop/.hutch/devkit/api/sdks/main/core/UpdaterTypes.ts"
+      ]
+    }
+  },
+  "include": ["src/**/*.ts"]
 }

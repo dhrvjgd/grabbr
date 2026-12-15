@@ -1,124 +1,135 @@
 <script lang="ts">
-  import { preferences } from "$lib/preferences.svelte";
-  import { rpc } from "$lib/rpc";
   import { DownloadModeEnum } from "@grabbr/shared/preferences";
-  import {
-    Folder01Icon,
-    HelpCircleIcon,
-    Moon02Icon,
-    Sun03Icon,
-    Tick02Icon,
-  } from "@hugeicons/core-free-icons";
+  import { Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { mode, setMode } from "mode-watcher";
+  import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
 
-  import { Button } from "../ui/button";
-  import { Card, CardContent } from "../ui/card";
-  import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
-  import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
+  import { Button } from "#lib/components/ui/button";
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import { Tooltip, TooltipContent, TooltipTrigger } from "#lib/components/ui/tooltip";
+  import { preferences } from "#lib/preferences.svelte";
+  import { rpc } from "#lib/rpc";
 
   let prefReset = $state(false);
+  let resetTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const { downloadMode, base } = $derived(preferences.data);
+  onDestroy(() => {
+    clearTimeout(resetTimer);
+  });
+
+  const downloadMode = $derived(preferences.data.downloadMode);
+  const outputDir = $derived(preferences.data.base.filesystem.output);
+  const activeDownloadMode = $derived(
+    downloadMode === DownloadModeEnum.SELECT && outputDir
+      ? DownloadModeEnum.SELECT
+      : DownloadModeEnum.ASK,
+  );
+
+  const folderLabel = (dir: string): string => {
+    const name = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+    return name.length > 18 ? `${name.slice(0, 18)}...` : name;
+  };
 
   const selectDownloadDirectory = async () => {
-    const selectedPath = await rpc.request.selectFolder();
-    if (selectedPath) {
-      preferences.update("base.filesystem.output", selectedPath);
-      if (downloadMode !== DownloadModeEnum.SELECT) {
-        preferences.update("downloadMode", DownloadModeEnum.SELECT);
+    try {
+      const selectedPath = await rpc.request.selectFolder();
+      if (selectedPath) {
+        await preferences.update("base.filesystem.output", selectedPath);
+        if (downloadMode !== DownloadModeEnum.SELECT) {
+          await preferences.update("downloadMode", DownloadModeEnum.SELECT);
+        }
+        toast.success("Download Location Selected");
       }
-      toast.success("Download Location Selected");
+    } catch {
+      toast.error("Failed to select download location");
     }
   };
 
   const resetPreferences = async () => {
-    prefReset = true;
-    await rpc.request.clearPreferences();
-    await preferences.reload();
-    setTimeout(() => {
+    try {
+      clearTimeout(resetTimer);
+      await rpc.request.clearPreferences();
+      await preferences.reload();
+      prefReset = true;
+      resetTimer = setTimeout(() => {
+        prefReset = false;
+      }, 4000);
+    } catch {
       prefReset = false;
-    }, 6000);
+      toast.error("Failed to reset preferences");
+    }
   };
 </script>
 
-<Card class="h-full">
-  <CardContent class="space-y-6">
-    <div class="space-y-1">
-      <div class="font-medium">Theme</div>
+<div class="space-y-4">
+  <div class="space-y-1.5">
+    <div class="font-medium">Theme</div>
+    <ToggleGroup
+      type="single"
+      spacing={1}
+      class="max-w-full flex-wrap"
+      value={mode.current}
+      onValueChange={(value) => {
+        if (!value) return;
+        setMode(value as "light" | "dark");
+      }}
+    >
+      <ToggleGroupItem value="light">Light</ToggleGroupItem>
+      <ToggleGroupItem value="dark">Dark</ToggleGroupItem>
+    </ToggleGroup>
+  </div>
+  <div class="space-y-1.5">
+    <div class="font-medium">Download Directory</div>
+    <div class="flex flex-wrap items-center gap-2">
       <ToggleGroup
         type="single"
-        value={mode.current}
-        onValueChange={(value) => {
-          setMode(value as "light" | "dark");
-        }}
-      >
-        <ToggleGroupItem value="light">
-          <HugeiconsIcon icon={Sun03Icon} /> Light
-        </ToggleGroupItem>
-        <ToggleGroupItem value="dark">
-          <HugeiconsIcon icon={Moon02Icon} class="size-3.5" /> Dark
-        </ToggleGroupItem>
-      </ToggleGroup>
-    </div>
-    <div class="space-y-1">
-      <div class="font-medium">Download Directory</div>
-      <div class="flex items-center gap-2">
-        <ToggleGroup
-          type="single"
-          value={downloadMode}
-          onValueChange={(value) => {
+        spacing={1}
+        class="max-w-full flex-wrap"
+        bind:value={
+          () => activeDownloadMode,
+          (value) => {
+            if (typeof value !== "string" || !value) return;
             if (value === DownloadModeEnum.SELECT) {
-              selectDownloadDirectory();
+              void selectDownloadDirectory();
             } else {
-              preferences.update("downloadMode", value as DownloadModeEnum);
+              void preferences.update("downloadMode", value as DownloadModeEnum);
             }
-          }}
-        >
-          <ToggleGroupItem value={DownloadModeEnum.ASK}>
-            <HugeiconsIcon icon={HelpCircleIcon} /> Ask Each Time
-          </ToggleGroupItem>
-          {#if downloadMode === DownloadModeEnum.SELECT}
-            <Tooltip>
-              <TooltipTrigger>
-                {#snippet child({ props })}
-                  <ToggleGroupItem value={DownloadModeEnum.SELECT}>
-                    <HugeiconsIcon icon={Folder01Icon} class="mr-0.5" />
-                    {base.filesystem.output.length > 15
-                      ? `${base.filesystem.output.slice(0, 15)}...`
-                      : base.filesystem.output}
-                  </ToggleGroupItem>
-                {/snippet}
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>{base.filesystem.output}</p>
-              </TooltipContent>
-            </Tooltip>
-          {:else}
-            <ToggleGroupItem value={DownloadModeEnum.SELECT}>
-              <HugeiconsIcon icon={Folder01Icon} />
-              Select
-            </ToggleGroupItem>
-          {/if}
-        </ToggleGroup>
-        {#if downloadMode === DownloadModeEnum.SELECT}
-          <Button onclick={selectDownloadDirectory}>Change</Button>
-        {/if}
-      </div>
-    </div>
-    <div class="space-y-1">
-      <div class="font-medium">Reset Options</div>
-      <Button onclick={resetPreferences} disabled={prefReset}>
-        {#if !prefReset}
-          Reset
+          }
+        }
+      >
+        <ToggleGroupItem value={DownloadModeEnum.ASK}>Ask Each Time</ToggleGroupItem>
+        {#if downloadMode === DownloadModeEnum.SELECT && outputDir}
+          <Tooltip>
+            <TooltipTrigger>
+              {#snippet child({ props })}
+                <ToggleGroupItem {...props} value={DownloadModeEnum.SELECT}>
+                  {folderLabel(outputDir)}
+                </ToggleGroupItem>
+              {/snippet}
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>{outputDir}</p>
+            </TooltipContent>
+          </Tooltip>
         {:else}
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} />
+          <ToggleGroupItem value={DownloadModeEnum.SELECT}>Select</ToggleGroupItem>
         {/if}
-      </Button>
+      </ToggleGroup>
+      {#if downloadMode === DownloadModeEnum.SELECT && outputDir}
+        <Button variant="outline" onclick={selectDownloadDirectory}>Change</Button>
+      {/if}
     </div>
-    <div class="text-muted-foreground absolute right-12 bottom-10 text-xs font-medium">
-      v{preferences.data.appVersion}
-    </div>
-  </CardContent>
-</Card>
+  </div>
+  <div class="space-y-1.5">
+    <div class="font-medium">Reset Options</div>
+    <Button variant="outline" onclick={resetPreferences} disabled={prefReset}>
+      {#if !prefReset}
+        Reset
+      {:else}
+        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} /> Reset
+      {/if}
+    </Button>
+  </div>
+</div>

@@ -1,85 +1,39 @@
 <script lang="ts">
-  import { ToggleGroup, ToggleGroupItem } from "$lib/components/ui/toggle-group";
-  import { Tooltip, TooltipContent, TooltipTrigger } from "$lib/components/ui/tooltip";
-  import { preferences } from "$lib/preferences.svelte";
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import { preferences } from "#lib/preferences.svelte";
 
   const QUALITIES = [
-    {
-      value: "bv+ba/best",
-      name: "Peak",
-      content: "Peak available",
-    },
-    {
-      value: "bv[height<=4320]+ba/best",
-      name: "4320p",
-      content: "UHD (8K)",
-    },
-    {
-      value: "bv[height<=2160]+ba/best",
-      name: "2160p",
-      content: "UHD (4K)",
-    },
-    {
-      value: "bv[height<=1440]+ba/best",
-      name: "1440p",
-      content: "QHD",
-    },
-    {
-      value: "bv[height<=1080]+ba/best",
-      name: "1080p",
-      content: "FHD",
-    },
-    {
-      value: "bv[height<=720]+ba/best",
-      name: "720p",
-      content: "HD",
-    },
-    {
-      value: "bv[height<=480]+ba/best",
-      name: "480p",
-      content: "SD",
-    },
-    {
-      value: "bv[height<=360]+ba/best",
-      name: "360p",
-      content: "SD",
-    },
-    {
-      value: "bv[height<=240]+ba/best",
-      name: "240p",
-      content: "Low",
-    },
-    {
-      value: "bv[height<=144]+ba/best",
-      name: "144p",
-      content: "Very Low",
-    },
-  ];
+    { value: "bv+ba/best", name: "Best" },
+    { value: "bv[height<=4320]+ba/best", name: "8K" },
+    { value: "bv[height<=2160]+ba/best", name: "4K" },
+    { value: "bv[height<=1440]+ba/best", name: "2K" },
+    { value: "bv[height<=1080]+ba/best", name: "1080p" },
+    { value: "bv[height<=720]+ba/best", name: "720p" },
+    { value: "bv[height<=480]+ba/best", name: "480p" },
+    { value: "bv[height<=360]+ba/best", name: "360p" },
+    { value: "bv[height<=240]+ba/best", name: "240p" },
+    { value: "bv[height<=144]+ba/best", name: "144p" },
+  ] as const;
 
-  const { format } = $derived(preferences.data.video.custom.videoFormat);
-
+  const format = $derived(preferences.data.video.custom.videoFormat.format);
   const isBest = $derived(preferences.data.video.preset === "best");
 </script>
 
-<div class="space-y-1">
-  <div class={`${isBest && "opacity-50"} font-medium`}>Quality</div>
+<div class="space-y-1.5">
+  <div class="font-medium" class:opacity-50={isBest}>Quality</div>
   <ToggleGroup
     type="single"
+    spacing={1}
+    class="max-w-full flex-wrap"
     disabled={isBest}
     value={format}
     onValueChange={(value) => {
-      preferences.update("video.custom.videoFormat.format", value);
+      if (!value) return;
+      void preferences.update("video.custom.videoFormat.format", value);
     }}
   >
-    {#each QUALITIES as quality}
-      <Tooltip>
-        <TooltipTrigger>
-          {#snippet child({ props })}
-            <ToggleGroupItem {...props} value={quality.value}>{quality.name}</ToggleGroupItem>
-          {/snippet}
-        </TooltipTrigger>
-        <TooltipContent>{quality.content}</TooltipContent>
-      </Tooltip>
+    {#each QUALITIES as quality (quality.value)}
+      <ToggleGroupItem value={quality.value}>{quality.name}</ToggleGroupItem>
     {/each}
   </ToggleGroup>
 </div>

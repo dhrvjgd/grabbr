@@ -1,17 +1,14 @@
 <script lang="ts">
-  import Footer from "$lib/components/footer.svelte";
-  import Header from "$lib/components/header.svelte";
-
   import "../app.css";
+  import favicon from "#lib/assets/favicon.svg";
 
-  const { children } = $props();
+  import type { LayoutProps } from "./$types";
+
+  let { children }: LayoutProps = $props();
 </script>
 
 <svelte:head>
-  <title>Grabbr</title>
+  <link rel="icon" href={favicon} />
 </svelte:head>
 
-<div class="from-background fixed inset-0 -z-10 bg-linear-to-b to-amber-700"></div>
-<Header />
 {@render children()}
-<Footer />

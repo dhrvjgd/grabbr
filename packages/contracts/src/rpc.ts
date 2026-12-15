@@ -1,5 +1,112 @@
 import type { PreferenceMap, Preferences } from "@grabbr/shared/preferences";
-import type { RPCSchema, UpdateStatusType } from "electrobun/bun";
+import { Schema } from "effect";
+import type { RPCSchema } from "electrobun/rpc";
+import type { UpdateStatusType } from "electrobun/updater-types";
+
+export const StartDownloadParamsSchema = Schema.Struct({
+  url: Schema.String,
+});
+export type StartDownloadParams = typeof StartDownloadParamsSchema.Type;
+
+export const CancelDownloadParamsSchema = Schema.Struct({
+  id: Schema.String,
+});
+export type CancelDownloadParams = typeof CancelDownloadParamsSchema.Type;
+
+export const SelectFileParamsSchema = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  extensions: Schema.optional(Schema.Array(Schema.String)),
+});
+export type SelectFileParams = typeof SelectFileParamsSchema.Type;
+
+export const ShowItemInFolderParamsSchema = Schema.Struct({
+  filePath: Schema.String,
+});
+export type ShowItemInFolderParams = typeof ShowItemInFolderParamsSchema.Type;
+
+export const OpenExternalUrlParamsSchema = Schema.Struct({
+  url: Schema.String,
+});
+export type OpenExternalUrlParams = typeof OpenExternalUrlParamsSchema.Type;
+
+export const SetPreferenceParamsSchema = Schema.Struct({
+  key: Schema.String,
+  value: Schema.Unknown,
+});
+
+export const BinariesStatusSchema = Schema.Struct({
+  ffmpeg: Schema.Boolean,
+  ytDlp: Schema.Boolean,
+});
+export type BinariesStatus = typeof BinariesStatusSchema.Type;
+
+export const BinarySetupProgressPayloadSchema = Schema.Struct({
+  binary: Schema.Literals(["ffmpeg", "yt-dlp"]),
+  phase: Schema.Literals(["downloading", "installing"]),
+  downloadedBytes: Schema.Number,
+  totalBytes: Schema.optional(Schema.Number),
+});
+export type BinarySetupProgressPayload = typeof BinarySetupProgressPayloadSchema.Type;
+
+export const YtdlpUpdateResultSchema = Schema.Struct({
+  alreadyLatest: Schema.Boolean,
+  version: Schema.String,
+});
+export type YtdlpUpdateResult = typeof YtdlpUpdateResultSchema.Type;
+
+export const DownloadInitPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  url: Schema.String,
+});
+export type DownloadInitPayload = typeof DownloadInitPayloadSchema.Type;
+
+export const DownloadStartPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  thumbnail: Schema.optional(Schema.String),
+  duration: Schema.optional(Schema.Number),
+  totalBytes: Schema.optional(Schema.Number),
+});
+export type DownloadStartPayload = typeof DownloadStartPayloadSchema.Type;
+
+export const DownloadProgressPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  downloadedBytes: Schema.Number,
+  totalBytesEstimate: Schema.optional(Schema.Number),
+  speed: Schema.optional(Schema.Number),
+  eta: Schema.optional(Schema.Number),
+});
+export type DownloadProgressPayload = typeof DownloadProgressPayloadSchema.Type;
+
+export const DownloadPausedPayloadSchema = Schema.Struct({
+  id: Schema.String,
+});
+export type DownloadPausedPayload = typeof DownloadPausedPayloadSchema.Type;
+
+export const DownloadResumedPayloadSchema = Schema.Struct({
+  id: Schema.String,
+});
+export type DownloadResumedPayload = typeof DownloadResumedPayloadSchema.Type;
+
+export const DownloadCompletePayloadSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  filePath: Schema.String,
+});
+export type DownloadCompletePayload = typeof DownloadCompletePayloadSchema.Type;
+
+export const DownloadErrorPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  msg: Schema.String,
+});
+export type DownloadErrorPayload = typeof DownloadErrorPayloadSchema.Type;
+
+export const DownloadCancelPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+});
+export type DownloadCancelPayload = typeof DownloadCancelPayloadSchema.Type;
 
 export type AppRPC = {
   bun: RPCSchema<{
@@ -10,15 +117,19 @@ export type AppRPC = {
       };
 
       startDownload: {
-        params: {
-          url: string;
-        };
-        response: void;
+        params: StartDownloadParams;
+        response: string;
       };
       cancelDownload: {
-        params: {
-          id: string;
-        };
+        params: CancelDownloadParams;
+        response: void;
+      };
+      pauseDownload: {
+        params: CancelDownloadParams;
+        response: void;
+      };
+      resumeDownload: {
+        params: CancelDownloadParams;
         response: void;
       };
 
@@ -27,22 +138,15 @@ export type AppRPC = {
         response: string | null;
       };
       selectFile: {
-        params: {
-          name?: string;
-          extensions?: string[];
-        };
+        params: SelectFileParams;
         response: string | null;
       };
       showItemInFolder: {
-        params: {
-          filePath: string;
-        };
+        params: ShowItemInFolderParams;
         response: void;
       };
       openExternalUrl: {
-        params: {
-          url: string;
-        };
+        params: OpenExternalUrlParams;
         response: void;
       };
 
@@ -64,11 +168,24 @@ export type AppRPC = {
 
       ytdlpUpdate: {
         params: void;
-        response: Promise<{ alreadyLatest: boolean; version: string }>;
+        response: YtdlpUpdateResult;
       };
       ytdlpVersion: {
         params: void;
-        response: Promise<string>;
+        response: string;
+      };
+
+      getBinariesStatus: {
+        params: void;
+        response: BinariesStatus;
+      };
+      setupFfmpeg: {
+        params: void;
+        response: void;
+      };
+      setupYtdlp: {
+        params: void;
+        response: void;
       };
     };
   }>;
@@ -76,27 +193,16 @@ export type AppRPC = {
     messages: {
       updateStatus: UpdateStatusType;
 
-      downloadInit: {
-        id: string;
-      };
-      downloadStart: {
-        id: string;
-        name: string;
-      };
-      downloadComplete: {
-        id: string;
-        name: string;
-        filePath: string;
-      };
-      downloadError: {
-        id: string;
-        name: string;
-        msg: string;
-      };
-      downloadCancel: {
-        id: string;
-        name: string;
-      };
+      binarySetupProgress: BinarySetupProgressPayload;
+
+      downloadInit: DownloadInitPayload;
+      downloadStart: DownloadStartPayload;
+      downloadProgress: DownloadProgressPayload;
+      downloadPaused: DownloadPausedPayload;
+      downloadResumed: DownloadResumedPayload;
+      downloadComplete: DownloadCompletePayload;
+      downloadError: DownloadErrorPayload;
+      downloadCancel: DownloadCancelPayload;
     };
   }>;
 };
