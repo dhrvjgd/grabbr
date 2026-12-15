@@ -3,13 +3,18 @@ name: Build/Release Grabbr
 on:
   push:
     tags:
-      - v*.*.*
+      - "v*.*.*"
+
+permissions:
+  contents: write
 
 jobs:
-  release:
+  build:
+    name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
 
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-latest]
 
@@ -22,18 +27,66 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install Dependencies
-        run: bun install
+      - name: Install Hutch CLI (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh
+          echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
 
-      - name: Build
-        run: bun run build:desktop:stable
+      - name: Install Hutch CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & ([scriptblock]::Create((irm https://hutch.blackboard.sh/hutch/install.ps1))) -NoModifyPath
+          $hutchBin = Join-Path $HOME ".hutch\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $hutchBin
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Prepare Electrobun devkit
+        working-directory: apps/desktop
+        run: hutch electrobun prepare
+
+      - name: Typecheck
+        run: bun run check-types
         env:
           TURBO_TELEMETRY_DISABLED: 1
+
+      - name: Run Tests
+        if: runner.os != 'Windows'
+        run: bun run test
+        env:
+          TURBO_TELEMETRY_DISABLED: 1
+
+      - name: Build
+        run: bun run build --filter=desktop
+        env:
+          TURBO_TELEMETRY_DISABLED: 1
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: grabbr-${{ matrix.os }}
+          path: apps/desktop/artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Create Draft Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-artifacts
+          merge-multiple: true
 
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
           draft: true
-          files: apps/desktop/artifacts/*
+          files: release-artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

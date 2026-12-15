@@ -2,11 +2,11 @@
   import { tv, type VariantProps } from "tailwind-variants";
 
   export const tabsListVariants = tv({
-    base: "rounded-2xl p-[3px] group-data-horizontal/tabs:h-8 group-data-vertical/tabs:p-1 data-[variant=line]:rounded-none group/tabs-list text-muted-foreground inline-flex w-fit items-center justify-center group-data-[orientation=vertical]/tabs:h-fit group-data-[orientation=vertical]/tabs:flex-col",
+    base: "group/tabs-list text-muted-foreground inline-flex w-fit items-center justify-center rounded-lg p-[3px] group-data-horizontal/tabs:h-8 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none",
     variants: {
       variant: {
-        default: "cn-tabs-list-variant-default bg-muted",
-        line: "cn-tabs-list-variant-line gap-1 bg-transparent",
+        default: "bg-muted",
+        line: "gap-1 bg-transparent",
       },
     },
     defaultVariants: {
@@ -18,8 +18,9 @@
 </script>
 
 <script lang="ts">
-  import { cn } from "$lib/utils.js";
   import { Tabs as TabsPrimitive } from "bits-ui";
+
+  import { cn } from "#lib/utils.js";
 
   let {
     ref = $bindable(null),

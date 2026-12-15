@@ -1,6 +1,6 @@
 import { AudioFormatEnum, AudioQualityEnum } from "@grabbr/shared/ytdlp";
 
-export const formats = [
+export const AUDIO_FORMATS = [
   {
     value: AudioFormatEnum.FLAC,
     name: "FLAC",
@@ -28,7 +28,7 @@ export const formats = [
   {
     value: AudioFormatEnum.OPUS,
     name: "OPUS",
-    fullName: "OPUS",
+    fullName: "Opus Audio Codec",
     size: "Very Small",
     quality: "Very High",
     compatibility: "Good",
@@ -59,37 +59,16 @@ export const formats = [
   },
 ] as const;
 
-export const QUALITIES: { value: AudioQualityEnum; name: string }[] = [
-  {
-    value: AudioQualityEnum["320K"],
-    name: "320K",
-  },
-  {
-    value: AudioQualityEnum["256K"],
-    name: "256K",
-  },
-  {
-    value: AudioQualityEnum["224K"],
-    name: "224K",
-  },
-  {
-    value: AudioQualityEnum["192K"],
-    name: "192K",
-  },
-  {
-    value: AudioQualityEnum["160K"],
-    name: "160K",
-  },
-  {
-    value: AudioQualityEnum["128K"],
-    name: "128K",
-  },
-  {
-    value: AudioQualityEnum["96K"],
-    name: "96K",
-  },
-  {
-    value: AudioQualityEnum["64K"],
-    name: "64K",
-  },
-] as const;
+export const AUDIO_QUALITIES: readonly {
+  readonly value: AudioQualityEnum;
+  readonly name: string;
+}[] = [
+  { value: AudioQualityEnum["320K"], name: "320K" },
+  { value: AudioQualityEnum["256K"], name: "256K" },
+  { value: AudioQualityEnum["224K"], name: "224K" },
+  { value: AudioQualityEnum["192K"], name: "192K" },
+  { value: AudioQualityEnum["160K"], name: "160K" },
+  { value: AudioQualityEnum["128K"], name: "128K" },
+  { value: AudioQualityEnum["96K"], name: "96K" },
+  { value: AudioQualityEnum["64K"], name: "64K" },
+];

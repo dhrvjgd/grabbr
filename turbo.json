@@ -1,45 +1,31 @@
 {
-  "$schema": "https://turbo.build/schema.json",
+  "$schema": "https://turborepo.dev/schema.json",
   "ui": "tui",
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**", ".svelte-kit/**", "build/**"]
-    },
-    "build:ui": {
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**", ".svelte-kit/**"]
-    },
-    "build:web": {
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".vercel/**", ".svelte-kit/**"]
+      "outputs": ["dist/**"]
     },
     "desktop#build": {
-      "dependsOn": ["ui#build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**", ".svelte-kit/**", "build/**"]
+      "dependsOn": ["^build", "ui#build"],
+      "outputs": ["build/**", "artifacts/**"]
     },
-    "desktop#build:stable": {
-      "dependsOn": ["ui#build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**", ".svelte-kit/**", "build/**"]
-    },
-    "desktop#build:canary": {
-      "dependsOn": ["ui#build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["dist/**", ".svelte-kit/**", "build/**"]
-    },
-    "check:types": {
+    "clean": {
+      "dependsOn": ["^clean"],
       "cache": false
+    },
+    "lint": {
+      "dependsOn": ["^lint"]
+    },
+    "check-types": {
+      "dependsOn": ["^check-types"]
+    },
+    "test": {
+      "dependsOn": ["^build"]
     },
     "dev": {
       "cache": false,
       "persistent": true
-    },
-    "scripts:bin": {
-      "cache": false,
-      "outputs": ["bin/**"]
     }
   }
 }

@@ -1,7 +1,8 @@
 <script lang="ts" module>
-  import { toggleVariants } from "$lib/components/ui/toggle/index.js";
   import { getContext, setContext } from "svelte";
   import type { VariantProps } from "tailwind-variants";
+
+  import { toggleVariants } from "#lib/components/ui/toggle/index.js";
 
   type ToggleVariants = VariantProps<typeof toggleVariants>;
 
@@ -20,8 +21,9 @@
 </script>
 
 <script lang="ts">
-  import { cn } from "$lib/utils.js";
   import { ToggleGroup as ToggleGroupPrimitive } from "bits-ui";
+
+  import { cn } from "#lib/utils.js";
 
   let {
     ref = $bindable(null),
@@ -52,26 +54,6 @@
       return orientation;
     },
   });
-
-  $effect(() => {
-    if (!ref) return;
-
-    const preventDeselect = (e: Event) => {
-      const item = (e.target as HTMLElement).closest(
-        "[data-toggle-group-item]",
-      ) as HTMLElement | null;
-      if (!item || item.dataset.state !== "on") return;
-
-      // block the click only when this would empty the selection.
-      // For type="single": value is a string — any click on the selected item empties it.
-      // For type="multiple": only block when this is the last selected item.
-      const wouldEmpty = Array.isArray(value) ? value.length <= 1 : Boolean(value);
-      if (wouldEmpty) e.stopPropagation();
-    };
-
-    ref.addEventListener("click", preventDeselect, { capture: true });
-    return () => ref?.removeEventListener("click", preventDeselect, { capture: true });
-  });
 </script>
 
 <!--
@@ -88,7 +70,7 @@ get along, so we shut typescript up by casting `value` to `never`.
   data-spacing={spacing}
   style={`--gap: ${spacing}`}
   class={cn(
-    "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] data-vertical:flex-col data-vertical:items-stretch data-[spacing=0]:data-[variant=outline]:rounded-2xl",
+    "group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-vertical:flex-col data-vertical:items-stretch data-[size=sm]:rounded-[min(var(--radius-md),10px)]",
     className,
   )}
   {...restProps}

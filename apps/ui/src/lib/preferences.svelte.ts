@@ -1,43 +1,70 @@
-import { rpc } from "$lib/rpc";
 import {
   DefaultPreferences,
+  type PreferenceKey,
   type PreferenceMap,
   type Preferences,
+  withByPath,
 } from "@grabbr/shared/preferences";
+import { Effect } from "effect";
 import { toast } from "svelte-sonner";
+
+import { rpc } from "#lib/rpc";
 
 class PreferencesState {
   data = $state<Preferences>(DefaultPreferences);
   loading = $state(true);
 
-  async load() {
-    try {
-      const savedPreferences = await rpc.request.getPreferences();
-      this.data = savedPreferences;
-    } catch {
-      toast.error("Failed to load preferences");
-    } finally {
-      this.loading = false;
-    }
+  async load(): Promise<void> {
+    await Effect.runPromise(
+      Effect.tryPromise({
+        try: () => rpc.request.getPreferences(),
+        catch: (error) => error,
+      }).pipe(
+        Effect.tap((saved) =>
+          Effect.sync(() => {
+            this.data = saved;
+          }),
+        ),
+        Effect.catch(() =>
+          Effect.sync(() => {
+            toast.error("Failed to load preferences");
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.loading = false;
+          }),
+        ),
+      ),
+    );
   }
 
-  async reload() {
+  async reload(): Promise<void> {
     await this.load();
   }
 
-  update<K extends keyof PreferenceMap>(key: K, value: PreferenceMap[K]) {
-    rpc.request.setPreference({ key, value });
-
-    const parts = key.split(".");
-    const last = parts.pop()!;
-
-    let current: any = this.data;
-
-    for (const part of parts) {
-      current = current[part];
+  async update<K extends PreferenceKey>(key: K, value: PreferenceMap[K]): Promise<void> {
+    const previous = this.data;
+    try {
+      this.data = withByPath(this.data, key, value);
+    } catch {
+      toast.error("Failed to save preference");
+      return;
     }
 
-    current[last] = value;
+    await Effect.runPromise(
+      Effect.tryPromise({
+        try: () => rpc.request.setPreference({ key, value }),
+        catch: (error) => error,
+      }).pipe(
+        Effect.catch(() =>
+          Effect.sync(() => {
+            this.data = previous;
+            toast.error("Failed to save preference");
+          }),
+        ),
+      ),
+    );
   }
 }
 

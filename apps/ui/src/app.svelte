@@ -1,32 +1,68 @@
 <script lang="ts">
-  import InputUrl from "$lib/components/input-url.svelte";
-  import Options from "$lib/components/options/index.svelte";
-  import Type from "$lib/components/type.svelte";
-  import { Button } from "$lib/components/ui/button";
-  import { Toaster } from "$lib/components/ui/sonner";
-  import { Spinner } from "$lib/components/ui/spinner";
-  import { TooltipProvider } from "$lib/components/ui/tooltip";
-  import { registerListeners } from "$lib/listeners/index";
-  import { preferences } from "$lib/preferences.svelte";
-  import { rpc } from "$lib/rpc";
-  import { isValidUrl } from "@grabbr/shared/utils";
-  import { Download } from "@hugeicons/core-free-icons";
+  import { MediaTypeEnum } from "@grabbr/shared/preferences";
+  import { isValidUrl } from "@grabbr/shared/url";
+  import { FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ModeWatcher } from "mode-watcher";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
 
-  onMount(async () => {
-    document.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
+  import DownloadsList from "#lib/components/downloads-list.svelte";
+  import InputUrl from "#lib/components/input-url.svelte";
+  import OptionsPill, { type PillSection } from "#lib/components/options-pill.svelte";
+  import SetupDialog from "#lib/components/setup-dialog.svelte";
+  import { Button } from "#lib/components/ui/button";
+  import { Toaster } from "#lib/components/ui/sonner";
+  import { Spinner } from "#lib/components/ui/spinner";
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import {
+    Tooltip,
+    TooltipContent,
+    TooltipProvider,
+    TooltipTrigger,
+  } from "#lib/components/ui/tooltip";
+  import {
+    downloads,
+    ensureOutputDirectory,
+    sourceForUrl,
+    summaryForPreferences,
+  } from "#lib/downloads.svelte";
+  import { registerListeners } from "#lib/listeners";
+  import { preferences } from "#lib/preferences.svelte";
+  import { rpc } from "#lib/rpc";
+
+  onMount(() => {
+    const preventContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+    };
+    document.addEventListener("contextmenu", preventContextMenu);
+    const unregisterListeners = registerListeners();
+    void preferences.load().then(() => {
+      activeSection = preferences.data.type;
     });
-    registerListeners();
-    await preferences.load();
+    void (async () => {
+      try {
+        const status = await rpc.request.getBinariesStatus();
+        binariesReady = status.ffmpeg && status.ytDlp;
+      } catch {
+        binariesReady = false;
+      } finally {
+        binariesChecked = true;
+      }
+    })();
+
+    return () => {
+      document.removeEventListener("contextmenu", preventContextMenu);
+      unregisterListeners();
+    };
   });
 
   let url = $state("");
+  let binariesReady = $state(false);
+  let binariesChecked = $state(false);
+  let activeSection = $state<PillSection>("audio");
 
-  const startDownload = async () => {
+  const addDownload = async () => {
     try {
       const normalizedUrl = url.trim();
       if (!isValidUrl(normalizedUrl)) {
@@ -34,56 +70,94 @@
         return;
       }
 
-      const { downloadMode, base } = preferences.data;
-      switch (downloadMode) {
-        case "ask": {
-          const selectedPath = await rpc.request.selectFolder();
-          if (!selectedPath) {
-            return;
-          } else {
-            preferences.update("base.filesystem.output", selectedPath);
-          }
-          break;
-        }
-
-        case "select": {
-          if (base.filesystem.output.length < 1) {
-            toast.error("Download location not set", { richColors: true });
-            return;
-          }
-        }
+      if (!(await ensureOutputDirectory(true))) {
+        return;
       }
 
-      rpc.request.startDownload({ url: normalizedUrl });
+      const mediaType = preferences.data.type;
+      const summary = summaryForPreferences(preferences.data);
+      const id = await rpc.request.startDownload({ url: normalizedUrl });
+      downloads.add({
+        id,
+        url: normalizedUrl,
+        title: normalizedUrl,
+        status: downloads.activeCountExcluding(id) >= 3 ? "waiting" : "downloading",
+        mediaType,
+        source: sourceForUrl(normalizedUrl),
+        summary,
+        downloadedBytes: 0,
+        vertical: false,
+      });
+      url = "";
     } catch {
       toast.error("Something went wrong", { richColors: true });
-    } finally {
-      url = "";
     }
   };
 </script>
 
 <ModeWatcher defaultMode="dark" />
 <Toaster />
-{#if preferences.loading}
+{#if preferences.loading || !binariesChecked}
   <div class="flex min-h-dvh flex-col items-center justify-center">
     <Spinner />
   </div>
+{:else if !binariesReady}
+  <SetupDialog
+    onReady={() => {
+      binariesReady = true;
+    }}
+  />
 {:else}
   <TooltipProvider>
-    <div class="flex h-dvh flex-col items-center justify-center">
-      <div class="w-xs space-y-2 sm:w-xl md:w-2xl">
-        <InputUrl bind:url />
-        <div class="flex w-full justify-between">
-          <div class="flex gap-2">
-            <Type />
-            <Options />
+    <div class="relative flex h-dvh flex-col">
+      <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-28">
+        <div class="flex items-center gap-2">
+          <div class="min-w-0 flex-1">
+            <InputUrl bind:url onSubmit={addDownload} />
           </div>
-          <Button disabled={!isValidUrl(url.trim())} onclick={startDownload}>
-            <HugeiconsIcon icon={Download} /> Download
+          <ToggleGroup
+            type="single"
+            size="sm"
+            value={preferences.data.type}
+            onValueChange={(value) => {
+              if (!value) return;
+              activeSection = value as PillSection;
+              void preferences.update("type", value as MediaTypeEnum);
+            }}
+          >
+            <Tooltip>
+              <TooltipTrigger>
+                {#snippet child({ props })}
+                  <ToggleGroupItem {...props} value={MediaTypeEnum.AUDIO} aria-label="Audio">
+                    <HugeiconsIcon icon={MusicNote04Icon} />
+                  </ToggleGroupItem>
+                {/snippet}
+              </TooltipTrigger>
+              <TooltipContent>Audio</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger>
+                {#snippet child({ props })}
+                  <ToggleGroupItem {...props} value={MediaTypeEnum.VIDEO} aria-label="Video">
+                    <HugeiconsIcon icon={FlimSlateIcon} />
+                  </ToggleGroupItem>
+                {/snippet}
+              </TooltipTrigger>
+              <TooltipContent>Video</TooltipContent>
+            </Tooltip>
+          </ToggleGroup>
+          <Button
+            size="sm"
+            disabled={!isValidUrl(url.trim())}
+            onclick={addDownload}
+            class="px-3 text-xs"
+          >
+            Download
           </Button>
         </div>
+        <DownloadsList />
       </div>
+      <OptionsPill bind:activeSection />
     </div>
   </TooltipProvider>
 {/if}

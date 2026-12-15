@@ -9,7 +9,7 @@ const electroview = new Electroview({
 });
 
 if (!electroview.rpc) {
-  throw new Error("Failed to create RPC");
+  throw new Error("Failed to create Electrobun RPC client");
 }
 
 export const rpc = electroview.rpc;

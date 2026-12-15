@@ -1,64 +1,48 @@
-# grabbr
+# Grabbr
 
-> Desktop multimedia downloader for YouTube and Instagram — powered by
-> yt-dlp and FFmpeg.
-
-Grabbr is a cross-platform desktop application that downloads audio and
-video from supported URLs. It wraps `yt-dlp` and `FFmpeg` in a clean
-Svelte UI, with saved preferences, GPU-accelerated encoding, and
-auto-updates.
-
-![Grabbr](apps/web/static/screenshots/screen.png)
+> Desktop YouTube and Instagram downloader built on `yt-dlp` and `FFmpeg`.
 
 ## Features
 
-- Audio and video download modes with persistent preferences
-- Audio presets for FLAC, ALAC, WAV, OPUS, M4A, MP3, and VORBIS
-- Video presets with resolution from 144p to 4320p, MP4 or MKV output
-- Codec sorting to prefer H.264 or H.265 sources
-- Optional post-download re-encoding with configurable encoder and codec
-- GPU vendor detection (NVIDIA, AMD, Intel) for hardware encoding
-- Metadata and chapter embedding
-- Ask-every-time or saved download folder
-- System, light, and dark themes
-- In-app yt-dlp version checking and updating
-- App auto-updates via Electrobun
-- Experimental cookies.txt support for rate-limited downloads
+- Audio and video download queues (up to 3 concurrent) with progress, speed, ETA, thumbnails, retry, cancel, and pause/resume on Linux and macOS
+- Audio presets (`Best` or `Custom`) for `FLAC`, `ALAC`, `WAV`, `OPUS`, `M4A`, `MP3`, and `VORBIS`, bitrate quality selection, and thumbnail/chapter/metadata embedding
+- Video presets (`Best` or `Custom`) from `144p` to `8K` in `MP4` or `MKV`, plus thumbnail/chapter/metadata embedding
+- Codec sorting (`H264` / `H265`) and optional post-download FFmpeg re-encoding (`CPU`, `NVIDIA`, `AMD`, `Intel`) with GPU vendor detection
+- YouTube `player_client` spoofing and session-only `cookies.txt` (kept in memory for the current run, never saved to SQLite)
+- Light and dark themes, ask-each-time or fixed output directory, preference reset, in-app `yt-dlp` updates, and Electrobun auto-updates
+- First-run setup dialog that downloads and verifies `FFmpeg` (`ffprobe`) and `yt-dlp` with live progress
 
 ## Tech Stack
 
-| Layer         | Technology                                                                                |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| Desktop shell | [Electrobun](https://github.com/Electrobun/electrobun)                                    |
-| Renderer      | [Svelte 5](https://svelte.dev/) (runes mode)                                              |
-| UI toolkit    | [shadcn-svelte](https://shadcn-svelte.com/) + [Tailwind CSS v4](https://tailwindcss.com/) |
-| Runtime       | [Bun](https://bun.sh/)                                                                    |
-| Monorepo      | [Turborepo](https://turbo.build/)                                                         |
-| Persistence   | SQLite via `bun:sqlite`                                                                   |
-| Media engine  | [yt-dlp](https://github.com/yt-dlp/yt-dlp) + [FFmpeg](https://ffmpeg.org/)                |
-| Linting       | Oxlint + Oxfmt                                                                            |
-| Git hooks     | Lefthook                                                                                  |
+| Layer              | Technology                                                                                                                                           |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop shell      | [Electrobun](https://github.com/blackboardsh/electrobun) + Hutch                                                                                     |
+| Backend            | [Effect](https://effect.website/), `bun:sqlite`, [TypeScript (`tsrs`)](https://github.com/nicolo-ribaudo/tsrs)                                       |
+| Frontend           | [Svelte 5](https://svelte.dev/), [Vite](https://vite.dev/), [shadcn-svelte](https://shadcn-svelte.com/), [Tailwind CSS v4](https://tailwindcss.com/) |
+| Runtime & monorepo | [Bun](https://bun.sh/), [Turborepo](https://turbo.build/)                                                                                            |
+| Media tools        | [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/)                                                                            |
 
 ## Project Structure
 
 ```text
 grabbr/
 ├── apps/
-│   ├── desktop/         # Electrobun main process (Bun entry, RPC handlers, yt-dlp/FFmpeg)
-│   └── ui/              # Svelte 5 SPA (renderer)
+│   ├── desktop/      # Electrobun main process, Effect services, RPC handlers, build scripts, tests
+│   ├── ui/           # Svelte 5 desktop UI
+│   └── web/          # SvelteKit web app
 ├── packages/
-│   ├── config/           # Shared tsconfig
-│   ├── contracts/        # Shared enums, types, URL validation
-│   └── rpc/              # RPC type definitions for UI ↔ Desktop IPC
-├── scripts/
+│   ├── config/       # Shared TypeScript config
+│   ├── contracts/    # RPC schemas
+│   └── shared/       # Preferences schema, URL validation, FFmpeg & yt-dlp enums
+├── bunfig.toml
 ├── turbo.json
 └── package.json
 ```
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) 1.3+
-- Windows, macOS, or Linux
+- [Bun](https://bun.sh/) `1.4.6+`
+- [Hutch CLI](https://hutch.blackboard.sh/) (`curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh` on Linux/macOS, or the PowerShell installer on Windows)
 
 ## Getting Started
 
@@ -66,95 +50,26 @@ grabbr/
 # Install dependencies
 bun install
 
-# Download yt-dlp, ffmpeg, and ffprobe binaries
-bun run scripts:bin
+# Prepare the Electrobun devkit
+cd apps/desktop && hutch electrobun prepare && cd ../..
 
-# Start development (UI + desktop)
+# Start desktop + UI in dev mode (UI runs on http://localhost:5173)
 bun run dev
 ```
 
-Then open the desktop app directly (it will connect to Vite's HMR on port 5174).
-
 ## Available Scripts
 
-| Script                         | Description                                       |
-| ------------------------------ | ------------------------------------------------- |
-| `bun run dev`                  | Start all apps in development mode                |
-| `bun run build`                | Build all apps                                    |
-| `bun run dev:ui`               | Start only the UI dev server                      |
-| `bun run dev:desktop`          | Start only the desktop app in watch mode          |
-| `bun run build:ui`             | Build only the UI                                 |
-| `bun run build:desktop`        | Build the desktop app (stable variant)            |
-| `bun run build:desktop:canary` | Build the desktop app (canary variant)            |
-| `bun run check-types`          | TypeScript type-checking across the monorepo      |
-| `bun run check`                | Lint and format with Oxlint + Oxfmt               |
-| `bun run clean`                | Remove node_modules, build artifacts              |
-| `bun run scripts:bin`          | Download media binaries (yt-dlp, ffmpeg, ffprobe) |
-
-## Download Options
-
-- **Audio** — Best or Custom presets with format, quality, metadata, and
-  chapter controls
-- **Video** — Best or Custom presets with resolution, container, and
-  metadata controls
-- **Sorting** — Prefer H.264 or H.265 formats before quality-based
-  selection
-- **Encoding** — Optional post-download re-encoding with configurable
-  encoder, codec, speed, and CRF
-- **General** — Theme switching, download folder mode, reset saved
-  options
-- **Updates** — View and update yt-dlp version from the app
-- **Experimental** — Select a cookies.txt file for rate-limited sessions
-  (deleted after use)
-
-## Architecture
-
-```text
-┌───────────────────────────────────────────────────────────┐
-│                     Desktop Process                       │
-│  ┌─────────────┐     ┌──────────────┐                     │
-│  │  Browser-   │────▶│  Main Entry  │                     │
-│  │   Window    │     │  (index.ts)  │                     │
-│  │  (WebView)  │     │              │                     │
-│  │             │◀────│     RPC      │                     │
-│  │  Svelte 5   │     │   Handlers   │                     │
-│  │    SPA      │     │              │                     │
-│  └─────────────┘     │ ┌──────────┐ │                     │
-│        │             │ │ Services │ │                     │
-│        │ RPC         │ │ - yt-dlp │ │──▶ yt-dlp/FFmpeg    │
-│        │ messages    │ │ - SQLite │ │──▶ preferences.db   │
-│        │             │ │ - Update │ │──▶ auto-updater     │
-│        ▼             │ └──────────┘ │                     │
-│   ┌──────────┐       └──────────────┘                     │
-│   │ Toasts / │                                            │
-│   │ Status   │                                            │
-│   └──────────┘                                            │
-└───────────────────────────────────────────────────────────┘
-```
-
-The Svelte 5 renderer communicates with the Bun main process exclusively
-through **Electrobun's typed RPC** (request/response + unidirectional
-messages). Preferences are stored in SQLite via `bun:sqlite` with an
-in-memory read cache. Downloads are managed as child processes of
-`yt-dlp`, with progress forwarded to the UI as RPC messages.
-
-## Build & Package
-
-```bash
-# Production build (UI → desktop bundle)
-bun run build:desktop
-
-# Canary build
-bun run build:desktop:canary
-
-# Platform-specific packages (via electrobun)
-# Configured in apps/desktop/electrobun.config.ts
-```
-
-Built packages are output to `apps/desktop/build/`.
+| Command                          | Description                                                  |
+| -------------------------------- | ------------------------------------------------------------ |
+| `bun run dev`                    | Start desktop and UI dev servers                             |
+| `bun run dev:web`                | Start the web app dev server                                 |
+| `bun run build`                  | Build workspace apps                                         |
+| `bun run build --filter=desktop` | Build UI and package the desktop app (`stable`)              |
+| `bun run check-types`            | Typecheck workspace packages                                 |
+| `bun run test`                   | Run unit tests (`@grabbr/shared` and `desktop`)              |
+| `bun fmt`                        | Format workspace files                                       |
+| `bun run clean`                  | Remove build outputs, `.turbo`, lockfile, and `node_modules` |
 
 ## Releases
 
-GitHub Actions builds draft releases when version tags matching
-`v*.*.*` are pushed. Release artifacts are published for Windows, macOS,
-and Linux.
+Pushing a version tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml) to typecheck, run tests on Linux and macOS, build artifacts for `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-26`, `macos-26-intel`, and `windows-latest`, and upload them to a draft GitHub Release.

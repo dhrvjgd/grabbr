@@ -1,2 +1,8 @@
-artifacts
-bin
+.cottontail-tmp/
+.hutch/
+node_modules/
+build/
+dist/
+artifacts/
+bin/
+*.tsbuildinfo

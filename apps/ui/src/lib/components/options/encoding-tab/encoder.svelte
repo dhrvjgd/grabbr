@@ -1,52 +1,87 @@
 <script lang="ts">
-  import { ToggleGroup, ToggleGroupItem } from "$lib/components/ui/toggle-group";
-  import { Tooltip, TooltipContent, TooltipTrigger } from "$lib/components/ui/tooltip";
-  import { preferences } from "$lib/preferences.svelte";
   import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
 
-  const { encoder } = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs);
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import { Tooltip, TooltipContent, TooltipTrigger } from "#lib/components/ui/tooltip";
+  import { preferences } from "#lib/preferences.svelte";
+
+  const ALL_ENCODERS = [
+    FFmpegEncoderEnum.CPU,
+    FFmpegEncoderEnum.NVIDIA,
+    FFmpegEncoderEnum.AMD,
+    FFmpegEncoderEnum.INTEL,
+  ] as const;
+
+  const enabled = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs.enabled);
+  const currentEncoder = $derived(
+    preferences.data.video.custom.postProcessing.postProcessorArgs.encoder,
+  );
+  const supportedEncoders = $derived(preferences.data.supportedEncoders);
+  const detectionError = $derived(preferences.data.encoderDetectionError);
+
+  const labelForEncoder = (enc: FFmpegEncoderEnum): string => {
+    switch (enc) {
+      case FFmpegEncoderEnum.NVIDIA:
+        return "NVIDIA";
+      case FFmpegEncoderEnum.AMD:
+        return "AMD";
+      case FFmpegEncoderEnum.INTEL:
+        return "Intel";
+      case FFmpegEncoderEnum.CPU:
+        return "CPU";
+    }
+  };
+
+  const isSupported = (enc: FFmpegEncoderEnum): boolean =>
+    enc === FFmpegEncoderEnum.CPU || supportedEncoders.includes(enc);
+
+  const tooltipForUnsupported = (enc: FFmpegEncoderEnum): string =>
+    detectionError || `Unavailable: no ${labelForEncoder(enc)} GPU detected`;
 </script>
 
-<div class="space-y-1">
-  <div class="font-medium">Encoder</div>
+<div class="space-y-1.5">
+  <div class="space-y-0.5" class:opacity-50={!enabled}>
+    <div class="font-medium">Encoder</div>
+    <p class="text-muted-foreground text-xs leading-relaxed">
+      NVIDIA/AMD is recommended; otherwise use CPU. Intel is not recommended.
+    </p>
+  </div>
   <ToggleGroup
     type="single"
-    value={encoder}
+    spacing={1}
+    class="max-w-full flex-wrap"
+    disabled={!enabled}
+    value={currentEncoder}
     onValueChange={(value) => {
-      preferences.update(
+      if (!value) return;
+      void preferences.update(
         "video.custom.postProcessing.postProcessorArgs.encoder",
         value as FFmpegEncoderEnum,
       );
     }}
   >
-    {#each preferences.data.supportedEncoders as encoder}
-      <Tooltip>
-        <TooltipTrigger>
-          {#snippet child({ props })}
-            <ToggleGroupItem {...props} value={encoder}>
-              {#if encoder === FFmpegEncoderEnum.NVIDIA}
-                "NVIDIA"
-              {:else if encoder === FFmpegEncoderEnum.AMD}
-                "AMD"
-              {:else if encoder === FFmpegEncoderEnum.INTEL}
-                "Intel"
-              {:else}
-                "CPU"
-              {/if}
-            </ToggleGroupItem>
-          {/snippet}
-        </TooltipTrigger>
-        <TooltipContent>
-          {#if encoder === FFmpegEncoderEnum.NVIDIA || encoder === FFmpegEncoderEnum.AMD}
-            4x - 5x faster
-          {:else if encoder === FFmpegEncoderEnum.INTEL}
-            Not recommended
-          {:else}
-            Default
-          {/if}
-        </TooltipContent>
-      </Tooltip>
-      )
+    {#each ALL_ENCODERS as enc (enc)}
+      {@const supported = isSupported(enc)}
+      {@const itemDisabled = !enabled || !supported}
+      {#if supported}
+        <ToggleGroupItem value={enc} disabled={itemDisabled}>
+          {labelForEncoder(enc)}
+        </ToggleGroupItem>
+      {:else}
+        <Tooltip>
+          <TooltipTrigger>
+            {#snippet child({ props })}
+              {@const { tabindex: _tabindex, ...triggerProps } = props}
+              <span {...triggerProps} class="inline-flex cursor-not-allowed">
+                <ToggleGroupItem value={enc} disabled={itemDisabled}>
+                  {labelForEncoder(enc)}
+                </ToggleGroupItem>
+              </span>
+            {/snippet}
+          </TooltipTrigger>
+          <TooltipContent>{tooltipForUnsupported(enc)}</TooltipContent>
+        </Tooltip>
+      {/if}
     {/each}
   </ToggleGroup>
 </div>

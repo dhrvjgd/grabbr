@@ -1,14 +1,31 @@
 <script lang="ts">
-  import { preferences } from "$lib/preferences.svelte";
-  import { rpc } from "$lib/rpc";
-  import { Folder01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
+  import { PlayerClientEnum } from "@grabbr/shared/ytdlp";
+  import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { toast } from "svelte-sonner";
 
-  import { Button } from "../ui/button";
-  import { Card, CardContent } from "../ui/card";
+  import { Button } from "#lib/components/ui/button";
+  import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
+  import { Tooltip, TooltipContent, TooltipTrigger } from "#lib/components/ui/tooltip";
+  import { preferences } from "#lib/preferences.svelte";
+  import { rpc } from "#lib/rpc";
 
-  const { base } = $derived(preferences.data);
+  const CLIENTS = [
+    { value: PlayerClientEnum.DEFAULT, name: "Default" },
+    { value: PlayerClientEnum.ANDROID, name: "Android" },
+    { value: PlayerClientEnum.ANDROID_VR, name: "Android VR" },
+    { value: PlayerClientEnum.IOS, name: "iOS" },
+    { value: PlayerClientEnum.MWEB, name: "Mobile Web" },
+    { value: PlayerClientEnum.TV, name: "TV" },
+    { value: PlayerClientEnum.TV_SIMPLY, name: "TV Simply" },
+    { value: PlayerClientEnum.VISIONOS, name: "visionOS" },
+    { value: PlayerClientEnum.WEB, name: "Web" },
+  ] as const;
+
+  const cookiesPath = $derived(preferences.data.base.filesystem.cookies ?? "");
+  const playerClient = $derived(
+    preferences.data.base.extractor?.playerClient ?? PlayerClientEnum.DEFAULT,
+  );
 
   const chooseCookiesFilePath = async () => {
     try {
@@ -17,92 +34,110 @@
         extensions: ["txt"],
       });
       if (selectedFilePath) {
-        preferences.update("base.filesystem.cookies", selectedFilePath);
-        toast.warning("Cookies File Selected", { richColors: true });
+        await preferences.update("base.filesystem.cookies", selectedFilePath);
+        toast.success("Cookies File Selected");
       }
     } catch {
-      toast.error("Failed to select cookies directory");
+      toast.error("Failed to select cookies file");
     }
   };
 
-  const removeCookiesFilePath = () => {
-    preferences.update("base.filesystem.cookies", "");
+  const removeCookiesFilePath = async () => {
+    await preferences.update("base.filesystem.cookies", "");
   };
 
-  const openLink = (url: string): void => {
+  const openLink = async (url: string) => {
     try {
-      rpc.request.openExternalUrl({ url });
+      await rpc.request.openExternalUrl({ url });
     } catch {
       toast.error("Failed to open link");
     }
   };
 </script>
 
-<Card class="h-full">
-  <CardContent class="grid gap-6">
-    <div class="space-y-6 text-sm">
-      <div class="text-muted-foreground w-lg space-y-3">
-        <p class="text-destructive text-base">
-          Note: If you&apos;re not an advanced user, please avoid using this feature. It&apos;s just
-          a few hours of waiting, your patience won&apos;t kill you but messing with cookies might
-          kill your YouTube account.
-        </p>
-        <p>
-          If downloads fail due to rate limits, you can use your own cookies file as an alternative.
-          However, please avoid sending excessive requests, as this may result in your account being
-          suspended or banned. To use your own cookies, extract them from www.youtube.com using a
-          browser extension, then select the folder containing your cookies.txt file.
-        </p>
-        <p>
-          Please note that YouTube rotates cookies periodically, so a single cookie file won&apos;t
-          work indefinitely. Do not share your cookies file with anyone, as it contains sensitive
-          account information. For your safety and security, the cookies.txt file will be
-          automatically deleted after each download.
-        </p>
-      </div>
-      <div class="flex gap-6">
-        <Button
-          variant="link"
-          class="decoration-primary/70 px-0 underline-offset-6 hover:underline"
-          onclick={() => {
-            openLink(
-              "https://chrome.google.com/webstore/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc",
-            );
-          }}
-        >
-          <HugeiconsIcon icon={LinkSquare02Icon} size={18} /> Extension for Chrome
-        </Button>
-        <Button
-          variant="link"
-          class="decoration-primary/70 px-0 underline-offset-6 hover:underline"
-          onclick={() => {
-            openLink("https://addons.mozilla.org/en-US/firefox/addon/cookies-txt/");
-          }}
-        >
-          <HugeiconsIcon icon={LinkSquare02Icon} size={18} /> Extension for Firefox
-        </Button>
-      </div>
+<div class="space-y-4">
+  <div class="space-y-1.5">
+    <div class="space-y-0.5">
+      <div class="font-medium">Spoof YouTube Client</div>
+      <p class="text-muted-foreground text-xs leading-relaxed">
+        Fixes playback issues for most users by requesting a compatible video stream. If you are a
+        YouTube Premium user, this setting may not be required.
+      </p>
     </div>
-    <div class="flex items-center gap-3">
-      <span class="font-medium">Cookies Directory</span>
-      <div class="flex items-center gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          class="w-fit"
-          onclick={() => {
-            if (!base.filesystem.cookies) {
-              chooseCookiesFilePath();
-            } else {
-              removeCookiesFilePath();
-            }
-          }}
-        >
-          <HugeiconsIcon icon={Folder01Icon} class="mr-0.5" />
-          {!base.filesystem.cookies ? "Select" : "Remove"}
-        </Button>
-        <span class="text-xs">{base.filesystem.cookies}</span>
-      </div>
+    <ToggleGroup
+      type="single"
+      spacing={1}
+      class="max-w-full flex-wrap"
+      value={playerClient}
+      onValueChange={(value) => {
+        if (!value) return;
+        void preferences.update("base.extractor.playerClient", value as PlayerClientEnum);
+      }}
+    >
+      {#each CLIENTS as client (client.value)}
+        <ToggleGroupItem value={client.value}>{client.name}</ToggleGroupItem>
+      {/each}
+    </ToggleGroup>
+  </div>
+  <div class="space-y-2">
+    <div class="space-y-0.5">
+      <div class="font-medium">Custom Cookies</div>
+      <p class="text-muted-foreground text-xs leading-relaxed">
+        For security, selected cookies.txt is remembered for this session only.
+      </p>
     </div>
-  </CardContent>
-</Card>
+    <div class="flex min-w-0 items-center gap-2">
+      <Button
+        variant="outline"
+        class="w-fit shrink-0"
+        onclick={() => {
+          if (!cookiesPath) {
+            void chooseCookiesFilePath();
+          } else {
+            void removeCookiesFilePath();
+          }
+        }}
+      >
+        {!cookiesPath ? "Select Cookies File" : "Remove Cookies File"}
+      </Button>
+      {#if cookiesPath}
+        <Tooltip>
+          <TooltipTrigger>
+            {#snippet child({ props })}
+              <span {...props} class="text-muted-foreground min-w-0 truncate font-mono text-xs">
+                {cookiesPath}
+              </span>
+            {/snippet}
+          </TooltipTrigger>
+          <TooltipContent>
+            <p>{cookiesPath}</p>
+          </TooltipContent>
+        </Tooltip>
+      {/if}
+    </div>
+    <div class="flex flex-wrap gap-4">
+      <Button
+        variant="link"
+        size="sm"
+        class="text-muted-foreground hover:text-foreground decoration-foreground/50 h-auto px-0 py-0.5 text-xs underline-offset-4 hover:underline"
+        onclick={() => {
+          void openLink(
+            "https://chrome.google.com/webstore/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc",
+          );
+        }}
+      >
+        <HugeiconsIcon icon={LinkSquare02Icon} size={15} /> Chrome Extension
+      </Button>
+      <Button
+        variant="link"
+        size="sm"
+        class="text-muted-foreground hover:text-foreground decoration-foreground/50 h-auto px-0 py-0.5 text-xs underline-offset-4 hover:underline"
+        onclick={() => {
+          void openLink("https://addons.mozilla.org/en-US/firefox/addon/cookies-txt/");
+        }}
+      >
+        <HugeiconsIcon icon={LinkSquare02Icon} size={15} /> Firefox Extension
+      </Button>
+    </div>
+  </div>
+</div>

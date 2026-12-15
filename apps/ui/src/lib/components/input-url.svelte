@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isValidUrl } from "@grabbr/shared/utils";
+  import { isValidUrl } from "@grabbr/shared/url";
   import { ClipboardPaste } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { toast } from "svelte-sonner";
@@ -12,18 +12,18 @@
   } from "./ui/context-menu";
   import { Input } from "./ui/input";
 
-  let { url = $bindable() }: { url: string } = $props();
+  let { url = $bindable(""), onSubmit }: { url: string; onSubmit?: () => void } = $props();
 
   const pasteLink = async () => {
     try {
-      const pastedUrl = await navigator.clipboard.readText();
+      const pastedUrl = (await navigator.clipboard.readText()).trim();
       if (!isValidUrl(pastedUrl)) {
         toast.warning("Invalid URL", { id: "invalid-url", richColors: true });
         return;
       }
 
       url = pastedUrl;
-    } catch (error) {
+    } catch {
       toast.warning("Something went wrong", { id: "invalid-url", richColors: true });
     }
   };
@@ -34,12 +34,18 @@
     <Input
       id="url"
       placeholder="Enter or Paste YouTube/Instagram URL"
-      class="font-mono font-medium"
+      class="h-7 rounded-md font-mono text-xs font-medium md:text-xs"
       bind:value={url}
+      onkeydown={(event) => {
+        if (event.key === "Enter" && url.trim().length > 0) {
+          event.preventDefault();
+          onSubmit?.();
+        }
+      }}
     />
   </ContextMenuTrigger>
   <ContextMenuContent>
-    <ContextMenuItem onclick={pasteLink}>
+    <ContextMenuItem onSelect={pasteLink}>
       <HugeiconsIcon icon={ClipboardPaste} /> Paste
     </ContextMenuItem>
   </ContextMenuContent>

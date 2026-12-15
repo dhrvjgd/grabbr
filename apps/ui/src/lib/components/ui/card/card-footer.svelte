@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { cn, type WithElementRef } from "$lib/utils.js";
   import type { HTMLAttributes } from "svelte/elements";
+
+  import { cn, type WithElementRef } from "#lib/utils.js";
 
   let {
     ref = $bindable(null),
@@ -13,10 +14,7 @@
 <div
   bind:this={ref}
   data-slot="card-footer"
-  class={cn(
-    "flex items-center rounded-b-[min(var(--radius-4xl),24px)] px-5 group-data-[size=sm]/card:px-4 [.border-t]:pt-5 group-data-[size=sm]/card:[.border-t]:pt-4",
-    className,
-  )}
+  class={cn("bg-muted/50 flex items-center rounded-b-xl border-t p-(--card-spacing)", className)}
   {...restProps}
 >
   {@render children?.()}

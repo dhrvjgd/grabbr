@@ -1,13 +1,10 @@
 <script lang="ts">
-  import { rpc } from "$lib/rpc";
-  import { ReloadIcon } from "@hugeicons/core-free-icons";
-  import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
 
-  import { Button } from "../ui/button";
-  import { Card, CardContent } from "../ui/card";
-  import { Spinner } from "../ui/spinner";
+  import { Button } from "#lib/components/ui/button";
+  import { Spinner } from "#lib/components/ui/spinner";
+  import { rpc } from "#lib/rpc";
 
   const YTDLP_VERSION_KEY = "ytdlp-version";
 
@@ -15,14 +12,12 @@
   let ytdlpVersion = $state(localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
 
   onMount(async () => {
-    if (!localStorage.getItem(YTDLP_VERSION_KEY)) {
-      try {
-        const version = await rpc.request.ytdlpVersion();
-        ytdlpVersion = version;
-        localStorage.setItem(YTDLP_VERSION_KEY, version);
-      } catch (error) {
-        console.error(error);
-      }
+    try {
+      const version = await rpc.request.ytdlpVersion();
+      ytdlpVersion = version;
+      localStorage.setItem(YTDLP_VERSION_KEY, version);
+    } catch (error) {
+      console.error(error);
     }
   });
 
@@ -50,23 +45,18 @@
   };
 </script>
 
-<Card class="h-full">
-  <CardContent class="space-y-6">
-    <div class="space-y-1">
-      <div class="text-base font-medium">yt-dlp</div>
-      <ul class="ml-6 list-disc">
-        <li>Sources: YouTube, Instagram</li>
-        <li>Version: {ytdlpVersion}</li>
-      </ul>
-      <Button class="mt-2" size="sm" onclick={updateYtdlp} disabled={isLoading}>
-        {#if isLoading}
-          <Spinner data-icon="inline-start" />
-          Updating...
-        {:else}
-          <HugeiconsIcon icon={ReloadIcon} />
-          Update
-        {/if}
-      </Button>
-    </div>
-  </CardContent>
-</Card>
+<div class="space-y-2">
+  <div class="font-medium">yt-dlp</div>
+  <ul class="text-muted-foreground ml-5 list-disc space-y-0.5 text-xs">
+    <li>Sources: YouTube, Instagram</li>
+    <li>Version: <span class="text-foreground font-mono">{ytdlpVersion}</span></li>
+  </ul>
+  <Button class="mt-1" variant="outline" onclick={updateYtdlp} disabled={isLoading}>
+    {#if isLoading}
+      <Spinner data-icon="inline-start" />
+      Updating...
+    {:else}
+      Update
+    {/if}
+  </Button>
+</div>

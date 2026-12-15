@@ -1,8 +1,10 @@
-import { rpc } from "$lib/rpc";
+import type { UpdateStatusType } from "electrobun/updater-types";
 import { toast } from "svelte-sonner";
 
-export const registerUpdaterListeners = () => {
-  rpc.addMessageListener("updateStatus", (status) => {
+import { rpc } from "#lib/rpc";
+
+export const registerUpdaterListeners = (): (() => void) => {
+  const onStatus = (status: UpdateStatusType) => {
     switch (status) {
       case "update-available": {
         toast.loading("Downloading Update", {
@@ -23,7 +25,14 @@ export const registerUpdaterListeners = () => {
           position: "bottom-right",
           duration: Infinity,
           dismissible: false,
-          action: { label: "Install Now", onClick: () => rpc.request.applyUpdate() },
+          action: {
+            label: "Install Now",
+            onClick: () => {
+              void rpc.request.applyUpdate().catch(() => {
+                onStatus("error");
+              });
+            },
+          },
           class: "w-max! text-nowrap",
         });
         break;
@@ -36,12 +45,18 @@ export const registerUpdaterListeners = () => {
           position: "bottom-right",
           closeButton: true,
           description:
-            "If restart doesnt fix this error then its recommended to re-install the application",
+            "If restarting doesn't fix this error, reinstalling the application is recommended",
           descriptionClass: "text-destructive!",
           action: undefined,
         });
         break;
       }
     }
-  });
+  };
+
+  rpc.addMessageListener("updateStatus", onStatus);
+
+  return () => {
+    rpc.removeMessageListener("updateStatus", onStatus);
+  };
 };

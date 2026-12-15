@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { cn, type WithoutChild } from "$lib/utils.js";
   import { Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ContextMenu as ContextMenuPrimitive } from "bits-ui";
+
+  import { cn, type WithoutChild } from "#lib/utils.js";
 
   let {
     ref = $bindable(null),
     class: className,
     inset,
     children: childrenProp,
+    closeOnSelect = false,
     ...restProps
   }: WithoutChild<ContextMenuPrimitive.RadioItemProps> & {
     inset?: boolean;
@@ -17,10 +19,11 @@
 
 <ContextMenuPrimitive.RadioItem
   bind:ref
+  {closeOnSelect}
   data-slot="context-menu-radio-item"
   data-inset={inset}
   class={cn(
-    "focus:bg-accent focus:text-accent-foreground relative flex min-h-7 cursor-default items-center gap-2 rounded-xl py-1.5 pr-8 pl-2 text-sm outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-inset:pl-7 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+    "focus:bg-accent focus:text-accent-foreground relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 text-sm outline-hidden select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-inset:pl-7 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
     className,
   )}
   {...restProps}

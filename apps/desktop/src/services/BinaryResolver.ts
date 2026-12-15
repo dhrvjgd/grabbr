@@ -1,0 +1,86 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+
+import { Context, Effect, Layer, Path } from "effect";
+import { RESOURCES_FOLDER } from "electrobun/main/paths";
+import { paths as electrobunPaths } from "electrobun/main/utils";
+
+import { BinaryNotFoundError } from "../errors.ts";
+
+export type BinaryPaths = {
+  readonly ytDlp: string;
+  readonly ffmpeg: string;
+  readonly ffprobe: string;
+};
+
+export class BinaryResolver extends Context.Service<
+  BinaryResolver,
+  {
+    readonly paths: Effect.Effect<BinaryPaths, BinaryNotFoundError>;
+    readonly resolveBinary: (name: string) => Effect.Effect<string, BinaryNotFoundError>;
+  }
+>()("grabbr/desktop/BinaryResolver") {
+  static readonly layerNoDeps = Layer.effect(
+    BinaryResolver,
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const isWindows = process.platform === "win32";
+      const exeName = (base: string) => (isWindows ? `${base}.exe` : base);
+
+      const candidateDirectories = [
+        // Binaries installed by the first-run setup flow live here.
+        path.join(electrobunPaths.userData, "bin"),
+        path.join(RESOURCES_FOLDER, "app", "bin"),
+        path.join(RESOURCES_FOLDER, "app.asar.unpacked", "bin"),
+        resolve(import.meta.dir, "../../bin"),
+        resolve(dirname(process.execPath), "bin"),
+        resolve(process.cwd(), "bin"),
+      ];
+
+      const resolveBinary = Effect.fn("BinaryResolver.resolveBinary")(function* (baseName: string) {
+        const filename = exeName(baseName);
+        const searched: string[] = [];
+
+        for (const dir of candidateDirectories) {
+          const candidate = path.join(dir, filename);
+          searched.push(candidate);
+          if (existsSync(candidate)) {
+            return candidate;
+          }
+        }
+
+        const onPath = Bun.which(filename) ?? Bun.which(baseName);
+        if (onPath) {
+          return onPath;
+        }
+
+        searched.push(`PATH:${filename}`);
+        return yield* new BinaryNotFoundError({
+          binary: filename,
+          searchedPaths: searched,
+        });
+      });
+
+      // Resolve lazily on each use: binaries may not exist yet on first
+      // run (the setup dialog installs them), so layer construction must
+      // not fail when they are missing.
+      const paths = Effect.fn("BinaryResolver.paths")(function* () {
+        const resolvedPaths = yield* Effect.all({
+          ytDlp: resolveBinary("yt-dlp"),
+          ffmpeg: resolveBinary("ffmpeg"),
+          ffprobe: resolveBinary("ffprobe"),
+        });
+
+        yield* Effect.logInfo("Resolved media binaries", resolvedPaths);
+        return resolvedPaths;
+      })();
+
+      return BinaryResolver.of({
+        paths,
+        resolveBinary,
+      });
+    }),
+  );
+
+  static readonly layer = BinaryResolver.layerNoDeps.pipe(Layer.provide(Path.layer));
+}

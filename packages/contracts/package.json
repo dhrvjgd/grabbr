@@ -1,16 +1,20 @@
 {
   "name": "@grabbr/contracts",
+  "version": "0.0.0",
+  "private": true,
   "type": "module",
   "exports": {
-    "./rpc": {
-      "types": "./src/rpc.ts",
-      "import": "./src/rpc.ts"
-    }
+    "./rpc": "./src/rpc.ts"
+  },
+  "scripts": {
+    "check-types": "tsrs --noEmit"
+  },
+  "dependencies": {
+    "@grabbr/shared": "workspace:*",
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@grabbr/config": "workspace:*",
-    "@grabbr/shared": "workspace:*",
-    "@typescript/native-preview": "catalog:",
-    "electrobun": "catalog:"
+    "typescript": "catalog:"
   }
 }
