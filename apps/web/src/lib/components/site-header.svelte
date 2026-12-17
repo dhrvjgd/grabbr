@@ -21,13 +21,7 @@
       href={resolve("/")}
       class="inline-flex items-center gap-2.5 transition-opacity hover:opacity-75"
     >
-      <img
-        src={grabbrIcon}
-        alt="Grabbr"
-        width="24"
-        height="24"
-        class="size-6 rounded-[6px]"
-      />
+      <img src={grabbrIcon} alt="Grabbr" width="24" height="24" class="size-6 rounded-[6px]" />
       <span class="text-sm font-medium tracking-tight">Grabbr</span>
     </a>
 
@@ -59,9 +53,7 @@
       </Button>
 
       {#if !isDownload}
-        <Button href={resolve("/download")} size="sm" class="ml-2">
-          Download
-        </Button>
+        <Button href={resolve("/download")} size="sm" class="ml-2">Download</Button>
       {/if}
     </div>
   </div>

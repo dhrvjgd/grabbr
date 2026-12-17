@@ -38,9 +38,7 @@
         <Icon icon={ArrowLeft01Icon} data-icon="inline-start" />
         Back home
       </Button>
-      <Button href={resolve("/download")} variant="outline" size="lg">
-        Download
-      </Button>
+      <Button href={resolve("/download")} variant="outline" size="lg">Download</Button>
     </div>
   </div>
 </section>
