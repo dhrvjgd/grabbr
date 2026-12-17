@@ -54,9 +54,7 @@
           YouTube & Instagram
         </p>
 
-        <h1
-          class="text-[clamp(2.5rem,5.2vw,4rem)] leading-[0.98] font-medium tracking-[-0.04em]"
-        >
+        <h1 class="text-[clamp(2.5rem,5.2vw,4rem)] leading-[0.98] font-medium tracking-[-0.04em]">
           Save audio
           <br />
           &amp; video
@@ -180,8 +178,7 @@
             role="tab"
             aria-selected={front === "options"}
             onclick={() => (front = "options")}
-            class="rounded-full px-3 py-1 text-xs font-medium transition-colors {front ===
-            'options'
+            class="rounded-full px-3 py-1 text-xs font-medium transition-colors {front === 'options'
               ? 'bg-foreground text-background'
               : 'text-muted-foreground hover:text-foreground'}"
           >

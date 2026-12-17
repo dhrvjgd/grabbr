@@ -5,7 +5,6 @@
   "preview_urls": true,
   "previews": {},
   "observability": { "enabled": true },
-  "main": "worker.ts",
   "assets": {
     "directory": "build",
     "not_found_handling": "404-page",
