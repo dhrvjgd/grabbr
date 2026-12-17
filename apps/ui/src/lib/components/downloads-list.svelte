@@ -17,7 +17,12 @@
   const brokenThumbs = new SvelteSet<string>();
   const canPause = typeof navigator === "undefined" || !/windows/i.test(navigator.userAgent);
 
-  const formatMB = (bytes: number): string => `${(bytes / 1e6).toFixed(1)} MB`;
+  const formatBytes = (bytes: number): string => {
+    if (bytes < 1000) return `${bytes} B`;
+    if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
+    if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
+    return `${(bytes / 1e9).toFixed(2)} GB`;
+  };
 
   const formatSpeed = (speed?: number): string => {
     if (speed === undefined) return "";
@@ -31,9 +36,13 @@
   const formatEta = (eta?: number): string => {
     if (eta === undefined) return "";
     const seconds = Math.round(eta);
-    return seconds < 60
-      ? `${seconds}s left`
-      : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s left`;
+    if (seconds < 60) return `${seconds}s left`;
+    if (seconds < 3600) {
+      return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s left`;
+    }
+    const hours = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    return `${hours}h ${String(mins).padStart(2, "0")}m left`;
   };
 
   const formatDuration = (duration?: number): string => {
@@ -47,15 +56,17 @@
   };
 
   const progressPercent = (item: DownloadItem): number | undefined =>
-    item.totalBytes && item.totalBytes > 0
-      ? Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100))
-      : undefined;
+    item.stage
+      ? undefined
+      : item.totalBytes && item.totalBytes > 0
+        ? Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100))
+        : undefined;
 
   const sizeProgress = (item: DownloadItem): string =>
     item.totalBytes
-      ? `${formatMB(item.downloadedBytes)} of ${formatMB(item.totalBytes)}`
+      ? `${formatBytes(item.downloadedBytes)} of ${formatBytes(item.totalBytes)}`
       : item.downloadedBytes > 0
-        ? `${formatMB(item.downloadedBytes)} downloaded`
+        ? `${formatBytes(item.downloadedBytes)} downloaded`
         : "Starting…";
 
   const metaLine = (item: DownloadItem): string => {
@@ -63,6 +74,11 @@
       case "waiting":
         return ["Waiting", "starts when a slot frees", item.summary].filter(Boolean).join(" · ");
       case "downloading":
+        if (item.stage) {
+          return [item.stage, item.totalBytes ? formatBytes(item.totalBytes) : "", item.summary]
+            .filter(Boolean)
+            .join(" · ");
+        }
         return [
           item.downloadedBytes > 0 || item.totalBytes ? "Downloading" : "",
           sizeProgress(item),
@@ -90,8 +106,23 @@
   const runAction = async (action: () => Promise<unknown>): Promise<void> => {
     try {
       await action();
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Something went wrong",
+        {
+          richColors: true,
+        },
+      );
+    }
+  };
+
+  const copyError = async (item: DownloadItem): Promise<void> => {
+    const text = item.error ?? "Something went wrong";
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Error copied");
     } catch {
-      toast.error("Something went wrong", { richColors: true });
+      toast.error("Failed to copy error");
     }
   };
 
@@ -127,7 +158,11 @@
             <div class="flex items-center justify-between gap-2">
               <h3 class="min-w-0 truncate text-[13px] font-medium">{item.title}</h3>
               <span class="badge"
-                >{item.source} · {item.mediaType === "audio" ? "Audio" : "Video"}</span
+                >{item.source} · {item.summary === "Custom Args"
+                  ? "Custom"
+                  : item.mediaType === "audio"
+                    ? "Audio"
+                    : "Video"}</span
               >
             </div>
             <p class="dl-meta">{metaLine(item)}</p>
@@ -219,6 +254,16 @@
                 >
                   Retry
                 </Button>
+                {#if item.error}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-[26px] px-2.5 text-[11.5px]"
+                    onclick={() => void copyError(item)}
+                  >
+                    Copy Error
+                  </Button>
+                {/if}
                 <Button
                   variant="outline"
                   size="sm"
@@ -235,6 +280,7 @@
               <img
                 src={item.thumbnail}
                 alt=""
+                referrerpolicy="no-referrer"
                 onload={(event) => {
                   const img = event.currentTarget;
                   if (img instanceof HTMLImageElement && img.naturalHeight > img.naturalWidth) {

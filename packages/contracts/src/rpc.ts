@@ -78,6 +78,12 @@ export const DownloadProgressPayloadSchema = Schema.Struct({
 });
 export type DownloadProgressPayload = typeof DownloadProgressPayloadSchema.Type;
 
+export const DownloadStagePayloadSchema = Schema.Struct({
+  id: Schema.String,
+  stage: Schema.String,
+});
+export type DownloadStagePayload = typeof DownloadStagePayloadSchema.Type;
+
 export const DownloadPausedPayloadSchema = Schema.Struct({
   id: Schema.String,
 });
@@ -198,6 +204,7 @@ export type AppRPC = {
       downloadInit: DownloadInitPayload;
       downloadStart: DownloadStartPayload;
       downloadProgress: DownloadProgressPayload;
+      downloadStage: DownloadStagePayload;
       downloadPaused: DownloadPausedPayload;
       downloadResumed: DownloadResumedPayload;
       downloadComplete: DownloadCompletePayload;

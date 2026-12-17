@@ -38,7 +38,7 @@ const main = (): void => {
   const appName = process.env["ELECTROBUN_APP_NAME"] || "Grabbr";
   const buildEnv = process.env["ELECTROBUN_BUILD_ENV"] || "stable";
   const bundleName = buildEnv === "stable" ? appName : `${appName}-${buildEnv}`;
-  const version = formatWinVersion(process.env["ELECTROBUN_APP_VERSION"] || "0.3.0");
+  const version = formatWinVersion(process.env["ELECTROBUN_APP_VERSION"] || "0.3.1");
   const iconPath = resolve(import.meta.dir, "../assets/icon.ico");
 
   const binCandidates = [

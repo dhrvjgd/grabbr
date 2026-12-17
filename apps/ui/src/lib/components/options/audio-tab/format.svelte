@@ -28,7 +28,15 @@
       <Tooltip>
         <TooltipTrigger>
           {#snippet child({ props })}
-            <ToggleGroupItem {...props} value={format.value}>{format.name}</ToggleGroupItem>
+            {@const { tabindex: _tabindex, ...triggerProps } = props}
+            <span
+              {...isBest ? triggerProps : props}
+              class={isBest ? "inline-flex cursor-not-allowed" : "inline-flex"}
+            >
+              <ToggleGroupItem value={format.value} disabled={isBest}>
+                {format.name}
+              </ToggleGroupItem>
+            </span>
           {/snippet}
         </TooltipTrigger>
         <TooltipContent>

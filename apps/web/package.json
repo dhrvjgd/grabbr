@@ -14,23 +14,23 @@
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "clean": "rm -rf .svelte-kit .cloudflare"
+    "clean": "rm -rf .svelte-kit build"
   },
   "devDependencies": {
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
     "@hugeicons/core-free-icons": "catalog:",
-    "@hugeicons/svelte": "catalog:",
-    "@sveltejs/adapter-cloudflare": "^10.0.1",
+    "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/enhanced-img": "^1.0.1",
     "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "cn": "catalog:",
-    "shadcn-svelte": "catalog:",
+    "mode-watcher": "^1.1.0",
     "svelte": "catalog:",
     "svelte-check": "catalog:",
     "tailwind-variants": "catalog:",
     "tailwindcss": "catalog:",
-    "tw-animate-css": "catalog:",
     "typescript": "^6.0.3",
     "vite": "catalog:"
   }

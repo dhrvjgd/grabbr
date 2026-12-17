@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
+  import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
   import { Download, Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onMount } from "svelte";
@@ -16,7 +16,10 @@
   import { Spinner } from "#lib/components/ui/spinner";
   import { rpc } from "#lib/rpc";
 
-  let { onReady }: { onReady: () => void } = $props();
+  let {
+    initialStatus = null,
+    onReady,
+  }: { initialStatus?: BinariesStatus | null; onReady: () => void } = $props();
 
   type StepState = "checking" | "missing" | "downloading" | "installing" | "installed" | "error";
   type BinaryProgress = { downloadedBytes: number; totalBytes?: number };
@@ -34,7 +37,12 @@
   const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : "Something went wrong";
 
-  const formatMB = (bytes: number): string => `${(bytes / 1e6).toFixed(1)} MB`;
+  const formatBytes = (bytes: number): string => {
+    if (bytes < 1000) return `${bytes} B`;
+    if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
+    if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
+    return `${(bytes / 1e9).toFixed(2)} GB`;
+  };
 
   const progressPercent = (p: BinaryProgress): number | undefined =>
     p.totalBytes && p.totalBytes > 0
@@ -44,9 +52,9 @@
   const downloadProgressText = (p: BinaryProgress): string => {
     const pct = progressPercent(p);
     if (pct !== undefined && p.totalBytes) {
-      return `${pct}% · ${formatMB(p.downloadedBytes)} of ${formatMB(p.totalBytes)}`;
+      return `${pct}% · ${formatBytes(p.downloadedBytes)} of ${formatBytes(p.totalBytes)}`;
     }
-    return p.downloadedBytes > 0 ? `${formatMB(p.downloadedBytes)} downloaded` : "Downloading…";
+    return p.downloadedBytes > 0 ? `${formatBytes(p.downloadedBytes)} downloaded` : "Downloading…";
   };
 
   onMount(() => {
@@ -70,16 +78,21 @@
 
     rpc.addMessageListener("binarySetupProgress", onSetupProgress);
 
-    void (async () => {
-      try {
-        const status = await rpc.request.getBinariesStatus();
-        ffmpegState = status.ffmpeg ? "installed" : "missing";
-        ytDlpState = status.ytDlp ? "installed" : "missing";
-      } catch {
-        ffmpegState = "missing";
-        ytDlpState = "missing";
-      }
-    })();
+    if (initialStatus) {
+      ffmpegState = initialStatus.ffmpeg ? "installed" : "missing";
+      ytDlpState = initialStatus.ytDlp ? "installed" : "missing";
+    } else {
+      void (async () => {
+        try {
+          const status = await rpc.request.getBinariesStatus();
+          ffmpegState = status.ffmpeg ? "installed" : "missing";
+          ytDlpState = status.ytDlp ? "installed" : "missing";
+        } catch {
+          ffmpegState = "missing";
+          ytDlpState = "missing";
+        }
+      })();
+    }
 
     return () => {
       rpc.removeMessageListener("binarySetupProgress", onSetupProgress);

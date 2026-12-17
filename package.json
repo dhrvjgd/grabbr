@@ -27,14 +27,13 @@
     "build": "turbo run build",
     "dev": "turbo run dev -F desktop -F ui",
     "dev:web": "turbo run dev -F web",
-    "lint": "turbo run lint",
     "format": "bun fmt",
     "check-types": "turbo run check-types",
     "test": "turbo run test",
     "clean": "turbo run clean && rm -rf bun.lock && fd --prune -t d -I -g '.turbo' -H -X rm -rf && fd --prune -t d -I -g 'node_modules' -X rm -rf"
   },
   "devDependencies": {
-    "turbo": "^2.11.14",
+    "turbo": "^2.11.17",
     "typescript": "catalog:"
   },
   "devEngines": {

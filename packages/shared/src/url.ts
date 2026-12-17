@@ -6,56 +6,95 @@ const VALID_YOUTUBE_HOSTS = new Set([
   "www.youtube.com",
   "m.youtube.com",
   "music.youtube.com",
+  "youtube-nocookie.com",
+  "www.youtube-nocookie.com",
 ]);
 
-const VALID_INSTAGRAM_HOSTS = new Set(["instagram.com", "www.instagram.com", "m.instagram.com"]);
+const VALID_INSTAGRAM_HOSTS = new Set([
+  "instagram.com",
+  "www.instagram.com",
+  "m.instagram.com",
+  "instagr.am",
+  "www.instagr.am",
+]);
+
+const INSTAGRAM_MEDIA_KINDS = new Set(["p", "reel", "reels", "tv"]);
+const YOUTUBE_PATH_PREFIXES = new Set(["embed", "shorts", "live", "clip", "v"]);
+
+const parseWithOptionalHttps = (rawUrl: string): { url: URL; inferredScheme: boolean } | null => {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return null;
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed);
+  try {
+    const url = new URL(hasScheme ? trimmed : `https://${trimmed}`);
+    return { url, inferredScheme: !hasScheme };
+  } catch {
+    return null;
+  }
+};
+
+export const normalizeMediaUrl = (rawUrl: string): string => {
+  const trimmed = rawUrl.trim();
+  const parsed = parseWithOptionalHttps(trimmed);
+  if (!parsed) return trimmed;
+  return parsed.inferredScheme ? parsed.url.toString() : trimmed;
+};
 
 export const isSupportedMediaUrl = (rawUrl: string): boolean => {
-  const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) return false;
+  const parsedResult = parseWithOptionalHttps(rawUrl);
+  if (!parsedResult) return false;
 
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return false;
-    }
-
-    const { hostname, pathname, searchParams } = parsed;
-
-    if (VALID_YOUTUBE_HOSTS.has(hostname)) {
-      if (hostname === "youtu.be") {
-        return pathname.length > 1;
-      }
-      if (pathname === "/watch") {
-        const videoId = searchParams.get("v");
-        return videoId !== null && videoId.length > 0;
-      }
-      if (
-        pathname.startsWith("/embed/") ||
-        pathname.startsWith("/shorts/") ||
-        pathname.startsWith("/live/")
-      ) {
-        return (pathname.split("/")[2]?.length ?? 0) > 0;
-      }
-      return false;
-    }
-
-    if (VALID_INSTAGRAM_HOSTS.has(hostname)) {
-      if (
-        pathname.startsWith("/p/") ||
-        pathname.startsWith("/reel/") ||
-        pathname.startsWith("/tv/")
-      ) {
-        const segments = pathname.split("/");
-        return segments.length >= 3 && (segments[2]?.length ?? 0) > 0;
-      }
-      return false;
-    }
-
-    return false;
-  } catch {
+  const { url: parsed } = parsedResult;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return false;
   }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const { pathname, searchParams } = parsed;
+  const segments = pathname.split("/").filter(Boolean);
+
+  if (VALID_YOUTUBE_HOSTS.has(hostname)) {
+    if (hostname === "youtu.be") {
+      return segments.length >= 1;
+    }
+    if (hostname === "youtube-nocookie.com" || hostname === "www.youtube-nocookie.com") {
+      return segments[0] === "embed" && (segments[1]?.length ?? 0) > 0;
+    }
+    if (pathname === "/watch") {
+      const videoId = searchParams.get("v");
+      return videoId !== null && videoId.length > 0;
+    }
+    if (segments.length >= 2 && YOUTUBE_PATH_PREFIXES.has(segments[0]!)) {
+      return segments[1]!.length > 0;
+    }
+    return false;
+  }
+
+  if (VALID_INSTAGRAM_HOSTS.has(hostname)) {
+    if (segments.length >= 2 && INSTAGRAM_MEDIA_KINDS.has(segments[0]!)) {
+      return segments[1]!.length > 0;
+    }
+    if (
+      segments.length >= 3 &&
+      segments[0]!.length > 0 &&
+      segments[0] !== "stories" &&
+      INSTAGRAM_MEDIA_KINDS.has(segments[1]!)
+    ) {
+      return segments[2]!.length > 0;
+    }
+    return false;
+  }
+
+  return false;
+};
+
+export const validateExternalHttpUrl = (rawUrl: string): string => {
+  const parsed = new URL(rawUrl.trim());
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Disallowed external URL scheme: ${parsed.protocol}`);
+  }
+  return parsed.toString();
 };
 
 export const MediaUrlSchema = Schema.Trim.check(

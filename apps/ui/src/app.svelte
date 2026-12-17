@@ -1,6 +1,7 @@
 <script lang="ts">
+  import type { BinariesStatus } from "@grabbr/contracts/rpc";
   import { MediaTypeEnum } from "@grabbr/shared/preferences";
-  import { isValidUrl } from "@grabbr/shared/url";
+  import { isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
   import { FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ModeWatcher } from "mode-watcher";
@@ -33,6 +34,13 @@
 
   onMount(() => {
     const preventContextMenu = (event: MouseEvent) => {
+      const target = event.target;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      const hasSelection = (window.getSelection()?.toString().length ?? 0) > 0;
+      if (isEditable || hasSelection) return;
       event.preventDefault();
     };
     document.addEventListener("contextmenu", preventContextMenu);
@@ -43,8 +51,10 @@
     void (async () => {
       try {
         const status = await rpc.request.getBinariesStatus();
+        initialBinariesStatus = status;
         binariesReady = status.ffmpeg && status.ytDlp;
       } catch {
+        initialBinariesStatus = { ffmpeg: false, ytDlp: false };
         binariesReady = false;
       } finally {
         binariesChecked = true;
@@ -60,15 +70,17 @@
   let url = $state("");
   let binariesReady = $state(false);
   let binariesChecked = $state(false);
+  let initialBinariesStatus = $state<BinariesStatus | null>(null);
   let activeSection = $state<PillSection>("audio");
 
   const addDownload = async () => {
     try {
-      const normalizedUrl = url.trim();
-      if (!isValidUrl(normalizedUrl)) {
+      const rawUrl = url.trim();
+      if (!isValidUrl(rawUrl)) {
         toast.warning("Invalid URL", { richColors: true });
         return;
       }
+      const normalizedUrl = normalizeMediaUrl(rawUrl);
 
       if (!(await ensureOutputDirectory(true))) {
         return;
@@ -89,8 +101,13 @@
         vertical: false,
       });
       url = "";
-    } catch {
-      toast.error("Something went wrong", { richColors: true });
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Something went wrong",
+        {
+          richColors: true,
+        },
+      );
     }
   };
 </script>
@@ -103,6 +120,7 @@
   </div>
 {:else if !binariesReady}
   <SetupDialog
+    initialStatus={initialBinariesStatus}
     onReady={() => {
       binariesReady = true;
     }}

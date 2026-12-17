@@ -1,0 +1,15 @@
+{
+  "name": "grabbr",
+  "compatibility_date": "2026-12-10",
+  "workers_dev": true,
+  "preview_urls": true,
+  "previews": {},
+  "observability": { "enabled": true },
+  "main": "worker.ts",
+  "assets": {
+    "directory": "build",
+    "not_found_handling": "404-page",
+  },
+  "dependencies_instrumentation": { "enabled": false },
+  "send_metrics": false,
+}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isValidUrl } from "@grabbr/shared/url";
+  import { isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
   import { ClipboardPaste } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { toast } from "svelte-sonner";
@@ -16,15 +16,18 @@
 
   const pasteLink = async () => {
     try {
-      const pastedUrl = (await navigator.clipboard.readText()).trim();
-      if (!isValidUrl(pastedUrl)) {
+      const rawText = (await navigator.clipboard.readText()).trim();
+      if (!isValidUrl(rawText)) {
         toast.warning("Invalid URL", { id: "invalid-url", richColors: true });
         return;
       }
 
-      url = pastedUrl;
+      url = normalizeMediaUrl(rawText);
     } catch {
-      toast.warning("Something went wrong", { id: "invalid-url", richColors: true });
+      toast.warning("Could not read clipboard — try Cmd/Ctrl+V", {
+        id: "invalid-url",
+        richColors: true,
+      });
     }
   };
 </script>

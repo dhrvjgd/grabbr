@@ -7,10 +7,21 @@ import {
   DefaultPreferences,
   getByPath,
   isPreferencePath,
+  isReadOnlyPreferencePath,
   PreferencesSchema,
   withByPath,
 } from "../src/preferences";
-import { decodeMediaUrl, isValidUrl } from "../src/url";
+import { decodeMediaUrl, isValidUrl, normalizeMediaUrl, validateExternalHttpUrl } from "../src/url";
+import {
+  FormatSortAudioCodecEnum,
+  FormatSortFieldEnum,
+  FormatSortHdrEnum,
+  hasUnbalancedQuotes,
+  normalizeFormatSortOrder,
+  normalizeVideoFormatSelector,
+  parseCustomYtDlpArgs,
+  VideoCodecEnum,
+} from "../src/ytdlp";
 
 describe("Media URL validation", () => {
   test("accepts valid YouTube and Instagram URLs", async () => {
@@ -23,9 +34,15 @@ describe("Media URL validation", () => {
       "https://www.youtube.com/shorts/abc123",
       "https://www.youtube.com/live/live123",
       "https://www.youtube.com/embed/embed123",
+      "https://www.youtube.com/clip/UgkxClip123",
+      "https://www.youtube-nocookie.com/embed/embed123",
       "  https://www.instagram.com/reel/C12345/  ",
+      "https://www.instagram.com/reels/C12345/",
+      "https://www.instagram.com/some_user/reel/C12345/",
+      "https://www.instagram.com/some_user/p/C12345/",
       "https://instagram.com/p/C12345",
       "https://m.instagram.com/tv/C12345",
+      "https://instagr.am/p/C12345",
     ];
 
     for (const url of validUrls) {
@@ -33,6 +50,17 @@ describe("Media URL validation", () => {
       const parsed = await Effect.runPromise(decodeMediaUrl(url));
       expect(parsed).toBe(url.trim());
     }
+  });
+
+  test("normalizes scheme-less supported URLs", async () => {
+    expect(isValidUrl("youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
+    expect(normalizeMediaUrl("youtube.com/watch?v=dQw4w9WgXcQ")).toBe(
+      "https://youtube.com/watch?v=dQw4w9WgXcQ",
+    );
+    expect(isValidUrl("youtu.be/dQw4w9WgXcQ")).toBe(true);
+    expect(normalizeMediaUrl("  instagram.com/reels/C12345/  ")).toBe(
+      "https://instagram.com/reels/C12345/",
+    );
   });
 
   test("rejects unsupported hosts, missing video ids, and non-http protocols", () => {
@@ -46,8 +74,11 @@ describe("Media URL validation", () => {
       "https://youtu.be/",
       "https://www.youtube.com/shorts/",
       "https://www.youtube.com/channel/UC123",
+      "https://www.youtube-nocookie.com/watch?v=dQw4w9WgXcQ",
       "https://www.instagram.com/username/",
       "https://www.instagram.com/reel/",
+      "https://www.instagram.com/reels/",
+      "https://www.instagram.com/stories/user/123/",
       "https://vimeo.com/123456",
     ];
 
@@ -55,12 +86,24 @@ describe("Media URL validation", () => {
       expect(isValidUrl(url)).toBe(false);
     }
   });
+
+  test("validateExternalHttpUrl allows only http and https protocols", () => {
+    expect(validateExternalHttpUrl("  https://github.com/dhrvjgd/grabbr  ")).toBe(
+      "https://github.com/dhrvjgd/grabbr",
+    );
+    expect(validateExternalHttpUrl("http://localhost:5173")).toBe("http://localhost:5173/");
+    expect(() => validateExternalHttpUrl("file:///etc/passwd")).toThrow();
+    expect(() => validateExternalHttpUrl("javascript:alert(1)")).toThrow();
+    expect(() => validateExternalHttpUrl("ftp://example.com")).toThrow();
+    expect(() => validateExternalHttpUrl("not a url")).toThrow();
+  });
 });
 
 describe("Preferences schema and immutable path helpers", () => {
   test("validates DefaultPreferences and rejects out-of-range fields", () => {
     const decode = Schema.decodeUnknownSync(PreferencesSchema);
     expect(() => decode(DefaultPreferences)).not.toThrow();
+    expect(DefaultPreferences.base.filesystem.noPart).toBe(false);
 
     const invalidType = { ...DefaultPreferences, type: "podcast" };
     expect(() => decode(invalidType)).toThrow();
@@ -112,5 +155,101 @@ describe("Preferences schema and immutable path helpers", () => {
       FFmpegEncoderEnum.NVIDIA,
     ]);
     expect(DefaultPreferences.supportedEncoders).toEqual([FFmpegEncoderEnum.CPU]);
+  });
+
+  test("guards against prototype pollution and identifies read-only paths", () => {
+    expect(isPreferencePath("__proto__.polluted")).toBe(false);
+    expect(isPreferencePath("base.constructor.prototype")).toBe(false);
+    expect(getByPath(DefaultPreferences, "constructor.name")).toBeUndefined();
+    expect(() => withByPath(DefaultPreferences, "__proto__.polluted", true)).toThrow();
+    expect(() => withByPath(DefaultPreferences, "base.prototype.x", true)).toThrow();
+
+    expect(isReadOnlyPreferencePath("appVersion")).toBe(true);
+    expect(isReadOnlyPreferencePath("supportedEncoders")).toBe(true);
+    expect(isReadOnlyPreferencePath("encoderDetectionError")).toBe(true);
+    expect(isReadOnlyPreferencePath("audio.preset")).toBe(false);
+  });
+
+  test("upgrades legacy height-capped video format selectors", () => {
+    expect(normalizeVideoFormatSelector("bv[height<=1080]+ba/best")).toBe(
+      "bv[height<=1080]+ba/b[height<=1080]/best",
+    );
+    expect(normalizeVideoFormatSelector("bv+ba/best")).toBe("bv+ba/best");
+  });
+
+  test("validates expanded formatSort preferences and priority order normalization", () => {
+    const decode = Schema.decodeUnknownSync(PreferencesSchema);
+    let prefs = withByPath(DefaultPreferences, "video.custom.videoFormat.formatSort", {
+      enabled: true,
+      vcodec: VideoCodecEnum.AV01,
+      vcodecEnabled: true,
+      acodec: FormatSortAudioCodecEnum.OPUS,
+      hdr: FormatSortHdrEnum.HDR10,
+      fps: 60,
+      preferSmallest: true,
+      order: [
+        FormatSortFieldEnum.RES,
+        FormatSortFieldEnum.VCODEC,
+        FormatSortFieldEnum.HDR,
+        FormatSortFieldEnum.ACODEC,
+        FormatSortFieldEnum.FPS,
+        FormatSortFieldEnum.SIZE,
+      ],
+    });
+    expect(() => decode(prefs)).not.toThrow();
+
+    prefs = withByPath(prefs, "video.custom.videoFormat.formatSort.acodec", null);
+    prefs = withByPath(prefs, "video.custom.videoFormat.formatSort.hdr", null);
+    prefs = withByPath(prefs, "video.custom.videoFormat.formatSort.fps", null);
+    expect(() => decode(prefs)).not.toThrow();
+
+    const invalidCodec = withByPath(
+      DefaultPreferences,
+      "video.custom.videoFormat.formatSort.acodec",
+      "invalid-codec",
+    );
+    expect(() => decode(invalidCodec)).toThrow();
+
+    expect(normalizeFormatSortOrder([FormatSortFieldEnum.RES, FormatSortFieldEnum.RES])).toEqual([
+      FormatSortFieldEnum.RES,
+      FormatSortFieldEnum.VCODEC,
+      FormatSortFieldEnum.ACODEC,
+      FormatSortFieldEnum.FPS,
+      FormatSortFieldEnum.HDR,
+      FormatSortFieldEnum.SIZE,
+    ]);
+  });
+
+  test("parses custom yt-dlp arguments with quotes, escapes, and quote validation", () => {
+    expect(parseCustomYtDlpArgs("")).toEqual([]);
+    expect(parseCustomYtDlpArgs("   ")).toEqual([]);
+    expect(
+      parseCustomYtDlpArgs(
+        '--concurrent-fragments 4 --sub-langs "en.*,ja" --sponsorblock-mark all',
+      ),
+    ).toEqual([
+      "--concurrent-fragments",
+      "4",
+      "--sub-langs",
+      "en.*,ja",
+      "--sponsorblock-mark",
+      "all",
+    ]);
+    expect(parseCustomYtDlpArgs(`--paths 'C:\\Media\\YouTube' -o "a \\"b\\" c"`)).toEqual([
+      "--paths",
+      "C:\\Media\\YouTube",
+      "-o",
+      'a "b" c',
+    ]);
+    expect(parseCustomYtDlpArgs('--limit-rate 5M\n--sub-langs "en.*,ja"\n  --embed-subs')).toEqual([
+      "--limit-rate",
+      "5M",
+      "--sub-langs",
+      "en.*,ja",
+      "--embed-subs",
+    ]);
+    expect(hasUnbalancedQuotes('--limit-rate "5M')).toBe(true);
+    expect(hasUnbalancedQuotes("--limit-rate '5M")).toBe(true);
+    expect(hasUnbalancedQuotes('--sub-langs "en.*"')).toBe(false);
   });
 });

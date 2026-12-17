@@ -1,14 +1,26 @@
 import { join } from "node:path";
 
-import { type FFmpegAPI, FFmpegEncoderEnum, FFmpegVCodecCPUEnum } from "@grabbr/shared/ffmpeg";
+import {
+  type FFmpegAPI,
+  FFmpegEncoderEnum,
+  FFmpegTargetEnum,
+  FFmpegVCodecCPUEnum,
+} from "@grabbr/shared/ffmpeg";
 import type { Preferences } from "@grabbr/shared/preferences";
 import {
   AudioFormatEnum,
   type AudioPreferences,
   AudioQualityEnum,
   type BasePreferences,
+  FormatSortFieldEnum,
+  hasCliFlag,
+  hasCustomOutputFlag,
   JsRuntimesEnum,
+  normalizeFormatSortOrder,
+  normalizeVideoFormatSelector,
+  parseCustomYtDlpArgs,
   QLTY_CHNG_AUDIO_FMTS,
+  SUB_EMBED_VIDEO_FMTS,
   THUMB_EMBED_AUDIO_FMTS,
   THUMB_EMBED_VIDEO_FMTS,
   VideoMergeOutputFormatEnum,
@@ -156,6 +168,7 @@ export const buildBaseArgs = (base: BasePreferences, bunPath?: string): string[]
   if (filesystem.paths) {
     const { paths } = filesystem;
     if (paths.home) args.push("--paths", `home:${paths.home}`);
+    else if (paths.output) args.push("--paths", `home:${paths.output}`);
     if (paths.temp) args.push("--paths", `temp:${paths.temp}`);
     if (paths.subtitles) args.push("--paths", `subtitle:${paths.subtitles}`);
     if (paths.thumbnails) args.push("--paths", `thumbnail:${paths.thumbnails}`);
@@ -340,6 +353,7 @@ export const buildAudioArgs = (audio: AudioPreferences): string[] => {
       "0",
       "--audio-format",
       AudioFormatEnum.MP3,
+      "--embed-thumbnail",
       "--embed-metadata",
       "--embed-chapters",
     );
@@ -403,12 +417,39 @@ export const buildFormatSortValue = (
   if (fs.hasVid) parts.push("hasvid");
   if (fs.hasAud) parts.push("hasaud");
   if (fs.iePref) parts.push(`ie_pref:${fs.iePref}`);
-  if (fs.lang) parts.push(`lang:${fs.lang}`);
+  if (fs.lang) parts.push(/^-?\d+(\.\d+)?$/.test(fs.lang) ? `lang:${fs.lang}` : "lang");
   if (fs.quality) parts.push(`quality:${fs.quality}`);
   if (fs.source) parts.push(`source:${fs.source}`);
   if (fs.proto) parts.push(`proto:${fs.proto}`);
-  parts.push(`vcodec:${fs.vcodec}`);
-  if (fs.acodec) parts.push(`acodec:${fs.acodec}`);
+
+  const order = normalizeFormatSortOrder(fs.order);
+  const vcodecEnabled = fs.vcodecEnabled ?? fs.enabled;
+  const nonResTokens: Record<Exclude<FormatSortFieldEnum, "res">, string | null> = {
+    [FormatSortFieldEnum.VCODEC]: vcodecEnabled ? `vcodec:${fs.vcodec}` : null,
+    [FormatSortFieldEnum.ACODEC]: fs.acodec ? `acodec:${fs.acodec}` : null,
+    [FormatSortFieldEnum.FPS]: fs.fps != null ? `fps:${fs.fps}` : null,
+    [FormatSortFieldEnum.HDR]: fs.hdr ? `hdr:${fs.hdr}` : null,
+    [FormatSortFieldEnum.SIZE]: fs.preferSmallest ? "+size,+br" : null,
+  };
+
+  for (let i = 0; i < order.length; i++) {
+    const field = order[i]!;
+    if (field === FormatSortFieldEnum.RES) {
+      if (fs.res !== undefined) {
+        parts.push(`res:${fs.res}`);
+      } else {
+        const hasActiveRuleAfterRes = order
+          .slice(i + 1)
+          .some((nextField) => nextField !== FormatSortFieldEnum.RES && nonResTokens[nextField]);
+        if (hasActiveRuleAfterRes) parts.push("res");
+      }
+      continue;
+    }
+
+    const token = nonResTokens[field];
+    if (token) parts.push(token);
+  }
+
   if (fs.vext) parts.push(`vext:${fs.vext}`);
   if (fs.aext) parts.push(`aext:${fs.aext}`);
   if (fs.ext) parts.push(`ext:${fs.ext}`);
@@ -416,9 +457,6 @@ export const buildFormatSortValue = (
   if (fs.fsApprox) parts.push(`fs_approx:${fs.fsApprox}`);
   if (fs.height) parts.push(`height:${fs.height}`);
   if (fs.width) parts.push(`width:${fs.width}`);
-  if (fs.res) parts.push(`res:${fs.res}`);
-  if (fs.fps) parts.push(`fps:${fs.fps}`);
-  if (fs.hdr) parts.push(`hdr:${fs.hdr}`);
   if (fs.channels) parts.push(`channels:${fs.channels}`);
   if (fs.tbr) parts.push(`tbr:${fs.tbr}`);
   if (fs.vbr) parts.push(`vbr:${fs.vbr}`);
@@ -429,7 +467,10 @@ export const buildFormatSortValue = (
   return parts.join(",");
 };
 
-export const buildPostProcessorArgs = (ppa: FFmpegAPI): string => {
+export const buildPostProcessorArgs = (
+  ppa: FFmpegAPI,
+  targetOverride?: FFmpegTargetEnum,
+): string => {
   const args: string[] = [`-c:a ${ppa.audioCodec}`];
 
   switch (ppa.encoder) {
@@ -451,7 +492,7 @@ export const buildPostProcessorArgs = (ppa: FFmpegAPI): string => {
     case FFmpegEncoderEnum.AMD: {
       const { videoCodec, preset, qp } = ppa[FFmpegEncoderEnum.AMD];
       args.push(`-c:v ${videoCodec}`, `-preset ${preset}`);
-      if (qp !== -1) args.push(`-qp ${qp}`);
+      if (qp !== -1) args.push(`-qp_i ${qp}`, `-qp_p ${qp}`);
       break;
     }
 
@@ -463,7 +504,7 @@ export const buildPostProcessorArgs = (ppa: FFmpegAPI): string => {
     }
   }
 
-  return `${ppa.target}${args.join(" ")}`;
+  return `${targetOverride ?? ppa.target}${args.join(" ")}`;
 };
 
 export const buildVideoArgs = (video: VideoPreferences): string[] => {
@@ -475,6 +516,7 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
       "bestvideo+bestaudio/best",
       "--merge-output-format",
       VideoMergeOutputFormatEnum.MP4,
+      "--write-subs",
       "--embed-thumbnail",
       "--embed-metadata",
       "--embed-chapters",
@@ -485,9 +527,10 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
 
   const { videoFormat, subtitle, postProcessing } = video.custom;
 
-  args.push("--format", videoFormat.format);
-  if (videoFormat.formatSort.enabled) {
-    args.push("--format-sort", buildFormatSortValue(videoFormat.formatSort));
+  args.push("--format", normalizeVideoFormatSelector(videoFormat.format));
+  const sortValue = buildFormatSortValue(videoFormat.formatSort);
+  if (sortValue) {
+    args.push("--format-sort", sortValue);
   }
   if (videoFormat.formatSortReset) args.push("--format-sort-reset");
   if (videoFormat.formatSortForce) args.push("--format-sort-force");
@@ -504,14 +547,21 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
   if (videoFormat.listFormats) args.push("--list-formats");
   args.push("--merge-output-format", videoFormat.mergeOutputFormat);
 
+  const canEmbedSubs = SUB_EMBED_VIDEO_FMTS.includes(videoFormat.mergeOutputFormat);
+  const willEmbedSubs = postProcessing.embedSubs && canEmbedSubs && !postProcessing.noEmbedSubs;
+
   if (subtitle) {
-    if (subtitle.writeSubs) args.push("--write-subs");
+    if (subtitle.writeSubs || (willEmbedSubs && !subtitle.noWriteSubs)) {
+      args.push("--write-subs");
+    }
     if (subtitle.noWriteSubs) args.push("--no-write-subs");
     if (subtitle.writeAutoSubs) args.push("--write-auto-subs");
     if (subtitle.noWriteAutoSubs) args.push("--no-write-auto-subs");
     if (subtitle.listSubs) args.push("--list-subs");
     if (subtitle.subFormat) args.push("--sub-format", subtitle.subFormat);
     if (subtitle.subLangs) args.push("--sub-langs", subtitle.subLangs);
+  } else if (willEmbedSubs) {
+    args.push("--write-subs");
   }
 
   if (postProcessing.remuxVideo) args.push("--remux-video", postProcessing.remuxVideo);
@@ -520,7 +570,7 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
   if (postProcessing.noKeepVideo) args.push("--no-keep-video");
   if (postProcessing.postOverwrites) args.push("--post-overwrites");
   if (postProcessing.noPostOverwrites) args.push("--no-post-overwrites");
-  if (postProcessing.embedSubs) args.push("--embed-subs");
+  if (willEmbedSubs) args.push("--embed-subs");
   if (postProcessing.noEmbedSubs) args.push("--no-embed-subs");
   if (
     postProcessing.embedThumbnail &&
@@ -559,7 +609,22 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
   }
 
   if (postProcessing.postProcessorArgs.enabled) {
-    args.push("--postprocessor-args", buildPostProcessorArgs(postProcessing.postProcessorArgs));
+    const ppa = postProcessing.postProcessorArgs;
+    if (ppa.target === FFmpegTargetEnum.FFMPEG || ppa.target === FFmpegTargetEnum.MERGER_FFMPEG) {
+      if (!postProcessing.recodeVideo && !postProcessing.remuxVideo) {
+        args.push("--recode-video", videoFormat.mergeOutputFormat);
+      }
+      args.push(
+        "--postprocessor-args",
+        buildPostProcessorArgs(ppa, FFmpegTargetEnum.MERGER_FFMPEG),
+      );
+      args.push(
+        "--postprocessor-args",
+        buildPostProcessorArgs(ppa, FFmpegTargetEnum.VIDEO_CONVERTOR_FFMPEG),
+      );
+    } else {
+      args.push("--postprocessor-args", buildPostProcessorArgs(ppa));
+    }
   }
 
   return args;
@@ -571,18 +636,30 @@ export const buildDownloadArgs = (
   ffmpegPath: string,
   options?: { readonly bunPath?: string },
 ): string[] => {
+  const customArgs = parseCustomYtDlpArgs(preferences.base.general.customArgs);
   const defaultArgs = [
     "--print",
     "before_dl:before_dl:%(title)s|%(thumbnail)s|%(duration)s|%(filesize,filesize_approx)s",
     "--print",
     "after_move:after_move:%(filepath)s",
-    "--ffmpeg-location",
-    ffmpegPath,
+    ...(hasCliFlag(customArgs, ["--ffmpeg-location"]) ? [] : ["--ffmpeg-location", ffmpegPath]),
     "--newline",
     "--progress",
     "--progress-template",
     "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
   ];
+
+  if (customArgs.length > 0) {
+    const runtimeArgs: string[] = [];
+    if (options?.bunPath && !hasCliFlag(customArgs, ["--js-runtimes", "--no-js-runtimes"])) {
+      runtimeArgs.push("--js-runtimes", `bun:${options.bunPath}`);
+    }
+    if (preferences.base.filesystem.output && !hasCustomOutputFlag(customArgs)) {
+      runtimeArgs.push("--paths", `home:${preferences.base.filesystem.output}`);
+    }
+    return [...defaultArgs, ...runtimeArgs, ...customArgs, url];
+  }
+
   const baseArgs = buildBaseArgs(preferences.base, options?.bunPath);
   const typeArgs =
     preferences.type === "audio"

@@ -97,6 +97,86 @@ export const VideoCodecEnum = {
 } as const;
 export type VideoCodecEnum = (typeof VideoCodecEnum)[keyof typeof VideoCodecEnum];
 
+export const FormatSortAudioCodecEnum = {
+  FLAC: "flac",
+  ALAC: "alac",
+  WAV: "wav",
+  AIFF: "aiff",
+  OPUS: "opus",
+  VORBIS: "vorbis",
+  AAC: "aac",
+  MP4A: "mp4a",
+  MP3: "mp3",
+  AC4: "ac4",
+  EAC3: "eac3",
+  AC3: "ac3",
+  DTS: "dts",
+} as const;
+export type FormatSortAudioCodecEnum =
+  (typeof FormatSortAudioCodecEnum)[keyof typeof FormatSortAudioCodecEnum];
+
+export const FormatSortHdrEnum = {
+  DV: "DV",
+  HDR12: "HDR12",
+  HDR10_PLUS: "HDR10+",
+  HDR10: "HDR10",
+  HLG: "HLG",
+  SDR: "SDR",
+} as const;
+export type FormatSortHdrEnum = (typeof FormatSortHdrEnum)[keyof typeof FormatSortHdrEnum];
+
+export const FormatSortFieldEnum = {
+  VCODEC: "vcodec",
+  ACODEC: "acodec",
+  FPS: "fps",
+  HDR: "hdr",
+  RES: "res",
+  SIZE: "size",
+} as const;
+export type FormatSortFieldEnum = (typeof FormatSortFieldEnum)[keyof typeof FormatSortFieldEnum];
+
+export const FormatSortFieldSchema = Schema.Literals([
+  FormatSortFieldEnum.VCODEC,
+  FormatSortFieldEnum.ACODEC,
+  FormatSortFieldEnum.FPS,
+  FormatSortFieldEnum.HDR,
+  FormatSortFieldEnum.RES,
+  FormatSortFieldEnum.SIZE,
+]);
+
+export const DEFAULT_FORMAT_SORT_ORDER: readonly FormatSortFieldEnum[] = [
+  FormatSortFieldEnum.VCODEC,
+  FormatSortFieldEnum.ACODEC,
+  FormatSortFieldEnum.FPS,
+  FormatSortFieldEnum.HDR,
+  FormatSortFieldEnum.RES,
+  FormatSortFieldEnum.SIZE,
+];
+
+/**
+ * Returns a complete, deduplicated priority order containing every supported
+ * `FormatSortFieldEnum`, preserving `order` relative positions first.
+ */
+export const normalizeFormatSortOrder = (
+  order?: readonly FormatSortFieldEnum[],
+): FormatSortFieldEnum[] => {
+  const result: FormatSortFieldEnum[] = [];
+  const seen = new Set<FormatSortFieldEnum>();
+  for (const field of order ?? []) {
+    if (!seen.has(field)) {
+      seen.add(field);
+      result.push(field);
+    }
+  }
+  for (const field of DEFAULT_FORMAT_SORT_ORDER) {
+    if (!seen.has(field)) {
+      seen.add(field);
+      result.push(field);
+    }
+  }
+  return result;
+};
+
 export const QLTY_CHNG_AUDIO_FMTS: readonly AudioFormatEnum[] = [
   AudioFormatEnum.OPUS,
   AudioFormatEnum.M4A,
@@ -116,6 +196,131 @@ export const THUMB_EMBED_VIDEO_FMTS: readonly VideoMergeOutputFormatEnum[] = [
   VideoMergeOutputFormatEnum.MKV,
   VideoMergeOutputFormatEnum.MOV,
 ];
+
+export const SUB_EMBED_VIDEO_FMTS: readonly VideoMergeOutputFormatEnum[] = [
+  VideoMergeOutputFormatEnum.MP4,
+  VideoMergeOutputFormatEnum.MKV,
+  VideoMergeOutputFormatEnum.WEBM,
+];
+
+const LEGACY_HEIGHT_FORMAT_RE = /^bv\[height<=(\d+)\]\+ba\/best$/;
+
+const scanCustomYtDlpArgs = (
+  raw: string,
+): { readonly tokens: string[]; readonly unclosedQuote: boolean } => {
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (
+        next !== undefined &&
+        (next === "\\" ||
+          next === quote ||
+          (quote === null && (next === '"' || next === "'" || /\s/.test(next))))
+      ) {
+        current += next;
+        inToken = true;
+        i++;
+        continue;
+      }
+      current += ch;
+      inToken = true;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+
+    current += ch;
+    inToken = true;
+  }
+
+  if (inToken) {
+    tokens.push(current);
+  }
+  return { tokens, unclosedQuote: quote !== null };
+};
+
+/**
+ * Splits a raw CLI argument string into tokens, respecting single quotes,
+ * double quotes, and backslash escapes.
+ */
+export const parseCustomYtDlpArgs = (raw?: string): string[] => {
+  if (!raw?.trim()) return [];
+  return scanCustomYtDlpArgs(raw).tokens;
+};
+
+/**
+ * Reports whether `raw` ends with an unclosed single or double quote.
+ */
+export const hasUnbalancedQuotes = (raw: string): boolean => scanCustomYtDlpArgs(raw).unclosedQuote;
+
+/**
+ * Checks whether parsed CLI tokens include any of the given long or short flags.
+ */
+export const hasCliFlag = (
+  tokens: readonly string[],
+  longFlags: readonly string[],
+  shortFlags: readonly string[] = [],
+): boolean =>
+  tokens.some(
+    (token) =>
+      longFlags.some((flag) => token === flag || token.startsWith(`${flag}=`)) ||
+      shortFlags.some((flag) => token === flag || token.startsWith(flag)),
+  );
+
+/**
+ * Reports whether parsed custom yt-dlp arguments specify an output path or template.
+ */
+export const hasCustomOutputFlag = (tokens: readonly string[]): boolean =>
+  hasCliFlag(tokens, ["--paths", "--output"], ["-P", "-o"]);
+
+/**
+ * Upgrades legacy `bv[height<=H]+ba/best` format selectors so single-stream
+ * fallbacks (`b[height<=H]`) also honor the configured height ceiling.
+ */
+export const normalizeVideoFormatSelector = (format: string): string => {
+  const match = LEGACY_HEIGHT_FORMAT_RE.exec(format);
+  if (!match) return format;
+  const height = match[1]!;
+  return `bv[height<=${height}]+ba/b[height<=${height}]/best`;
+};
 
 export const JsRuntimeSchema = Schema.Literals([
   JsRuntimesEnum.NODE,
@@ -217,6 +422,7 @@ export const BasePreferencesSchema = Schema.Struct({
     noJsRuntimes: Schema.optional(Schema.Boolean),
     remoteComponents: Schema.optional(Schema.Literals(["ejs:npm", "ejs:github"])),
     noRemoteComponents: Schema.optional(Schema.Boolean),
+    customArgs: Schema.optional(Schema.String),
   }),
 
   network: Schema.optional(
@@ -542,22 +748,25 @@ export const VideoPreferencesSchema = Schema.Struct({
           Schema.Literals(["https", "http", "m3u8_native", "m3u8", "dash", "ftp", "ftps"]),
         ),
         vcodec: VideoCodecSchema,
+        vcodecEnabled: Schema.optional(Schema.Boolean),
         acodec: Schema.optional(
-          Schema.Literals([
-            "flac",
-            "alac",
-            "wav",
-            "aiff",
-            "opus",
-            "vorbis",
-            "aac",
-            "mp4a",
-            "mp3",
-            "ac4",
-            "eac3",
-            "ac3",
-            "dts",
-          ]),
+          Schema.NullOr(
+            Schema.Literals([
+              FormatSortAudioCodecEnum.FLAC,
+              FormatSortAudioCodecEnum.ALAC,
+              FormatSortAudioCodecEnum.WAV,
+              FormatSortAudioCodecEnum.AIFF,
+              FormatSortAudioCodecEnum.OPUS,
+              FormatSortAudioCodecEnum.VORBIS,
+              FormatSortAudioCodecEnum.AAC,
+              FormatSortAudioCodecEnum.MP4A,
+              FormatSortAudioCodecEnum.MP3,
+              FormatSortAudioCodecEnum.AC4,
+              FormatSortAudioCodecEnum.EAC3,
+              FormatSortAudioCodecEnum.AC3,
+              FormatSortAudioCodecEnum.DTS,
+            ]),
+          ),
         ),
         vext: Schema.optional(Schema.Literals(["mp4", "mov", "webm", "flv"])),
         aext: Schema.optional(Schema.Literals(["m4a", "aac", "mp3", "ogg", "opus", "webm"])),
@@ -567,8 +776,21 @@ export const VideoPreferencesSchema = Schema.Struct({
         height: Schema.optional(Schema.Number),
         width: Schema.optional(Schema.Number),
         res: Schema.optional(Schema.Number),
-        fps: Schema.optional(Schema.Number),
-        hdr: Schema.optional(Schema.Literals(["DV", "HDR12", "HDR10+", "HDR10", "HLG", "SDR"])),
+        fps: Schema.optional(Schema.NullOr(Schema.Number)),
+        hdr: Schema.optional(
+          Schema.NullOr(
+            Schema.Literals([
+              FormatSortHdrEnum.DV,
+              FormatSortHdrEnum.HDR12,
+              FormatSortHdrEnum.HDR10_PLUS,
+              FormatSortHdrEnum.HDR10,
+              FormatSortHdrEnum.HLG,
+              FormatSortHdrEnum.SDR,
+            ]),
+          ),
+        ),
+        preferSmallest: Schema.optional(Schema.Boolean),
+        order: Schema.optional(Schema.Array(FormatSortFieldSchema)),
         channels: Schema.optional(Schema.Number),
         tbr: Schema.optional(Schema.Number),
         vbr: Schema.optional(Schema.Number),

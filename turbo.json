@@ -14,9 +14,6 @@
       "dependsOn": ["^clean"],
       "cache": false
     },
-    "lint": {
-      "dependsOn": ["^lint"]
-    },
     "check-types": {
       "dependsOn": ["^check-types"]
     },

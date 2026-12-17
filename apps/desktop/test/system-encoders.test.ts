@@ -1,18 +1,31 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
 import { Effect, Layer, Sink, Stream } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
+  mapVendorIdsForPlatform,
   mapVendorIdsToEncoders,
   parseLinuxVendorIds,
   parseMacOsVendorIds,
   parseWindowsVendorIds,
+  readLinuxSysfsVendorIds,
   SystemEncoders,
 } from "../src/services/SystemEncoders.ts";
 
 describe("SystemEncoders", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("parses PCI vendor IDs across platforms and maps to encoders", () => {
     const linuxOut = [
       "00:02.0 0300: 8086:9a49 (rev 01)",
@@ -41,6 +54,42 @@ describe("SystemEncoders", () => {
       FFmpegEncoderEnum.NVIDIA,
       FFmpegEncoderEnum.INTEL,
     ]);
+  });
+
+  test("filters hardware encoders by platform compatibility", () => {
+    expect(mapVendorIdsForPlatform([0x1002, 0x8086], "darwin")).toEqual([FFmpegEncoderEnum.CPU]);
+
+    expect(
+      mapVendorIdsForPlatform([0x1002, 0x10de, 0x8086], "linux", { hasLinuxAmfRuntime: false }),
+    ).toEqual([FFmpegEncoderEnum.CPU, FFmpegEncoderEnum.NVIDIA, FFmpegEncoderEnum.INTEL]);
+
+    expect(
+      mapVendorIdsForPlatform([0x1002, 0x8086], "linux", { hasLinuxAmfRuntime: true }),
+    ).toEqual([FFmpegEncoderEnum.CPU, FFmpegEncoderEnum.AMD, FFmpegEncoderEnum.INTEL]);
+
+    expect(mapVendorIdsForPlatform([0x1002, 0x10de, 0x8086], "win32")).toEqual([
+      FFmpegEncoderEnum.CPU,
+      FFmpegEncoderEnum.AMD,
+      FFmpegEncoderEnum.NVIDIA,
+      FFmpegEncoderEnum.INTEL,
+    ]);
+  });
+
+  test("reads display controller vendors from Linux sysfs layout", () => {
+    const sysfsDir = mkdtempSync(join(tmpdir(), "grabbr-sysfs-"));
+    tempDirs.push(sysfsDir);
+
+    const gpuDir = join(sysfsDir, "0000:01:00.0");
+    mkdirSync(gpuDir);
+    writeFileSync(join(gpuDir, "class"), "0x030000\n");
+    writeFileSync(join(gpuDir, "vendor"), "0x10de\n");
+
+    const nicDir = join(sysfsDir, "0000:02:00.0");
+    mkdirSync(nicDir);
+    writeFileSync(join(nicDir, "class"), "0x020000\n");
+    writeFileSync(join(nicDir, "vendor"), "0x10ec\n");
+
+    expect(readLinuxSysfsVendorIds(sysfsDir)).toEqual([0x10de]);
   });
 
   test("falls back gracefully to CPU when spawner fails", async () => {

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import type { BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
 import { Effect, Fiber, Layer, Path, Stream } from "effect";
 
-import { BinarySetup } from "../src/services/BinarySetup.ts";
+import { BinaryResolver } from "../src/services/BinaryResolver.ts";
+import { BinarySetup, parseSha256Sums } from "../src/services/BinarySetup.ts";
 import { BunChildProcessSpawnerLayer } from "../src/services/BunChildProcessSpawner.ts";
 
 const fakeBinary = (label: string, exitCode = 0) =>
@@ -245,6 +246,92 @@ describe("BinarySetup", () => {
       }).pipe(Effect.provide(layer)),
     );
 
+    expect(status).toEqual({ ffmpeg: true, ytDlp: true });
+  });
+
+  test("parseSha256Sums parses checksum manifests and ignores comments", () => {
+    const manifest = [
+      "# comment",
+      "A".repeat(64) + "  yt-dlp_linux",
+      "b".repeat(64) + " *bin/ffmpeg-master-latest-linux64-gpl.tar.xz",
+    ].join("\n");
+
+    expect(parseSha256Sums(manifest, "yt-dlp_linux")).toBe("a".repeat(64));
+    expect(parseSha256Sums(manifest, "ffmpeg-master-latest-linux64-gpl.tar.xz")).toBe(
+      "b".repeat(64),
+    );
+    expect(parseSha256Sums(manifest, "missing")).toBeUndefined();
+  });
+
+  test("setupYtDlp verifies SHA-256 checksums and rejects mismatches", async () => {
+    const payload = new TextEncoder().encode(fakeBinary("yt-dlp"));
+    const goodDigest = new Bun.CryptoHasher("sha256").update(payload).digest("hex");
+    const badDigest = "0".repeat(64);
+
+    let activeDigest = goodDigest;
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/SHA2-256SUMS") {
+          return new Response(`${activeDigest}  yt-dlp\n`);
+        }
+        return new Response(payload);
+      },
+    });
+    servers.push(server);
+
+    const binDir = join(makeTempDir(), "bin");
+    const goodLayer = BinarySetup.makeLayer({
+      binDir,
+      ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
+      ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
+    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(Path.layer));
+
+    await Effect.runPromise(
+      BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(goodLayer)),
+    );
+    expect(existsSync(join(binDir, "yt-dlp"))).toBe(true);
+
+    activeDigest = badDigest;
+    const badBinDir = join(makeTempDir(), "bad-bin");
+    const badLayer = BinarySetup.makeLayer({
+      binDir: badBinDir,
+      ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
+      ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
+    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(Path.layer));
+
+    const exit = await Effect.runPromiseExit(
+      BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(badLayer)),
+    );
+    expect(exit._tag).toBe("Failure");
+    expect(existsSync(join(badBinDir, "yt-dlp"))).toBe(false);
+  });
+
+  test("getStatus uses BinaryResolver fallback when checkResolverFallback is enabled", async () => {
+    const workDir = makeTempDir();
+    const userDataDir = join(workDir, "userData");
+    const resourcesDir = join(workDir, "resources");
+    const resBinDir = join(resourcesDir, "app", "bin");
+    writeFakeBinary(resBinDir, "ffmpeg", "ffmpeg");
+    writeFakeBinary(resBinDir, "ffprobe", "ffprobe");
+    writeFakeBinary(resBinDir, "yt-dlp", "yt-dlp");
+
+    const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir }).pipe(
+      Layer.provide(Path.layer),
+    );
+    const setupLayer = BinarySetup.makeLayer({
+      binDir: join(userDataDir, "bin"),
+      checkResolverFallback: true,
+    }).pipe(
+      Layer.provide(BunChildProcessSpawnerLayer),
+      Layer.provide(resolverLayer),
+      Layer.provide(Path.layer),
+    );
+
+    const status = await Effect.runPromise(
+      BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
+    );
     expect(status).toEqual({ ffmpeg: true, ytDlp: true });
   });
 });

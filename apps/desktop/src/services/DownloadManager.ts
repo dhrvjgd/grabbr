@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import type { Preferences } from "@grabbr/shared/preferences";
-import { decodeMediaUrl } from "@grabbr/shared/url";
-import { JsRuntimesEnum } from "@grabbr/shared/ytdlp";
-import { Cause, Context, Effect, FiberMap, Layer, Ref, Semaphore, Stream } from "effect";
+import { decodeMediaUrl, normalizeMediaUrl } from "@grabbr/shared/url";
+import { hasCustomOutputFlag, JsRuntimesEnum, parseCustomYtDlpArgs } from "@grabbr/shared/ytdlp";
+import { Cause, Context, Effect, FiberMap, Layer, Option, Ref, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { BinaryNotFoundError } from "../errors.ts";
 import { buildDownloadArgs } from "../lib/ytdlp-args.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
 import { DownloadEvents } from "./DownloadEvents.ts";
@@ -19,6 +20,40 @@ const parseOptionalNumber = (raw: string | undefined): number | undefined => {
   if (!raw || raw === "NA") return undefined;
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : undefined;
+};
+
+const STAGE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["[Merger]", "Merging streams"],
+  ["[ExtractAudio]", "Extracting audio"],
+  ["[VideoConvertor]", "Converting video"],
+  ["[VideoRemuxer]", "Remuxing video"],
+  ["[EmbedSubtitle]", "Embedding subtitles"],
+  ["[EmbedThumbnail]", "Embedding thumbnail"],
+  ["[Metadata]", "Embedding metadata"],
+  ["[SplitChapters]", "Splitting chapters"],
+  ["[ModifyChapters]", "Editing chapters"],
+];
+
+const parseDownloadStage = (line: string): string | undefined => {
+  for (const [prefix, label] of STAGE_PREFIXES) {
+    if (line.startsWith(prefix)) return label;
+  }
+  return undefined;
+};
+
+const formatUnexpectedError = (cause: Cause.Cause<unknown>): string => {
+  const errOpt = Cause.findErrorOption(cause);
+  if (Option.isSome(errOpt)) {
+    const err = errOpt.value;
+    if (err instanceof BinaryNotFoundError) {
+      return `Missing ${err.binary}. Re-run setup or install it.`;
+    }
+    if (err instanceof Error && err.message.trim().length > 0) {
+      return err.message.trim();
+    }
+  }
+  const pretty = Cause.prettyErrors(cause)[0]?.message?.trim();
+  return pretty && pretty.length > 0 ? pretty : "Something went wrong";
 };
 
 export class DownloadManager extends Context.Service<
@@ -45,11 +80,46 @@ export class DownloadManager extends Context.Service<
 
       const resolveBundledBunPath = (jsRuntime: string): string | undefined => {
         if (jsRuntime !== JsRuntimesEnum.BUN) return undefined;
-        if (Bun.which("bun")) return undefined;
-        return basename(process.execPath).toLowerCase().startsWith("bun")
-          ? process.execPath
-          : undefined;
+        const execBase = basename(process.execPath).toLowerCase();
+        if (execBase.startsWith("bun")) {
+          return process.execPath;
+        }
+        const siblingName = process.platform === "win32" ? "bun.exe" : "bun";
+        const siblingPath = join(dirname(process.execPath), siblingName);
+        if (existsSync(siblingPath)) {
+          return siblingPath;
+        }
+        return undefined;
       };
+
+      const signalProcess = (id: string, signal: "SIGSTOP" | "SIGCONT") =>
+        Effect.sync(() => {
+          const handle = handles.get(id);
+          if (!handle || process.platform === "win32") return false;
+          const pid = Number(handle.pid);
+          try {
+            process.kill(-pid, signal);
+            return true;
+          } catch {
+            try {
+              process.kill(pid, signal);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        });
+
+      // Ensure paused downloads are woken and terminated before shutdown.
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          for (const id of [...pausedIds]) {
+            pausedIds.delete(id);
+            yield* signalProcess(id, "SIGCONT");
+          }
+          yield* FiberMap.clear(activeDownloads).pipe(Effect.ignore);
+        }),
+      );
 
       const runDownload = Effect.fn("DownloadManager.runDownload")(function* (
         id: string,
@@ -59,6 +129,8 @@ export class DownloadManager extends Context.Service<
         const nameRef = yield* Ref.make("");
         const filePathRef = yield* Ref.make("");
         const lastStderrRef = yield* Ref.make("");
+        const startedRef = yield* Ref.make(false);
+        const stageActiveRef = yield* Ref.make(false);
         let lastPublishedBytes = -1;
         let lastPublishedAt = 0;
 
@@ -91,25 +163,48 @@ export class DownloadManager extends Context.Service<
                 .split("|");
               const downloadedBytes = parseOptionalNumber(downloadedRaw);
               if (downloadedBytes === undefined) return;
+              const totalBytesEstimate = parseOptionalNumber(totalRaw);
 
               const now = Date.now();
               if (downloadedBytes < lastPublishedBytes) {
-                lastPublishedBytes = downloadedBytes;
+                lastPublishedBytes = -1;
+                lastPublishedAt = 0;
               }
+              const completedStream =
+                totalBytesEstimate !== undefined && downloadedBytes >= totalBytesEstimate;
               const advanced = downloadedBytes - lastPublishedBytes >= 262_144;
               const aged = now - lastPublishedAt >= 500;
-              if (!advanced && !aged) return;
+              if (!completedStream && !advanced && !aged) return;
               lastPublishedBytes = downloadedBytes;
               lastPublishedAt = now;
+
+              if (yield* Ref.get(stageActiveRef)) {
+                yield* Ref.set(stageActiveRef, false);
+                yield* events.publish({ _tag: "DownloadStage", id, stage: "" });
+              }
 
               yield* events.publish({
                 _tag: "DownloadProgress",
                 id,
                 downloadedBytes,
-                totalBytesEstimate: parseOptionalNumber(totalRaw),
+                totalBytesEstimate,
                 speed: parseOptionalNumber(speedRaw),
                 eta: parseOptionalNumber(etaRaw),
               });
+            });
+
+          const handleStageLine = (line: string) =>
+            Effect.gen(function* () {
+              const stage = parseDownloadStage(line);
+              if (stage) {
+                yield* Ref.set(stageActiveRef, true);
+                yield* events.publish({ _tag: "DownloadStage", id, stage });
+                return;
+              }
+              if (line.startsWith("[download] Destination:") && (yield* Ref.get(stageActiveRef))) {
+                yield* Ref.set(stageActiveRef, false);
+                yield* events.publish({ _tag: "DownloadStage", id, stage: "" });
+              }
             });
 
           const consumeStdout = handle.stdout.pipe(
@@ -125,28 +220,29 @@ export class DownloadManager extends Context.Service<
                   const duration = parseOptionalNumber(parts.pop());
                   const thumbnailRaw = parts.pop();
                   const name = parts.join("|");
-                  yield* Ref.set(nameRef, name);
-                  yield* events.publish({
-                    _tag: "DownloadStart",
-                    id,
-                    name,
-                    thumbnail: thumbnailRaw && thumbnailRaw !== "NA" ? thumbnailRaw : undefined,
-                    duration,
-                    totalBytes,
-                  });
+                  const alreadyStarted = yield* Ref.get(startedRef);
+                  if (!alreadyStarted) {
+                    yield* Ref.set(startedRef, true);
+                    yield* Ref.set(nameRef, name);
+                    yield* events.publish({
+                      _tag: "DownloadStart",
+                      id,
+                      name,
+                      thumbnail: thumbnailRaw && thumbnailRaw !== "NA" ? thumbnailRaw : undefined,
+                      duration,
+                      totalBytes,
+                    });
+                  }
                 } else if (line.startsWith("after_move:")) {
-                  yield* Ref.set(filePathRef, line.slice("after_move:".length));
+                  const movedPath = line.slice("after_move:".length);
+                  const existingPath = yield* Ref.get(filePathRef);
+                  if (!existingPath && movedPath) {
+                    yield* Ref.set(filePathRef, movedPath);
+                  }
                 } else if (line.startsWith("progress:")) {
                   yield* publishProgress(line);
-                } else if (!line.startsWith("[")) {
-                  // Plain lines (legacy/tests): first is the title, next is the file path.
-                  const currentName = yield* Ref.get(nameRef);
-                  if (!currentName) {
-                    yield* Ref.set(nameRef, line);
-                    yield* events.publish({ _tag: "DownloadStart", id, name: line });
-                  } else if (!(yield* Ref.get(filePathRef))) {
-                    yield* Ref.set(filePathRef, line);
-                  }
+                } else {
+                  yield* handleStageLine(line);
                 }
               }),
             ),
@@ -161,6 +257,12 @@ export class DownloadManager extends Context.Service<
               Effect.gen(function* () {
                 if (line.startsWith("[download]")) {
                   yield* Effect.logDebug(`yt-dlp progress [${id}]: ${line}`);
+                  return;
+                }
+                const stage = parseDownloadStage(line);
+                if (stage) {
+                  yield* Ref.set(stageActiveRef, true);
+                  yield* events.publish({ _tag: "DownloadStage", id, stage });
                   return;
                 }
                 yield* Effect.logError(`yt-dlp stderr [${id}]: ${line}`);
@@ -201,7 +303,7 @@ export class DownloadManager extends Context.Service<
               _tag: "DownloadError",
               id,
               name,
-              msg: stderrLine || "Something went wrong",
+              msg: stderrLine || `yt-dlp exited with code ${exitCode}`,
             });
           }
         });
@@ -215,12 +317,13 @@ export class DownloadManager extends Context.Service<
               }
               return Effect.gen(function* () {
                 const name = yield* Ref.get(nameRef);
+                const msg = formatUnexpectedError(cause);
                 yield* Effect.logError("Download failed unexpectedly", { id, cause });
                 yield* events.publish({
                   _tag: "DownloadError",
                   id,
                   name: name || "Download failed",
-                  msg: "Something went wrong",
+                  msg,
                 });
               });
             }),
@@ -251,9 +354,23 @@ export class DownloadManager extends Context.Service<
           return id;
         }
 
+        const normalizedUrl = normalizeMediaUrl(validUrlResult.success);
         const prefs = yield* preferencesRepo.getAll;
+        const customArgs = parseCustomYtDlpArgs(prefs.base.general.customArgs);
+        const customOutputProvided = customArgs.length > 0 && hasCustomOutputFlag(customArgs);
+        const outputDir = prefs.base.filesystem.output.trim();
+        if (!outputDir && !customOutputProvided) {
+          yield* events.publish({
+            _tag: "DownloadError",
+            id,
+            name: "Download folder not set",
+            msg: "Select a download folder before downloading",
+          });
+          return id;
+        }
+
         const cookiesFilePath = prefs.base.filesystem.cookies;
-        if (cookiesFilePath && !existsSync(cookiesFilePath)) {
+        if (customArgs.length === 0 && cookiesFilePath && !existsSync(cookiesFilePath)) {
           yield* events.publish({
             _tag: "DownloadError",
             id,
@@ -263,7 +380,7 @@ export class DownloadManager extends Context.Service<
           return id;
         }
 
-        yield* FiberMap.run(activeDownloads, id, runDownload(id, validUrlResult.success, prefs));
+        yield* FiberMap.run(activeDownloads, id, runDownload(id, normalizedUrl, prefs));
 
         return id;
       });
@@ -275,24 +392,6 @@ export class DownloadManager extends Context.Service<
         }
         yield* FiberMap.remove(activeDownloads, id);
       });
-
-      const signalProcess = (id: string, signal: "SIGSTOP" | "SIGCONT") =>
-        Effect.sync(() => {
-          const handle = handles.get(id);
-          if (!handle || process.platform === "win32") return false;
-          const pid = Number(handle.pid);
-          try {
-            process.kill(-pid, signal);
-            return true;
-          } catch {
-            try {
-              process.kill(pid, signal);
-              return true;
-            } catch {
-              return false;
-            }
-          }
-        });
 
       const pauseDownload = Effect.fn("DownloadManager.pauseDownload")(function* (id: string) {
         const signalled = yield* signalProcess(id, "SIGSTOP");
