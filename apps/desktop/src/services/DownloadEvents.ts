@@ -6,6 +6,7 @@ import type {
   DownloadPausedPayload,
   DownloadProgressPayload,
   DownloadResumedPayload,
+  DownloadStagePayload,
   DownloadStartPayload,
 } from "@grabbr/contracts/rpc";
 import { Context, Effect, Layer, PubSub, Stream } from "effect";
@@ -14,6 +15,7 @@ export type DownloadEvent =
   | ({ readonly _tag: "DownloadInit" } & DownloadInitPayload)
   | ({ readonly _tag: "DownloadStart" } & DownloadStartPayload)
   | ({ readonly _tag: "DownloadProgress" } & DownloadProgressPayload)
+  | ({ readonly _tag: "DownloadStage" } & DownloadStagePayload)
   | ({ readonly _tag: "DownloadPaused" } & DownloadPausedPayload)
   | ({ readonly _tag: "DownloadResumed" } & DownloadResumedPayload)
   | ({ readonly _tag: "DownloadComplete" } & DownloadCompletePayload)

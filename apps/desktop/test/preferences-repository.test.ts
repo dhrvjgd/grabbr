@@ -67,6 +67,34 @@ describe("PreferencesRepository", () => {
     expect(reopened.downloadMode).toBe(DownloadModeEnum.ASK);
     expect(reopened.base.filesystem.output).toBe("");
     expect(reopened.appVersion).toBe("0.3.0");
+
+    const verifyDb = new Database(dbPath);
+    const storedAfterReset = verifyDb
+      .query<{ key: string }, []>(`SELECT key FROM preferences ORDER BY key`)
+      .all()
+      .map((row) => row.key);
+    verifyDb.close();
+    // Reset deletes resettable rows instead of leaving parent JSON blobs behind.
+    expect(storedAfterReset).toEqual(["appVersion"]);
+  });
+
+  test("applies coarser parent rows before nested keys on startup", async () => {
+    const dbPath = createTempDbPath();
+    const db = new Database(dbPath);
+    db.run(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    db.run(`INSERT INTO preferences (key, value) VALUES ('audio.preset', '"custom"')`);
+    db.run(
+      `INSERT INTO preferences (key, value) VALUES ('audio', '{"preset":"best","custom":{"postProcessing":{"audioFormat":"wav","audioQuality":"0","embedThumbnail":true,"embedMetadata":true,"embedChapters":true,"postOverwrites":true}}}')`,
+    );
+    db.close();
+
+    const loaded = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+
+    expect(loaded.audio.preset).toBe("custom");
   });
 
   test("purges stale keys and corrupted rows on startup", async () => {
@@ -129,5 +157,58 @@ describe("PreferencesRepository", () => {
 
     expect(reopened.base.filesystem.cookies).toBe("");
     expect(reopened.base.network?.proxy).toBe("http://127.0.0.1:8080");
+  });
+
+  test("persists nullable formatSort values, priority order, and legacy formatSort rows", async () => {
+    const dbPath = createTempDbPath();
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const repo = yield* PreferencesRepository;
+        yield* repo.set("video.custom.videoFormat.formatSort.enabled", true);
+        yield* repo.set("video.custom.videoFormat.formatSort.acodec", "opus");
+        yield* repo.set("video.custom.videoFormat.formatSort.fps", 30);
+        yield* repo.set("video.custom.videoFormat.formatSort.hdr", "SDR");
+        yield* repo.set("video.custom.videoFormat.formatSort.order", [
+          "res",
+          "vcodec",
+          "acodec",
+          "fps",
+          "hdr",
+          "size",
+        ]);
+        yield* repo.set("video.custom.videoFormat.formatSort.acodec", null);
+        yield* repo.set("video.custom.videoFormat.formatSort.fps", null);
+      }).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+
+    const reloaded = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+
+    expect(reloaded.video.custom.videoFormat.formatSort.enabled).toBe(true);
+    expect(reloaded.video.custom.videoFormat.formatSort.acodec).toBeNull();
+    expect(reloaded.video.custom.videoFormat.formatSort.fps).toBeNull();
+    expect(reloaded.video.custom.videoFormat.formatSort.hdr).toBe("SDR");
+    expect(reloaded.video.custom.videoFormat.formatSort.order?.[0]).toBe("res");
+
+    const seedLegacy = new Database(dbPath);
+    seedLegacy
+      .query(`INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`)
+      .run(
+        "video.custom.videoFormat.formatSort",
+        JSON.stringify({ enabled: true, vcodec: "h265" }),
+      );
+    seedLegacy.close();
+
+    const legacyLoaded = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(legacyLoaded.video.custom.videoFormat.formatSort.enabled).toBe(true);
+    expect(legacyLoaded.video.custom.videoFormat.formatSort.vcodec).toBe("h265");
   });
 });

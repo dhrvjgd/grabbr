@@ -7,11 +7,16 @@ import {
   ShowItemInFolderParamsSchema,
   StartDownloadParamsSchema,
 } from "@grabbr/contracts/rpc";
-import type { PreferenceKey, PreferenceMap } from "@grabbr/shared/preferences";
+import {
+  isReadOnlyPreferencePath,
+  type PreferenceKey,
+  type PreferenceMap,
+} from "@grabbr/shared/preferences";
 import { Effect, ManagedRuntime, Schema } from "effect";
 import { BrowserView } from "electrobun/main/browser-view";
 
-import type { AppEnvironment } from "../runtime.ts";
+import { InvalidPreferenceError } from "../errors.ts";
+import { type AppEnvironment, StartupStatus } from "../runtime.ts";
 import { BinarySetup } from "../services/BinarySetup.ts";
 import { DesktopBridge } from "../services/DesktopBridge.ts";
 import { DownloadManager } from "../services/DownloadManager.ts";
@@ -30,12 +35,26 @@ export const createAppRpc = <E>(runtime: ManagedRuntime.ManagedRuntime<AppEnviro
     maxRequestTime: Infinity,
     handlers: {
       requests: {
-        getPreferences: () => runtime.runPromise(PreferencesRepository.use((repo) => repo.getAll)),
+        getPreferences: () =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              yield* StartupStatus.use((status) => status.awaitReady).pipe(
+                Effect.timeoutOrElse({ duration: "6 seconds", orElse: () => Effect.void }),
+              );
+              return yield* PreferencesRepository.use((repo) => repo.getAll);
+            }),
+          ),
 
         setPreference: (rawParams) =>
           runtime.runPromise(
             Effect.gen(function* () {
               const { key, value } = yield* decodeSetPreference(rawParams);
+              if (isReadOnlyPreferencePath(key)) {
+                return yield* new InvalidPreferenceError({
+                  key,
+                  message: `Preference key is read-only: ${key}`,
+                });
+              }
               const repo = yield* PreferencesRepository;
               yield* repo.set(key as PreferenceKey, value as PreferenceMap[PreferenceKey]);
             }),

@@ -10,12 +10,12 @@
       "dependsOn": ["^build", "ui#build"],
       "outputs": ["build/**", "artifacts/**"]
     },
+    "web#build": {
+      "outputs": ["build/**"]
+    },
     "clean": {
       "dependsOn": ["^clean"],
       "cache": false
-    },
-    "lint": {
-      "dependsOn": ["^lint"]
     },
     "check-types": {
       "dependsOn": ["^check-types"]

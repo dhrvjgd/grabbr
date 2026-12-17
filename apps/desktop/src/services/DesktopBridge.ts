@@ -1,3 +1,4 @@
+import { validateExternalHttpUrl } from "@grabbr/shared/url";
 import { Context, Effect, Layer } from "effect";
 import { Updater, type UpdateStatusType } from "electrobun/main/updater";
 import * as Utils from "electrobun/main/utils";
@@ -63,7 +64,7 @@ export class DesktopBridge extends Context.Service<
       openExternalUrl: (url) =>
         Effect.try({
           try: () => {
-            Utils.openExternal(url);
+            Utils.openExternal(validateExternalHttpUrl(url));
           },
           catch: (cause) => new DesktopBridgeError({ operation: "openExternalUrl", cause }),
         }),
@@ -101,7 +102,12 @@ export class DesktopBridge extends Context.Service<
             }
             downloadStarted = true;
             onStatus("update-available");
-            await Updater.downloadUpdate();
+            try {
+              await Updater.downloadUpdate();
+            } catch (error) {
+              onStatus("error");
+              throw error;
+            }
             const downloadedInfo = Updater.updateInfo();
             if (downloadedInfo.error || !downloadedInfo.updateReady) {
               onStatus("error");

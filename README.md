@@ -7,9 +7,9 @@
 - Audio and video download queues (up to 3 concurrent) with progress, speed, ETA, thumbnails, retry, cancel, and pause/resume on Linux and macOS
 - Audio presets (`Best` or `Custom`) for `FLAC`, `ALAC`, `WAV`, `OPUS`, `M4A`, `MP3`, and `VORBIS`, bitrate quality selection, and thumbnail/chapter/metadata embedding
 - Video presets (`Best` or `Custom`) from `144p` to `8K` in `MP4` or `MKV`, plus thumbnail/chapter/metadata embedding
-- Codec sorting (`H264` / `H265`) and optional post-download FFmpeg re-encoding (`CPU`, `NVIDIA`, `AMD`, `Intel`) with GPU vendor detection
-- YouTube `player_client` spoofing and session-only `cookies.txt` (kept in memory for the current run, never saved to SQLite)
-- Light and dark themes, ask-each-time or fixed output directory, preference reset, in-app `yt-dlp` updates, and Electrobun auto-updates
+- Stream sorting by video codec (`AV1` / `VP9.2` / `VP9` / `H265` / `H264`), audio codec (`Opus` / `AAC` / `FLAC` / `MP3`), dynamic range (`SDR` / `HDR10` / `HDR10+` / `Dolby Vision`), max FPS, smaller file size, and custom priority order, plus optional post-download FFmpeg re-encoding (`CPU`, `NVIDIA`, `AMD`, `Intel`) with GPU detection, codec, preset, and quality controls
+- YouTube `player_client` selection, session-only `cookies.txt` (kept in memory for the current run, never saved to SQLite), and an override mode for full custom `yt-dlp` CLI arguments
+- Light, dark, and system themes, ask-each-time or fixed output directory, preference reset, in-app `yt-dlp` updates, and Electrobun auto-updates
 - First-run setup dialog that downloads and verifies `FFmpeg` (`ffprobe`) and `yt-dlp` with live progress
 
 ## Tech Stack

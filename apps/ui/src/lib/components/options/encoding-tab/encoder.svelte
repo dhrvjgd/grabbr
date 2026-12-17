@@ -12,7 +12,10 @@
     FFmpegEncoderEnum.INTEL,
   ] as const;
 
-  const enabled = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs.enabled);
+  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
+  const enabled = $derived(
+    isVideoCustom && preferences.data.video.custom.postProcessing.postProcessorArgs.enabled,
+  );
   const currentEncoder = $derived(
     preferences.data.video.custom.postProcessing.postProcessorArgs.encoder,
   );
@@ -41,13 +44,14 @@
 
 <div class="space-y-1.5">
   <div class="space-y-0.5" class:opacity-50={!enabled}>
-    <div class="font-medium">Encoder</div>
+    <div class="text-sm font-medium">Encoder</div>
     <p class="text-muted-foreground text-xs leading-relaxed">
-      NVIDIA/AMD is recommended; otherwise use CPU. Intel is not recommended.
+      Dedicated GPU is recommended; otherwise use CPU. Avoid integrated GPU.
     </p>
   </div>
   <ToggleGroup
     type="single"
+    size="sm"
     spacing={1}
     class="max-w-full flex-wrap"
     disabled={!enabled}

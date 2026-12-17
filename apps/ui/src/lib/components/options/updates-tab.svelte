@@ -1,3 +1,7 @@
+<script lang="ts" module>
+  let cachedYtdlpVersion: string | null = null;
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
@@ -9,11 +13,13 @@
   const YTDLP_VERSION_KEY = "ytdlp-version";
 
   let isLoading = $state(false);
-  let ytdlpVersion = $state(localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
+  let ytdlpVersion = $state(cachedYtdlpVersion ?? localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
 
   onMount(async () => {
+    if (cachedYtdlpVersion !== null) return;
     try {
       const version = await rpc.request.ytdlpVersion();
+      cachedYtdlpVersion = version;
       ytdlpVersion = version;
       localStorage.setItem(YTDLP_VERSION_KEY, version);
     } catch (error) {
@@ -25,6 +31,7 @@
     isLoading = true;
     try {
       const { version, alreadyLatest } = await rpc.request.ytdlpUpdate();
+      cachedYtdlpVersion = version;
       ytdlpVersion = version;
       localStorage.setItem(YTDLP_VERSION_KEY, version);
 

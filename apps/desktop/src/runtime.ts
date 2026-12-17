@@ -1,5 +1,5 @@
 import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
-import { Effect, Layer, Path } from "effect";
+import { Context, Deferred, Effect, Layer, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { BinaryResolver } from "./services/BinaryResolver.ts";
@@ -13,6 +13,13 @@ import { SingleInstanceLayer } from "./services/SingleInstance.ts";
 import { SystemEncoders } from "./services/SystemEncoders.ts";
 import { YtDlpService } from "./services/YtDlpService.ts";
 
+export class StartupStatus extends Context.Service<
+  StartupStatus,
+  {
+    readonly awaitReady: Effect.Effect<void>;
+  }
+>()("grabbr/desktop/StartupStatus") {}
+
 export type AppEnvironment =
   | Path.Path
   | ChildProcessSpawner.ChildProcessSpawner
@@ -23,39 +30,64 @@ export type AppEnvironment =
   | DownloadEvents
   | DownloadManager
   | YtDlpService
-  | DesktopBridge;
+  | DesktopBridge
+  | StartupStatus;
 
-export const BootstrapPreferencesLayer = Layer.effectDiscard(
+const arraysEqual = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
+  a.length === b.length && a.every((item, idx) => item === b[idx]);
+
+export const BootstrapPreferencesLayer = Layer.effect(
+  StartupStatus,
   Effect.gen(function* () {
     const repo = yield* PreferencesRepository;
     const bridge = yield* DesktopBridge;
     const encodersService = yield* SystemEncoders;
 
     const version = yield* bridge.getLocalVersion.pipe(Effect.catch(() => Effect.succeed("0.0.0")));
-    yield* repo.set("appVersion", version).pipe(Effect.ignore);
-
     const prefs = yield* repo.getAll;
-    const result = encodersService.detectWithStatus
-      ? yield* encodersService.detectWithStatus
-      : { encoders: yield* encodersService.detectSupportedEncoders };
-    yield* repo
-      .set("supportedEncoders", [...result.encoders] as FFmpegEncoderEnum[])
-      .pipe(Effect.ignore);
-    yield* repo.set("encoderDetectionError", result.error ?? "").pipe(Effect.ignore);
-
-    const selectedEncoder = prefs.video.custom.postProcessing.postProcessorArgs.encoder;
-    if (!result.encoders.includes(selectedEncoder)) {
-      yield* repo
-        .set("video.custom.postProcessing.postProcessorArgs.encoder", FFmpegEncoderEnum.CPU)
-        .pipe(Effect.ignore);
+    if (prefs.appVersion !== version) {
+      yield* repo.set("appVersion", version).pipe(Effect.ignore);
     }
+
+    const ready = yield* Deferred.make<void>();
+
+    // Run GPU detection in background so BrowserWindow creation is not delayed
+    // (especially on Windows where PowerShell CIM queries can take 1-3 seconds).
+    yield* Effect.gen(function* () {
+      const result = encodersService.detectWithStatus
+        ? yield* encodersService.detectWithStatus
+        : { encoders: yield* encodersService.detectSupportedEncoders };
+      const current = yield* repo.getAll;
+      const nextEncoders = [...result.encoders] as FFmpegEncoderEnum[];
+      if (!arraysEqual(current.supportedEncoders, nextEncoders)) {
+        yield* repo.set("supportedEncoders", nextEncoders).pipe(Effect.ignore);
+      }
+      const nextError = result.error ?? "";
+      if ((current.encoderDetectionError ?? "") !== nextError) {
+        yield* repo.set("encoderDetectionError", nextError).pipe(Effect.ignore);
+      }
+
+      const selectedEncoder = current.video.custom.postProcessing.postProcessorArgs.encoder;
+      if (!result.encoders.includes(selectedEncoder)) {
+        yield* repo
+          .set("video.custom.postProcessing.postProcessorArgs.encoder", FFmpegEncoderEnum.CPU)
+          .pipe(Effect.ignore);
+      }
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(ready, void 0).pipe(Effect.ignore)),
+      Effect.forkScoped,
+    );
+
+    return StartupStatus.of({
+      awaitReady: Deferred.await(ready),
+    });
   }),
 );
 
 export const makeCoreAppLayer = (options?: {
   readonly dbPath?: string;
   readonly spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
-  readonly binaryResolverLayer?: Layer.Layer<BinaryResolver, any>;
+  readonly binaryResolverLayer?: Layer.Layer<BinaryResolver, never>;
   readonly binarySetupLayer?: Layer.Layer<
     BinarySetup,
     never,

@@ -37,6 +37,11 @@
   let containerEl = $state<HTMLDivElement | null>(null);
   let cardEl = $state<HTMLDivElement | null>(null);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let hoverIntentTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const activeLabel = $derived(
+    SECTIONS.find((section) => section.key === activeSection)?.label ?? "",
+  );
 
   const clearCloseTimer = (): void => {
     if (closeTimer) {
@@ -45,7 +50,17 @@
     }
   };
 
-  onDestroy(clearCloseTimer);
+  const clearHoverIntentTimer = (): void => {
+    if (hoverIntentTimer) {
+      clearTimeout(hoverIntentTimer);
+      hoverIntentTimer = undefined;
+    }
+  };
+
+  onDestroy(() => {
+    clearCloseTimer();
+    clearHoverIntentTimer();
+  });
 
   const openCard = (): void => {
     clearCloseTimer();
@@ -94,12 +109,32 @@
   };
 
   const select = (key: PillSection): void => {
+    clearHoverIntentTimer();
     activeSection = key;
     openCard();
   };
+
+  const scheduleHoverSelect = (key: PillSection): void => {
+    clearHoverIntentTimer();
+    // Wait briefly so diagonal mouse movement into the card doesn't switch tabs mid-move.
+    hoverIntentTimer = setTimeout(() => {
+      hoverIntentTimer = undefined;
+      activeSection = key;
+      openCard();
+    }, 90);
+  };
+
+  const handleClick = (key: PillSection): void => {
+    clearHoverIntentTimer();
+    if (cardOpen && activeSection === key) {
+      closeNow();
+      return;
+    }
+    select(key);
+  };
 </script>
 
-<div class="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center">
+<div class="pointer-events-none absolute inset-x-0 bottom-8 z-40 flex justify-center">
   <div
     bind:this={containerEl}
     class="pointer-events-none relative flex flex-col items-center"
@@ -162,14 +197,22 @@
           activeSection === section.key
             ? 'bg-foreground text-background'
             : 'text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10'}"
-          onmouseenter={() => select(section.key)}
+          onmouseenter={() => scheduleHoverSelect(section.key)}
+          onmouseleave={clearHoverIntentTimer}
           onfocus={() => select(section.key)}
-          onclick={() => select(section.key)}
+          onclick={() => handleClick(section.key)}
         >
           <HugeiconsIcon icon={section.icon} class="size-[18px]" />
         </button>
       {/each}
     </nav>
+    <div
+      class="opt-label text-muted-foreground pointer-events-none text-xs font-medium tracking-wide whitespace-nowrap"
+      class:opt-label-open={cardOpen}
+      aria-hidden={!cardOpen}
+    >
+      {activeLabel}
+    </div>
   </div>
 </div>
 
@@ -216,5 +259,19 @@
   }
   .pill-btn:active {
     transform: scale(0.94);
+  }
+  .opt-label {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 50%;
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px);
+    transition:
+      opacity 0.18s ease,
+      transform 0.34s cubic-bezier(0.34, 1.3, 0.64, 1);
+  }
+  .opt-label.opt-label-open {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
   }
 </style>

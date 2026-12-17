@@ -6,9 +6,16 @@ import type {
   DownloadPausedPayload,
   DownloadProgressPayload,
   DownloadResumedPayload,
+  DownloadStagePayload,
   DownloadStartPayload,
 } from "@grabbr/contracts/rpc";
 import { DownloadModeEnum, MediaTypeEnum, type Preferences } from "@grabbr/shared/preferences";
+import { normalizeMediaUrl } from "@grabbr/shared/url";
+import {
+  hasCustomOutputFlag,
+  normalizeVideoFormatSelector,
+  parseCustomYtDlpArgs,
+} from "@grabbr/shared/ytdlp";
 import { toast } from "svelte-sonner";
 
 import { preferences } from "#lib/preferences.svelte";
@@ -31,6 +38,7 @@ export type DownloadItem = {
   downloadedBytes: number;
   speed?: number;
   eta?: number;
+  stage?: string;
   filePath?: string;
   error?: string;
   vertical: boolean;
@@ -38,8 +46,14 @@ export type DownloadItem = {
 
 export const sourceForUrl = (url: string): string => {
   try {
-    const hostname = new URL(url).hostname;
-    if (hostname.includes("instagram")) return "Instagram";
+    const hostname = new URL(normalizeMediaUrl(url)).hostname.toLowerCase();
+    if (
+      hostname.includes("instagram") ||
+      hostname === "instagr.am" ||
+      hostname.endsWith(".instagr.am")
+    ) {
+      return "Instagram";
+    }
     if (hostname.includes("youtube") || hostname === "youtu.be") return "YouTube";
     return "External";
   } catch {
@@ -48,13 +62,16 @@ export const sourceForUrl = (url: string): string => {
 };
 
 export const summaryForPreferences = (data: Preferences): string => {
+  if (parseCustomYtDlpArgs(data.base.general.customArgs).length > 0) {
+    return "Custom Args";
+  }
   if (data.type === MediaTypeEnum.AUDIO) {
     return data.audio.preset === "best"
-      ? "Best"
+      ? "Best MP3"
       : data.audio.custom.postProcessing.audioFormat.toUpperCase();
   }
   if (data.video.preset === "best") return "Best";
-  const format = data.video.custom.videoFormat.format;
+  const format = normalizeVideoFormatSelector(data.video.custom.videoFormat.format);
   const heightMatch = /height<=(\d+)/.exec(format);
   const heightLabel: Record<string, string> = { "4320": "8K", "2160": "4K", "1440": "2K" };
   const quality = heightMatch
@@ -67,6 +84,10 @@ export const summaryForPreferences = (data: Preferences): string => {
 
 export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<boolean> => {
   const { downloadMode, base } = preferences.data;
+  const customArgs = parseCustomYtDlpArgs(base.general.customArgs);
+  if (customArgs.length > 0 && hasCustomOutputFlag(customArgs)) {
+    return true;
+  }
   if (downloadMode === DownloadModeEnum.ASK) {
     if (!promptWhenAskSet && base.filesystem.output.length > 0) {
       return true;
@@ -173,6 +194,7 @@ class DownloadsState {
       return;
     }
     existing.title = payload.name;
+    existing.stage = undefined;
     if (payload.thumbnail) existing.thumbnail = payload.thumbnail;
     if (payload.duration !== undefined) existing.duration = payload.duration;
     if (payload.totalBytes !== undefined) existing.totalBytes = payload.totalBytes;
@@ -184,17 +206,36 @@ class DownloadsState {
     if (!existing) return;
     const streamRestarted =
       payload.downloadedBytes < existing.downloadedBytes &&
-      payload.totalBytesEstimate !== undefined &&
-      payload.totalBytesEstimate !== existing.totalBytes;
-    existing.downloadedBytes = streamRestarted
-      ? payload.downloadedBytes
-      : Math.max(existing.downloadedBytes, payload.downloadedBytes);
-    if (payload.totalBytesEstimate !== undefined) {
+      ((payload.totalBytesEstimate !== undefined &&
+        payload.totalBytesEstimate !== existing.totalBytes) ||
+        payload.downloadedBytes < existing.downloadedBytes * 0.5);
+    if (streamRestarted) {
+      existing.downloadedBytes = payload.downloadedBytes;
       existing.totalBytes = payload.totalBytesEstimate;
+      existing.stage = undefined;
+    } else {
+      existing.downloadedBytes = Math.max(existing.downloadedBytes, payload.downloadedBytes);
+      if (payload.totalBytesEstimate !== undefined) {
+        existing.totalBytes = payload.totalBytesEstimate;
+      }
     }
-    if (payload.speed !== undefined) existing.speed = payload.speed;
-    if (payload.eta !== undefined) existing.eta = payload.eta;
+    const streamDone =
+      existing.totalBytes !== undefined &&
+      existing.totalBytes > 0 &&
+      existing.downloadedBytes >= existing.totalBytes;
+    existing.speed = streamDone ? undefined : payload.speed;
+    existing.eta = streamDone ? undefined : payload.eta;
     if (existing.status === "waiting") existing.status = "downloading";
+  }
+
+  applyStage({ id, stage }: DownloadStagePayload): void {
+    const existing = this.find(id);
+    if (!existing) return;
+    existing.stage = stage || undefined;
+    if (stage) {
+      existing.speed = undefined;
+      existing.eta = undefined;
+    }
   }
 
   applyComplete(payload: DownloadCompletePayload): void {
@@ -215,6 +256,9 @@ class DownloadsState {
       return;
     }
     existing.status = "done";
+    existing.stage = undefined;
+    existing.speed = undefined;
+    existing.eta = undefined;
     if (payload.name) existing.title = payload.name;
     existing.filePath = payload.filePath;
   }
@@ -237,6 +281,9 @@ class DownloadsState {
       return;
     }
     existing.status = "failed";
+    existing.stage = undefined;
+    existing.speed = undefined;
+    existing.eta = undefined;
     existing.error = payload.msg;
     if (payload.name && payload.name !== "Download failed") existing.title = payload.name;
   }
@@ -288,6 +335,7 @@ class DownloadsState {
     target.downloadedBytes = 0;
     target.speed = undefined;
     target.eta = undefined;
+    target.stage = undefined;
     target.error = undefined;
     target.filePath = undefined;
     target.thumbnail = undefined;

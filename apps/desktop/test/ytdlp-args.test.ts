@@ -1,23 +1,37 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { FFmpegEncoderEnum, FFmpegVCodecCPUEnum } from "@grabbr/shared/ffmpeg";
+import {
+  FFmpegACodecEnum,
+  FFmpegEncoderEnum,
+  FFmpegPresetNVENCEnum,
+  FFmpegTargetEnum,
+  FFmpegVCodecCPUEnum,
+} from "@grabbr/shared/ffmpeg";
 import { DefaultPreferences, withByPath } from "@grabbr/shared/preferences";
 import {
   AudioFormatEnum,
   AudioQualityEnum,
+  FormatSortAudioCodecEnum,
+  FormatSortFieldEnum,
+  FormatSortHdrEnum,
   PlayerClientEnum,
   VideoCodecEnum,
   VideoMergeOutputFormatEnum,
 } from "@grabbr/shared/ytdlp";
 
-import { buildDownloadArgs } from "../src/lib/ytdlp-args.ts";
+import {
+  buildBaseArgs,
+  buildDownloadArgs,
+  buildFormatSortValue,
+  buildPostProcessorArgs,
+} from "../src/lib/ytdlp-args.ts";
 
 describe("yt-dlp argument builder", () => {
   const url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
   const ffmpegPath = "/usr/bin/ffmpeg";
 
-  test("builds audio best preset args", () => {
+  test("builds audio best preset args with embedded thumbnail", () => {
     const prefs = withByPath(DefaultPreferences, "base.filesystem.output", "/tmp/downloads");
     const args = buildDownloadArgs(url, prefs, ffmpegPath);
 
@@ -37,9 +51,11 @@ describe("yt-dlp argument builder", () => {
     );
     expect(args).toContain("--output");
     expect(args).toContain(join("/tmp/downloads", "%(title)s.%(ext)s"));
+    expect(args).not.toContain("--no-part");
     expect(args).toContain("--extract-audio");
     expect(args).toContain("--audio-format");
     expect(args).toContain(AudioFormatEnum.MP3);
+    expect(args).toContain("--embed-thumbnail");
     expect(args[args.length - 1]).toBe(url);
   });
 
@@ -60,9 +76,18 @@ describe("yt-dlp argument builder", () => {
     expect(opusArgs).toContain("--embed-thumbnail");
   });
 
-  test("builds video custom args with format sorting and post-processor encoding", () => {
+  test("builds video best preset args with --write-subs and --embed-subs", () => {
+    const prefs = withByPath(DefaultPreferences, "type", "video");
+    const args = buildDownloadArgs(url, prefs, ffmpegPath);
+
+    expect(args).toContain("--write-subs");
+    expect(args).toContain("--embed-subs");
+  });
+
+  test("builds video custom args with format sorting, subs, and scoped post-processor encoding", () => {
     let prefs = withByPath(DefaultPreferences, "type", "video");
     prefs = withByPath(prefs, "video.preset", "custom");
+    prefs = withByPath(prefs, "video.custom.videoFormat.format", "bv[height<=1080]+ba/best");
     prefs = withByPath(
       prefs,
       "video.custom.videoFormat.mergeOutputFormat",
@@ -84,13 +109,51 @@ describe("yt-dlp argument builder", () => {
     prefs = withByPath(prefs, "video.custom.postProcessing.postProcessorArgs.cpu.crf", 20);
 
     const args = buildDownloadArgs(url, prefs, ffmpegPath);
+    expect(args[args.indexOf("--format") + 1]).toBe("bv[height<=1080]+ba/b[height<=1080]/best");
+    expect(args).toContain("--write-subs");
+    expect(args).toContain("--embed-subs");
+
     const sortIdx = args.indexOf("--format-sort");
     expect(sortIdx).toBeGreaterThan(-1);
     expect(args[sortIdx + 1]).toBe("vcodec:h265");
 
-    const ppIdx = args.indexOf("--postprocessor-args");
-    expect(ppIdx).toBeGreaterThan(-1);
-    expect(args[ppIdx + 1]).toBe("ffmpeg:-c:a aac -c:v libx265 -preset ultrafast -crf 20");
+    expect(args[args.indexOf("--recode-video") + 1]).toBe("mkv");
+
+    const ppValues = args.flatMap((arg, idx) =>
+      arg === "--postprocessor-args" ? [args[idx + 1]!] : [],
+    );
+    expect(ppValues).toEqual([
+      "Merger+ffmpeg:-c:a aac -c:v libx265 -preset medium -crf 20",
+      "VideoConvertor+ffmpeg:-c:a aac -c:v libx265 -preset medium -crf 20",
+    ]);
+  });
+
+  test("skips subtitle embedding on unsupported video containers and formats AMF qp flags", () => {
+    let prefs = withByPath(DefaultPreferences, "type", "video");
+    prefs = withByPath(prefs, "video.preset", "custom");
+    prefs = withByPath(
+      prefs,
+      "video.custom.videoFormat.mergeOutputFormat",
+      VideoMergeOutputFormatEnum.AVI,
+    );
+    const aviArgs = buildDownloadArgs(url, prefs, ffmpegPath);
+    expect(aviArgs).not.toContain("--embed-subs");
+    expect(aviArgs).not.toContain("--write-subs");
+
+    const amfArgs = buildPostProcessorArgs(
+      {
+        ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
+        encoder: FFmpegEncoderEnum.AMD,
+        [FFmpegEncoderEnum.AMD]: {
+          ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs[
+            FFmpegEncoderEnum.AMD
+          ],
+          qp: 22,
+        },
+      },
+      FFmpegTargetEnum.MERGER_FFMPEG,
+    );
+    expect(amfArgs).toBe("Merger+ffmpeg:-c:a aac -c:v h264_amf -preset speed -qp_i 22 -qp_p 22");
   });
 
   test("adds youtube player_client extractor arg only for non-default spoof clients", () => {
@@ -115,12 +178,221 @@ describe("yt-dlp argument builder", () => {
     );
   });
 
-  test("formats bundled bun path when bunPath option is provided", () => {
-    const args = buildDownloadArgs(url, DefaultPreferences, ffmpegPath, {
+  test("formats bundled bun path and paths.output when provided", () => {
+    const prefs = withByPath(DefaultPreferences, "base.filesystem.paths", {
+      output: "/tmp/alt-home",
+    });
+    const args = buildDownloadArgs(url, prefs, ffmpegPath, {
       bunPath: "/opt/Grabbr/bin/bun",
     });
     const idx = args.indexOf("--js-runtimes");
     expect(idx).toBeGreaterThan(-1);
     expect(args[idx + 1]).toBe("bun:/opt/Grabbr/bin/bun");
+    expect(args[args.indexOf("--paths") + 1]).toBe("home:/tmp/alt-home");
+  });
+
+  test("buildBaseArgs maps network, download, cookies, and sponsorblock flags", () => {
+    const args = buildBaseArgs({
+      ...DefaultPreferences.base,
+      network: { proxy: "http://127.0.0.1:8080", forceIpv4: true },
+      download: {
+        concurrentFragments: 4,
+        limitRate: "2M",
+        retries: "infinite",
+        downloadSections: "*01:00-02:00",
+      },
+      filesystem: {
+        ...DefaultPreferences.base.filesystem,
+        cookies: "/tmp/cookies.txt",
+        cookiesFromBrowser: "firefox",
+      },
+      sponsorblock: {
+        sponsorblockMark: ["sponsor", "intro"],
+        sponsorblockRemove: ["selfpromo"],
+      },
+    });
+
+    expect(args).toContain("--proxy");
+    expect(args).toContain("http://127.0.0.1:8080");
+    expect(args).toContain("--force-ipv4");
+    expect(args).toContain("--concurrent-fragments");
+    expect(args).toContain("4");
+    expect(args).toContain("--limit-rate");
+    expect(args).toContain("2M");
+    expect(args).toContain("--retries");
+    expect(args).toContain("infinite");
+    expect(args).toContain("--download-sections");
+    expect(args).toContain("*01:00-02:00");
+    expect(args).toContain("--cookies");
+    expect(args).toContain("/tmp/cookies.txt");
+    expect(args).toContain("--cookies-from-browser");
+    expect(args).toContain("firefox");
+    expect(args).toContain("--sponsorblock-mark");
+    expect(args).toContain("sponsor,intro");
+    expect(args).toContain("--sponsorblock-remove");
+    expect(args).toContain("selfpromo");
+  });
+
+  test("buildFormatSortValue supports expanded criteria, priority order, and omits empty sort", () => {
+    expect(
+      buildFormatSortValue({
+        enabled: true,
+        vcodec: VideoCodecEnum.AV01,
+        vcodecEnabled: true,
+        acodec: FormatSortAudioCodecEnum.OPUS,
+        fps: 60,
+        hdr: FormatSortHdrEnum.HDR10,
+        preferSmallest: true,
+        order: [
+          FormatSortFieldEnum.RES,
+          FormatSortFieldEnum.VCODEC,
+          FormatSortFieldEnum.ACODEC,
+          FormatSortFieldEnum.FPS,
+          FormatSortFieldEnum.HDR,
+          FormatSortFieldEnum.SIZE,
+        ],
+      }),
+    ).toBe("res,vcodec:av01,acodec:opus,fps:60,hdr:HDR10,+size,+br");
+
+    expect(
+      buildFormatSortValue({
+        enabled: true,
+        vcodec: VideoCodecEnum.H264,
+        vcodecEnabled: false,
+        acodec: null,
+        fps: null,
+        hdr: FormatSortHdrEnum.SDR,
+        preferSmallest: false,
+      }),
+    ).toBe("hdr:SDR");
+
+    expect(
+      buildFormatSortValue({
+        enabled: true,
+        vcodec: VideoCodecEnum.H264,
+        vcodecEnabled: false,
+        preferSmallest: true,
+        order: [
+          FormatSortFieldEnum.SIZE,
+          FormatSortFieldEnum.RES,
+          FormatSortFieldEnum.VCODEC,
+          FormatSortFieldEnum.ACODEC,
+          FormatSortFieldEnum.FPS,
+          FormatSortFieldEnum.HDR,
+        ],
+      }),
+    ).toBe("+size,+br");
+
+    expect(
+      buildFormatSortValue({
+        enabled: true,
+        vcodec: VideoCodecEnum.VP9,
+        vcodecEnabled: true,
+        lang: "en",
+      }),
+    ).toBe("lang,vcodec:vp9");
+
+    let defaultCustomPrefs = withByPath(DefaultPreferences, "type", "video");
+    defaultCustomPrefs = withByPath(defaultCustomPrefs, "video.preset", "custom");
+    expect(buildDownloadArgs(url, defaultCustomPrefs, ffmpegPath)).not.toContain("--format-sort");
+
+    const acodecOnlyPrefs = withByPath(
+      defaultCustomPrefs,
+      "video.custom.videoFormat.formatSort.acodec",
+      FormatSortAudioCodecEnum.OPUS,
+    );
+    const acodecArgs = buildDownloadArgs(url, acodecOnlyPrefs, ffmpegPath);
+    expect(acodecArgs[acodecArgs.indexOf("--format-sort") + 1]).toBe("acodec:opus");
+
+    let emptySortPrefs = withByPath(DefaultPreferences, "type", "video");
+    emptySortPrefs = withByPath(emptySortPrefs, "video.preset", "custom");
+    emptySortPrefs = withByPath(emptySortPrefs, "video.custom.videoFormat.formatSort", {
+      enabled: true,
+      vcodec: VideoCodecEnum.H264,
+      vcodecEnabled: false,
+      acodec: null,
+      fps: null,
+      hdr: null,
+      preferSmallest: false,
+    });
+    expect(buildDownloadArgs(url, emptySortPrefs, ffmpegPath)).not.toContain("--format-sort");
+
+    expect(
+      buildFormatSortValue({
+        enabled: false,
+        vcodec: VideoCodecEnum.H264,
+      }),
+    ).toBe("");
+  });
+
+  test("custom yt-dlp args replace all Grabbr preferences while preserving telemetry and overrides", () => {
+    let customPrefs = withByPath(DefaultPreferences, "type", "video");
+    customPrefs = withByPath(customPrefs, "video.preset", "custom");
+    customPrefs = withByPath(customPrefs, "video.custom.videoFormat.formatSort.enabled", true);
+    customPrefs = withByPath(
+      customPrefs,
+      "video.custom.postProcessing.postProcessorArgs.enabled",
+      true,
+    );
+    customPrefs = withByPath(customPrefs, "base.filesystem.output", "/tmp/grabbr-out");
+    customPrefs = withByPath(customPrefs, "base.filesystem.cookies", "/tmp/cookies.txt");
+    customPrefs = withByPath(
+      customPrefs,
+      "base.extractor.playerClient",
+      PlayerClientEnum.TV_SIMPLY,
+    );
+    customPrefs = withByPath(
+      customPrefs,
+      "base.general.customArgs",
+      '--concurrent-fragments 4 --sub-langs "en.*,ja"',
+    );
+
+    const args = buildDownloadArgs(url, customPrefs, ffmpegPath, {
+      bunPath: "/opt/Grabbr/bin/bun",
+    });
+    expect(args).toContain("--ffmpeg-location");
+    expect(args).toContain("--js-runtimes");
+    expect(args).toContain("--paths");
+    expect(args).toContain("home:/tmp/grabbr-out");
+    expect(args).not.toContain("--no-overwrites");
+    expect(args).not.toContain("--restrict-filenames");
+    expect(args).not.toContain("--no-playlist");
+    expect(args).not.toContain("--cookies");
+    expect(args).not.toContain("--extractor-args");
+    expect(args).not.toContain("--format-sort");
+    expect(args).not.toContain("--recode-video");
+    expect(args).not.toContain("--postprocessor-args");
+    expect(args).not.toContain("--embed-subs");
+    expect(args.slice(-5)).toEqual(["--concurrent-fragments", "4", "--sub-langs", "en.*,ja", url]);
+
+    const overridePrefs = withByPath(
+      customPrefs,
+      "base.general.customArgs",
+      "-o /custom/%(title)s.%(ext)s --no-js-runtimes --ffmpeg-location /alt/ffmpeg",
+    );
+    const overrideArgs = buildDownloadArgs(url, overridePrefs, ffmpegPath, {
+      bunPath: "/opt/Grabbr/bin/bun",
+    });
+    expect(overrideArgs).not.toContain("--paths");
+    expect(overrideArgs).not.toContain("bun:/opt/Grabbr/bin/bun");
+    expect(overrideArgs.filter((arg) => arg === "--ffmpeg-location")).toHaveLength(1);
+    expect(overrideArgs[overrideArgs.indexOf("--ffmpeg-location") + 1]).toBe("/alt/ffmpeg");
+
+    const nvencCopy = buildPostProcessorArgs(
+      {
+        ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
+        audioCodec: FFmpegACodecEnum.COPY,
+        encoder: FFmpegEncoderEnum.NVIDIA,
+        [FFmpegEncoderEnum.NVIDIA]: {
+          ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs[
+            FFmpegEncoderEnum.NVIDIA
+          ],
+          preset: FFmpegPresetNVENCEnum.P5,
+          cq: 24,
+        },
+      },
+      FFmpegTargetEnum.VIDEO_CONVERTOR_FFMPEG,
+    );
+    expect(nvencCopy).toBe("VideoConvertor+ffmpeg:-c:a copy -c:v h264_nvenc -preset p5 -cq 24");
   });
 });

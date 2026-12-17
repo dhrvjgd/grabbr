@@ -75,6 +75,19 @@ const terminateSubprocess = (
         await killer.exited;
       } else {
         try {
+          // Wake SIGSTOP-paused processes before sending SIGTERM so they don't ignore termination
+          // and linger as orphans when the app exits or cancels before forceKillAfter.
+          if (signal !== "SIGKILL") {
+            try {
+              process.kill(-proc.pid, "SIGCONT");
+            } catch {
+              try {
+                proc.kill("SIGCONT");
+              } catch {
+                // Ignore if already exited.
+              }
+            }
+          }
           // Kill the entire process group created via `detached: true` so child workers
           // (e.g. PyInstaller yt-dlp worker and spawned ffmpeg) don't survive cancellation.
           process.kill(-proc.pid, signal as NodeJS.Signals);

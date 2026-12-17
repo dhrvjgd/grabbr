@@ -13,7 +13,6 @@ import {
   withByPath,
 } from "@grabbr/shared/preferences";
 import { Context, Effect, Layer, Ref, Schema } from "effect";
-import { paths as electrobunPaths } from "electrobun/main/utils";
 
 import { InvalidPreferenceError, PreferenceStoreError } from "../errors.ts";
 
@@ -100,7 +99,9 @@ export class PreferencesRepository extends Context.Service<
         const initialPreferences = yield* Effect.try({
           try: () => {
             const rows = db
-              .query<{ key: string; value: string }, []>(`SELECT key, value FROM preferences`)
+              .query<{ key: string; value: string }, []>(
+                `SELECT key, value FROM preferences ORDER BY length(key) ASC, key ASC`,
+              )
               .all();
 
             let loaded: Preferences = structuredClone(DefaultPreferences);
@@ -206,8 +207,6 @@ export class PreferencesRepository extends Context.Service<
               const transaction = db.transaction(() => {
                 for (const key of keys) {
                   stmtDeletePrefix.run(key, `${key}.%`);
-                  const defaultVal = getByPath(DefaultPreferences, key);
-                  stmtSet.run(key, JSON.stringify(defaultVal));
                 }
               });
               transaction();
@@ -230,6 +229,9 @@ export class PreferencesRepository extends Context.Service<
     );
 
   static readonly layer: Layer.Layer<PreferencesRepository, PreferenceStoreError> = Layer.unwrap(
-    Effect.sync(() => PreferencesRepository.makeLayer(join(electrobunPaths.userData, "grabbr.db"))),
+    Effect.promise(async () => {
+      const { paths: electrobunPaths } = await import("electrobun/main/utils");
+      return PreferencesRepository.makeLayer(join(electrobunPaths.userData, "grabbr.db"));
+    }),
   );
 }

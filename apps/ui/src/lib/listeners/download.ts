@@ -6,6 +6,7 @@ import type {
   DownloadPausedPayload,
   DownloadProgressPayload,
   DownloadResumedPayload,
+  DownloadStagePayload,
   DownloadStartPayload,
 } from "@grabbr/contracts/rpc";
 
@@ -16,6 +17,7 @@ export const registerDownloadListeners = (): (() => void) => {
   const onInit = (payload: DownloadInitPayload) => downloads.applyInit(payload);
   const onStart = (payload: DownloadStartPayload) => downloads.applyStart(payload);
   const onProgress = (payload: DownloadProgressPayload) => downloads.applyProgress(payload);
+  const onStage = (payload: DownloadStagePayload) => downloads.applyStage(payload);
   const onComplete = (payload: DownloadCompletePayload) => downloads.applyComplete(payload);
   const onError = (payload: DownloadErrorPayload) => downloads.applyError(payload);
   const onCancel = (payload: DownloadCancelPayload) => downloads.applyCancel(payload);
@@ -25,6 +27,7 @@ export const registerDownloadListeners = (): (() => void) => {
   rpc.addMessageListener("downloadInit", onInit);
   rpc.addMessageListener("downloadStart", onStart);
   rpc.addMessageListener("downloadProgress", onProgress);
+  rpc.addMessageListener("downloadStage", onStage);
   rpc.addMessageListener("downloadComplete", onComplete);
   rpc.addMessageListener("downloadError", onError);
   rpc.addMessageListener("downloadCancel", onCancel);
@@ -35,6 +38,7 @@ export const registerDownloadListeners = (): (() => void) => {
     rpc.removeMessageListener("downloadInit", onInit);
     rpc.removeMessageListener("downloadStart", onStart);
     rpc.removeMessageListener("downloadProgress", onProgress);
+    rpc.removeMessageListener("downloadStage", onStage);
     rpc.removeMessageListener("downloadComplete", onComplete);
     rpc.removeMessageListener("downloadError", onError);
     rpc.removeMessageListener("downloadCancel", onCancel);

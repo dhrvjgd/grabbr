@@ -1,3 +1,6 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
 import { Context, Effect, Layer, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -6,6 +9,44 @@ const VENDOR_MAP: Record<number, FFmpegEncoderEnum> = {
   0x10de: FFmpegEncoderEnum.NVIDIA,
   0x1002: FFmpegEncoderEnum.AMD,
   0x8086: FFmpegEncoderEnum.INTEL,
+};
+
+const LINUX_AMF_RUNTIME_PATHS = [
+  "/usr/lib/libamfrt64.so.1",
+  "/usr/lib64/libamfrt64.so.1",
+  "/usr/lib/x86_64-linux-gnu/libamfrt64.so.1",
+  "/opt/amdgpu-pro/lib/x86_64-linux-gnu/libamfrt64.so.1",
+] as const;
+
+export const hasLinuxAmfRuntime = (
+  paths: ReadonlyArray<string> = LINUX_AMF_RUNTIME_PATHS,
+): boolean => paths.some((candidate) => existsSync(candidate));
+
+export const readLinuxSysfsVendorIds = (
+  sysfsDir = "/sys/bus/pci/devices",
+): ReadonlyArray<number> => {
+  try {
+    const entries = readdirSync(sysfsDir, { withFileTypes: true });
+    const vendors: number[] = [];
+    for (const entry of entries) {
+      const devDir = join(sysfsDir, entry.name);
+      try {
+        const classRaw = readFileSync(join(devDir, "class"), "utf8").trim().toLowerCase();
+        // PCI class 0x03xxxx corresponds to Display controllers (VGA, 3D, Display).
+        if (!classRaw.startsWith("0x03")) continue;
+        const vendorRaw = readFileSync(join(devDir, "vendor"), "utf8").trim();
+        const vendorId = parseInt(vendorRaw, 16);
+        if (!Number.isNaN(vendorId)) {
+          vendors.push(vendorId);
+        }
+      } catch {
+        // Ignore unreadable sysfs nodes.
+      }
+    }
+    return vendors;
+  } catch {
+    return [];
+  }
 };
 
 export const parseLinuxVendorIds = (output: string): ReadonlyArray<number> =>
@@ -48,6 +89,24 @@ export const mapVendorIdsToEncoders = (
   return encoders;
 };
 
+export const mapVendorIdsForPlatform = (
+  vendorIds: ReadonlyArray<number>,
+  platform: NodeJS.Platform = process.platform,
+  options?: { readonly hasLinuxAmfRuntime?: boolean },
+): ReadonlyArray<FFmpegEncoderEnum> => {
+  // macOS FFmpeg builds do not support NVENC, AMF, or QSV.
+  if (platform === "darwin") {
+    return [FFmpegEncoderEnum.CPU];
+  }
+
+  const mapped = mapVendorIdsToEncoders(vendorIds);
+  if (platform === "linux" && !options?.hasLinuxAmfRuntime) {
+    // Standard Linux Mesa drivers do not ship the proprietary AMD AMF runtime (`libamfrt64.so.1`).
+    return mapped.filter((encoder) => encoder !== FFmpegEncoderEnum.AMD);
+  }
+  return mapped;
+};
+
 export type EncoderDetectionResult = {
   readonly encoders: ReadonlyArray<FFmpegEncoderEnum>;
   readonly error?: string;
@@ -87,23 +146,36 @@ export class SystemEncoders extends Context.Service<
       const getVendorIds = Effect.gen(function* () {
         switch (process.platform) {
           case "linux": {
+            if (!Bun.which("lspci")) {
+              return readLinuxSysfsVendorIds();
+            }
             const output = yield* runOutput(ChildProcess.make("lspci", ["-n"]));
             return parseLinuxVendorIds(output);
           }
           case "win32": {
-            const output = yield* runOutput(
-              ChildProcess.make("wmic", ["path", "win32_videocontroller", "get", "PNPDeviceID"]),
-            ).pipe(
-              Effect.catch(() =>
-                runOutput(
-                  ChildProcess.make("powershell", [
+            const powershell = () =>
+              runOutput(
+                ChildProcess.make(
+                  "powershell",
+                  [
                     "-NoProfile",
                     "-Command",
                     "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty PNPDeviceID",
-                  ]),
+                  ],
+                  { windowsHide: true },
                 ),
-              ),
-            );
+              );
+            const output = Bun.which("wmic")
+              ? yield* runOutput(
+                  ChildProcess.make(
+                    "wmic",
+                    ["path", "win32_videocontroller", "get", "PNPDeviceID"],
+                    {
+                      windowsHide: true,
+                    },
+                  ),
+                ).pipe(Effect.catch(powershell))
+              : yield* powershell();
             return parseWindowsVendorIds(output);
           }
           case "darwin": {
@@ -118,9 +190,13 @@ export class SystemEncoders extends Context.Service<
       });
 
       const detectWithStatus: Effect.Effect<EncoderDetectionResult> = getVendorIds.pipe(
-        Effect.map((vendorIds) => ({ encoders: mapVendorIdsToEncoders(vendorIds) })),
+        Effect.map((vendorIds) => ({
+          encoders: mapVendorIdsForPlatform(vendorIds, process.platform, {
+            hasLinuxAmfRuntime: process.platform === "linux" ? hasLinuxAmfRuntime() : undefined,
+          }),
+        })),
         Effect.timeoutOrElse({
-          duration: "3 seconds",
+          duration: "6 seconds",
           orElse: () =>
             Effect.succeed<EncoderDetectionResult>({
               encoders: [FFmpegEncoderEnum.CPU],

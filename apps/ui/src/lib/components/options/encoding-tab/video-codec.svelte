@@ -29,17 +29,19 @@
     ],
   } as const;
 
+  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
   const ppArgs = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs);
-  const enabled = $derived(ppArgs.enabled);
+  const enabled = $derived(isVideoCustom && ppArgs.enabled);
   const activeEncoder = $derived(ppArgs.encoder);
   const vCodec = $derived(ppArgs[activeEncoder].videoCodec);
   const options = $derived(CODECS[activeEncoder]);
 </script>
 
 <div class="space-y-1.5">
-  <div class="font-medium" class:opacity-50={!enabled}>Video Codec</div>
+  <div class="text-sm font-medium" class:opacity-50={!enabled}>Video Codec</div>
   <ToggleGroup
     type="single"
+    size="sm"
     spacing={1}
     class="max-w-full flex-wrap"
     disabled={!enabled}

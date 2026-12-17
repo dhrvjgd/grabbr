@@ -2,7 +2,7 @@
   import { DownloadModeEnum } from "@grabbr/shared/preferences";
   import { Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
-  import { mode, setMode } from "mode-watcher";
+  import { setMode, userPrefersMode } from "mode-watcher";
   import { onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
 
@@ -70,14 +70,15 @@
       type="single"
       spacing={1}
       class="max-w-full flex-wrap"
-      value={mode.current}
+      value={userPrefersMode.current}
       onValueChange={(value) => {
         if (!value) return;
-        setMode(value as "light" | "dark");
+        setMode(value as "light" | "dark" | "system");
       }}
     >
       <ToggleGroupItem value="light">Light</ToggleGroupItem>
       <ToggleGroupItem value="dark">Dark</ToggleGroupItem>
+      <ToggleGroupItem value="system">System</ToggleGroupItem>
     </ToggleGroup>
   </div>
   <div class="space-y-1.5">
@@ -123,7 +124,7 @@
     </div>
   </div>
   <div class="space-y-1.5">
-    <div class="font-medium">Reset Options</div>
+    <div class="font-medium">Reset Preferences</div>
     <Button variant="outline" onclick={resetPreferences} disabled={prefReset}>
       {#if !prefReset}
         Reset

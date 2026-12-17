@@ -20,6 +20,7 @@ import {
   AudioPreferencesSchema,
   AudioQualityEnum,
   BasePreferencesSchema,
+  DEFAULT_FORMAT_SORT_ORDER,
   JsRuntimesEnum,
   VideoCodecEnum,
   VideoMergeOutputFormatEnum,
@@ -66,10 +67,10 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
   supportedEncoders: [FFmpegEncoderEnum.CPU],
   appVersion: "x.x.x",
   base: {
-    general: { jsRuntimes: JsRuntimesEnum.BUN },
+    general: { jsRuntimes: JsRuntimesEnum.BUN, customArgs: "" },
     filesystem: {
       noOverwrites: true,
-      noPart: true,
+      noPart: false,
       restrictFilenames: true,
       output: "",
       cookies: "",
@@ -98,6 +99,11 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
         formatSort: {
           enabled: false,
           vcodec: VideoCodecEnum.H264,
+          acodec: null,
+          fps: null,
+          hdr: null,
+          preferSmallest: false,
+          order: [...DEFAULT_FORMAT_SORT_ORDER],
         },
       },
       postProcessing: {
@@ -108,11 +114,11 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
         postOverwrites: true,
         postProcessorArgs: {
           enabled: false,
-          target: FFmpegTargetEnum.FFMPEG,
+          target: FFmpegTargetEnum.MERGER_FFMPEG,
           audioCodec: FFmpegACodecEnum.AAC,
           encoder: FFmpegEncoderEnum.CPU,
           cpu: {
-            preset: FFmpegPresetCPUEnum.ULTRAFAST,
+            preset: FFmpegPresetCPUEnum.MEDIUM,
             videoCodec: FFmpegVCodecCPUEnum.LIBX264,
             crf: 23,
           },
@@ -137,13 +143,31 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
   },
 });
 
-export const getByPath = (obj: unknown, path: string): unknown =>
-  path.split(".").reduce<unknown>((acc, segment) => {
-    if (acc !== null && typeof acc === "object") {
+const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+const READ_ONLY_PREFERENCE_ROOTS = new Set([
+  "appVersion",
+  "supportedEncoders",
+  "encoderDetectionError",
+]);
+
+const hasForbiddenSegment = (segments: ReadonlyArray<string>): boolean =>
+  segments.some((segment) => FORBIDDEN_PATH_SEGMENTS.has(segment));
+
+export const isReadOnlyPreferencePath = (key: string): boolean => {
+  const root = key.split(".")[0];
+  return root !== undefined && READ_ONLY_PREFERENCE_ROOTS.has(root);
+};
+
+export const getByPath = (obj: unknown, path: string): unknown => {
+  const segments = path.split(".");
+  if (hasForbiddenSegment(segments)) return undefined;
+  return segments.reduce<unknown>((acc, segment) => {
+    if (acc !== null && typeof acc === "object" && Object.hasOwn(acc, segment)) {
       return (acc as Record<string, unknown>)[segment];
     }
     return undefined;
   }, obj);
+};
 
 // Deep-clone plain JSON-shaped data by traversal. Unlike structuredClone,
 // this also works on Proxy-wrapped objects (e.g. Svelte $state), which
@@ -171,13 +195,17 @@ export const withByPath = <T extends Record<string, unknown>>(
   path: string,
   value: unknown,
 ): T => {
-  const clone = clonePlain(obj) as Record<string, unknown>;
   const segments = path.split(".");
+  if (segments.some((s) => s.length === 0) || hasForbiddenSegment(segments)) {
+    throw new Error(`Invalid preference path: ${path}`);
+  }
+
+  const clone = clonePlain(obj) as Record<string, unknown>;
   let current: Record<string, unknown> = clone;
 
   for (let i = 0; i < segments.length - 1; i++) {
     const key = segments[i]!;
-    const next = current[key];
+    const next = Object.hasOwn(current, key) ? current[key] : undefined;
     if (next === null || typeof next !== "object" || Array.isArray(next)) {
       current[key] = {};
     }
@@ -222,5 +250,9 @@ const hasAstPath = (ast: SchemaAST.AST, segments: ReadonlyArray<string>): boolea
 
 export const isPreferencePath = (key: string): key is PreferenceKey => {
   const segments = key.split(".");
-  return segments.every((s) => s.length > 0) && hasAstPath(PreferencesSchema.ast, segments);
+  return (
+    segments.every((s) => s.length > 0) &&
+    !hasForbiddenSegment(segments) &&
+    hasAstPath(PreferencesSchema.ast, segments)
+  );
 };

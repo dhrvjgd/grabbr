@@ -1,4 +1,11 @@
-export { decodeMediaUrl, isSupportedMediaUrl, isValidUrl, MediaUrlSchema } from "./url";
+export {
+  decodeMediaUrl,
+  isSupportedMediaUrl,
+  isValidUrl,
+  MediaUrlSchema,
+  normalizeMediaUrl,
+  validateExternalHttpUrl,
+} from "./url";
 export type { MediaUrl } from "./url";
 
 export type DeepKeyOf<T> = {

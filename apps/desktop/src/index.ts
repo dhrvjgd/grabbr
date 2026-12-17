@@ -1,5 +1,5 @@
 import { Cause, Effect, Exit, ManagedRuntime, Option, Stream } from "effect";
-import Electrobun, { BrowserWindow } from "electrobun/main";
+import Electrobun, { BrowserWindow, Screen } from "electrobun/main";
 
 import { SingleInstanceError } from "./errors.ts";
 import { applyWindowsWindowIcon } from "./lib/windows-icon.ts";
@@ -8,6 +8,7 @@ import { AppLiveLayer } from "./runtime.ts";
 import { BinarySetup } from "./services/BinarySetup.ts";
 import { DesktopBridge } from "./services/DesktopBridge.ts";
 import { type DownloadEvent, DownloadEvents } from "./services/DownloadEvents.ts";
+import { setSingleInstanceFocusHandler } from "./services/SingleInstance.ts";
 
 process.title = "Grabbr";
 
@@ -32,19 +33,47 @@ const channel = await runtime.runPromise(
   ),
 );
 
+const computeInitialFrame = (): { x?: number; y?: number; width: number; height: number } => {
+  try {
+    const display = Screen.getPrimaryDisplay();
+    const area =
+      display.workArea.width > 0 && display.workArea.height > 0 ? display.workArea : display.bounds;
+    if (area.width > 0 && area.height > 0) {
+      const width = Math.min(1280, Math.max(720, Math.floor(area.width * 0.9)));
+      const height = Math.min(820, Math.max(560, Math.floor(area.height * 0.9)));
+      return {
+        width,
+        height,
+        x: Math.round(area.x + Math.max(0, (area.width - width) / 2)),
+        y: Math.round(area.y + Math.max(0, (area.height - height) / 2)),
+      };
+    }
+  } catch {
+    // Fallback to centered defaults if Screen API is unavailable.
+  }
+  return { width: 1280, height: 820 };
+};
+
 export const mainWindow = new BrowserWindow({
   title: "Grabbr",
   url: channel === "dev" ? "http://localhost:5173" : "views://main/index.html",
   rpc,
-  frame: {
-    width: 1280,
-    height: 820,
-    x: 120,
-    y: 120,
-  },
+  frame: computeInitialFrame(),
   styleMask: {
-    Resizable: false,
+    Resizable: true,
   },
+});
+
+setSingleInstanceFocusHandler(() => {
+  try {
+    if (mainWindow.isMinimized()) {
+      mainWindow.unminimize();
+    }
+    mainWindow.show();
+    mainWindow.activate();
+  } catch {
+    // Ignore if window is already closing.
+  }
 });
 
 void applyWindowsWindowIcon(mainWindow.ptr);
@@ -74,6 +103,9 @@ const forwardDownloadEvent = (event: DownloadEvent): void => {
         speed: event.speed,
         eta: event.eta,
       });
+      break;
+    case "DownloadStage":
+      webviewRpc.send("downloadStage", { id: event.id, stage: event.stage });
       break;
     case "DownloadPaused":
       webviewRpc.send("downloadPaused", { id: event.id });
@@ -136,15 +168,23 @@ if (channel !== "dev") {
   });
 }
 
-let disposing = false;
-const shutdown = (): void => {
-  if (disposing) return;
-  disposing = true;
-  void runtime.dispose();
+let disposePromise: Promise<void> | null = null;
+const shutdown = (): Promise<void> => {
+  if (!disposePromise) {
+    setSingleInstanceFocusHandler(null);
+    disposePromise = runtime.dispose().catch(() => undefined);
+  }
+  return disposePromise;
 };
 
-Electrobun.events.on("before-quit", shutdown);
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+Electrobun.events.on("before-quit", () => {
+  void shutdown();
+});
+process.once("SIGINT", () => {
+  void shutdown().finally(() => process.exit(0));
+});
+process.once("SIGTERM", () => {
+  void shutdown().finally(() => process.exit(0));
+});
 
 console.log("Grabbr Started!");
