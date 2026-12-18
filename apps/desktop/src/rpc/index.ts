@@ -38,8 +38,10 @@ export const createAppRpc = <E>(runtime: ManagedRuntime.ManagedRuntime<AppEnviro
         getPreferences: () =>
           runtime.runPromise(
             Effect.gen(function* () {
+              // Outlast SystemEncoders' own 6s detection timeout so the
+              // saved encoder list is settled before prefs are read.
               yield* StartupStatus.use((status) => status.awaitReady).pipe(
-                Effect.timeoutOrElse({ duration: "6 seconds", orElse: () => Effect.void }),
+                Effect.timeoutOrElse({ duration: "8 seconds", orElse: () => Effect.void }),
               );
               return yield* PreferencesRepository.use((repo) => repo.getAll);
             }),

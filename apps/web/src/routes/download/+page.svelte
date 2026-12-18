@@ -11,10 +11,17 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import { Skeleton } from "#lib/components/ui/skeleton/index.js";
   import { detectPlatform, type PlatformDetectionResult } from "#lib/platform.js";
-  import { buildsForOS, PLATFORM_BUILDS, type PlatformBuild } from "#lib/releases.js";
+  import {
+    buildsForOS,
+    fetchLatestBuilds,
+    PLATFORM_BUILDS,
+    type PlatformBuild,
+    preferAvailableBuild,
+  } from "#lib/releases.js";
 
   let detection = $state<PlatformDetectionResult | null>(null);
   let selectedBuild = $state<PlatformBuild | null>(null);
+  let allBuilds = $state<readonly PlatformBuild[]>(PLATFORM_BUILDS);
   let canShare = $state(false);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -40,7 +47,13 @@
     void runDetection().then((result) => {
       if (cancelled) return;
       detection = result;
-      selectedBuild = result.build;
+      selectedBuild = preferAvailableBuild(result.build, allBuilds);
+    });
+
+    void fetchLatestBuilds().then((builds) => {
+      if (cancelled) return;
+      allBuilds = builds;
+      selectedBuild = preferAvailableBuild(selectedBuild, builds);
     });
 
     return () => {
@@ -57,7 +70,7 @@
     selectedBuild = null;
     void runDetection().then((result) => {
       detection = result;
-      selectedBuild = result.build;
+      selectedBuild = preferAvailableBuild(result.build, allBuilds);
     });
   };
 
@@ -87,7 +100,7 @@
     }
   };
 
-  const osVariants = $derived(selectedBuild ? buildsForOS(selectedBuild.os) : []);
+  const osVariants = $derived(selectedBuild ? buildsForOS(selectedBuild.os, allBuilds) : []);
 </script>
 
 <svelte:head>
@@ -226,7 +239,7 @@
       </h2>
 
       <div class="divide-border/50 border-border/50 divide-y border-t border-b">
-        {#each PLATFORM_BUILDS as build (build.id)}
+        {#each allBuilds as build (build.id)}
           {@const isSelected = selectedBuild?.id === build.id}
           <a
             href={build.downloadUrl}

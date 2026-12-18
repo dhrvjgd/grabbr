@@ -1,0 +1,246 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  selectFolder: vi.fn(),
+  setPreference: vi.fn(),
+  getPreferences: vi.fn(),
+}));
+
+vi.mock("#lib/rpc", () => ({
+  rpc: {
+    request: {
+      selectFolder: mocks.selectFolder,
+      setPreference: mocks.setPreference,
+      getPreferences: mocks.getPreferences,
+      startDownload: vi.fn(async () => "mock-id"),
+    },
+  },
+}));
+
+vi.mock("svelte-sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+import { DefaultPreferences, DownloadModeEnum, type Preferences } from "@grabbr/shared/preferences";
+
+import {
+  type DownloadItem,
+  downloads,
+  ensureOutputDirectory,
+  loadPersistedDownloads,
+  sourceForUrl,
+  summaryForPreferences,
+} from "#lib/downloads.svelte";
+import { preferences } from "#lib/preferences.svelte";
+
+const makeItem = (overrides: Partial<DownloadItem> = {}): DownloadItem => ({
+  id: "id-1",
+  url: "https://www.youtube.com/watch?v=abc",
+  title: "https://www.youtube.com/watch?v=abc",
+  status: "downloading",
+  mediaType: "audio",
+  source: "YouTube",
+  summary: "Best MP3",
+  downloadedBytes: 0,
+  vertical: false,
+  ...overrides,
+});
+
+const clonePrefs = (): Preferences => structuredClone(DefaultPreferences);
+
+beforeEach(() => {
+  downloads.items.splice(0, downloads.items.length);
+  vi.clearAllMocks();
+  mocks.selectFolder.mockResolvedValue("/tmp/dl");
+  mocks.setPreference.mockResolvedValue(undefined);
+  preferences.data = clonePrefs();
+});
+
+describe("sourceForUrl", () => {
+  it("classifies YouTube, Instagram, and unknown hosts", () => {
+    expect(sourceForUrl("https://www.youtube.com/watch?v=abc")).toBe("YouTube");
+    expect(sourceForUrl("youtu.be/abc")).toBe("YouTube");
+    expect(sourceForUrl("https://www.instagram.com/reel/xyz/")).toBe("Instagram");
+    expect(sourceForUrl("https://example.com/video")).toBe("External");
+  });
+});
+
+describe("summaryForPreferences", () => {
+  it("summarizes audio/video presets and custom args", () => {
+    const prefs = clonePrefs();
+    expect(summaryForPreferences(prefs)).toBe("Best MP3");
+
+    prefs.audio.preset = "custom";
+    prefs.audio.custom.postProcessing.audioFormat = "flac";
+    expect(summaryForPreferences(prefs)).toBe("FLAC");
+
+    const videoPrefs = clonePrefs();
+    videoPrefs.type = "video";
+    expect(summaryForPreferences(videoPrefs)).toBe("Best");
+
+    videoPrefs.audio.preset = "custom";
+    videoPrefs.base.general.customArgs = "--format bv+ba/best";
+    expect(summaryForPreferences(videoPrefs)).toBe("Custom Args");
+  });
+});
+
+describe("downloads state", () => {
+  it("clamps progress and resets on stream restart", () => {
+    downloads.add(makeItem({ downloadedBytes: 900, totalBytes: 1000 }));
+
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 950, totalBytesEstimate: 1000 });
+    expect(downloads.items[0]?.downloadedBytes).toBe(950);
+    expect(downloads.items[0]?.totalBytes).toBe(1000);
+
+    // Smaller value for the same stream does not move backwards.
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 600, totalBytesEstimate: 1000 });
+    expect(downloads.items[0]?.downloadedBytes).toBe(950);
+
+    // New stream (different total, restarted bytes) resets progress.
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 100, totalBytesEstimate: 500 });
+    expect(downloads.items[0]?.downloadedBytes).toBe(100);
+    expect(downloads.items[0]?.totalBytes).toBe(500);
+  });
+
+  it("preserves an early error when the UI adds the item afterwards", () => {
+    downloads.applyError({ id: "id-9", name: "Invalid URL", msg: "bad url" });
+    downloads.add(makeItem({ id: "id-9" }));
+
+    const item = downloads.items.find((entry) => entry.id === "id-9");
+    expect(item?.status).toBe("failed");
+    expect(item?.error).toBe("bad url");
+    expect(item?.url).toBe("https://www.youtube.com/watch?v=abc");
+  });
+
+  it("keeps zero-history downloads pruned when the start response arrives late", () => {
+    preferences.data.downloadHistoryLimit = 0;
+
+    downloads.applyError({ id: "zero-history-id", name: "Invalid URL", msg: "bad url" });
+    expect(downloads.items).toHaveLength(0);
+
+    downloads.add(makeItem({ id: "zero-history-id" }));
+    expect(downloads.items).toHaveLength(0);
+  });
+
+  it("retries by swapping in the new id and clearing transient state", () => {
+    downloads.add(
+      makeItem({ status: "failed", downloadedBytes: 500, error: "boom", thumbnail: "t.png" }),
+    );
+    downloads.applyRetry("id-1", "id-2", { mediaType: "video", summary: "4K MP4" });
+
+    const item = downloads.items[0];
+    expect(item?.id).toBe("id-2");
+    expect(item?.status).toBe("downloading");
+    expect(item?.downloadedBytes).toBe(0);
+    expect(item?.error).toBeUndefined();
+    expect(item?.thumbnail).toBeUndefined();
+    expect(item?.mediaType).toBe("video");
+  });
+
+  it("counts paused as active and clears only completed items", () => {
+    downloads.add(makeItem({ id: "a" }));
+    downloads.add(makeItem({ id: "b", status: "paused" }));
+    downloads.add(makeItem({ id: "c", status: "done" }));
+    downloads.add(makeItem({ id: "d", status: "failed" }));
+
+    expect(downloads.activeCount).toBe(2);
+    expect(downloads.activeCountExcluding("a")).toBe(1);
+
+    downloads.clearCompleted();
+    expect(downloads.items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("post-processing stage tracking", () => {
+  it("stamps stageSince on new stages and clears it when the stage ends", () => {
+    downloads.add(makeItem({ downloadedBytes: 100, totalBytes: 100 }));
+
+    const before = Date.now();
+    downloads.applyStage({ id: "id-1", stage: "Converting video" });
+    const firstStamp = downloads.items[0]?.stageSince;
+    expect(firstStamp).toBeGreaterThanOrEqual(before);
+
+    // Repeat of the same stage keeps the original stamp.
+    downloads.applyStage({ id: "id-1", stage: "Converting video" });
+    expect(downloads.items[0]?.stageSince).toBe(firstStamp);
+
+    // Clearing the stage clears the stamp.
+    downloads.applyStage({ id: "id-1", stage: "" });
+    expect(downloads.items[0]?.stage).toBeUndefined();
+    expect(downloads.items[0]?.stageSince).toBeUndefined();
+  });
+});
+
+describe("session persistence", () => {
+  const storage = new Map<string, string>();
+
+  beforeEach(() => {
+    storage.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("restores mid-flight downloads as failed with a resume hint", () => {
+    downloads.add(makeItem({ id: "live", status: "downloading", downloadedBytes: 1234 }));
+    downloads.add(makeItem({ id: "done", status: "done", filePath: "/tmp/f.mp3" }));
+
+    const restored = loadPersistedDownloads();
+    expect(restored).toHaveLength(2);
+
+    const live = restored.find((item) => item.id === "live");
+    expect(live?.status).toBe("failed");
+    expect(live?.error).toContain("Retry to resume");
+    expect(live?.url).toBe("https://www.youtube.com/watch?v=abc");
+
+    const done = restored.find((item) => item.id === "done");
+    expect(done?.status).toBe("done");
+    expect(done?.filePath).toBe("/tmp/f.mp3");
+  });
+
+  it("clears persisted state when items are removed", () => {
+    downloads.add(makeItem({ id: "gone" }));
+    downloads.remove("gone");
+    expect(loadPersistedDownloads()).toEqual([]);
+  });
+});
+
+describe("ensureOutputDirectory", () => {
+  it("prompts for a folder in SELECT mode when none is set", async () => {
+    preferences.data = clonePrefs();
+    preferences.data.downloadMode = DownloadModeEnum.SELECT;
+    preferences.data.base.filesystem.output = "";
+
+    await expect(ensureOutputDirectory(true)).resolves.toBe(true);
+    expect(mocks.selectFolder).toHaveBeenCalledTimes(1);
+    expect(preferences.data.base.filesystem.output).toBe("/tmp/dl");
+  });
+
+  it("does not prompt when a fixed folder is already set", async () => {
+    preferences.data = clonePrefs();
+    preferences.data.downloadMode = DownloadModeEnum.SELECT;
+    preferences.data.base.filesystem.output = "/already/set";
+
+    await expect(ensureOutputDirectory(true)).resolves.toBe(true);
+    expect(mocks.selectFolder).not.toHaveBeenCalled();
+  });
+
+  it("returns false when the folder dialog is cancelled", async () => {
+    mocks.selectFolder.mockResolvedValue(null);
+    preferences.data = clonePrefs();
+    preferences.data.downloadMode = DownloadModeEnum.SELECT;
+    preferences.data.base.filesystem.output = "";
+
+    await expect(ensureOutputDirectory(true)).resolves.toBe(false);
+  });
+});

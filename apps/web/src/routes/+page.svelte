@@ -2,6 +2,7 @@
   import { resolve } from "$app/paths";
   import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
   import Download01Icon from "@hugeicons/core-free-icons/Download01Icon";
+  import { mode } from "mode-watcher";
 
   import optionsDark from "#lib/assets/screenshots/options-dark.png?enhanced";
   import optionsLight from "#lib/assets/screenshots/options-light.png?enhanced";
@@ -13,6 +14,7 @@
 
   type DeckView = "queue" | "options";
   let front = $state<DeckView>("queue");
+  const isLight = $derived(mode.current === "light");
 
   const NOTES = [
     {
@@ -106,18 +108,21 @@
               ? 'relative z-20 translate-x-0 translate-y-0 scale-100 opacity-100 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.35)] dark:shadow-[0_28px_80px_-20px_rgba(0,0,0,0.75)]'
               : 'absolute inset-0 z-10 translate-x-3 -translate-y-4 scale-[0.96] opacity-40 hover:opacity-65 sm:translate-x-6 sm:-translate-y-6'}"
           >
-            <enhanced:img
-              src={screenLight}
-              sizes="(min-width: 1024px) 620px, 100vw"
-              alt="Grabbr desktop queue showing active, completed, and paused downloads in light theme"
-              class="block h-auto w-full dark:hidden"
-            />
-            <enhanced:img
-              src={screenDark}
-              sizes="(min-width: 1024px) 620px, 100vw"
-              alt="Grabbr desktop queue showing active, completed, and paused downloads in dark theme"
-              class="hidden h-auto w-full dark:block"
-            />
+            {#if isLight}
+              <enhanced:img
+                src={screenLight}
+                sizes="(min-width: 1024px) 620px, 100vw"
+                alt="Grabbr desktop queue showing active, completed, and paused downloads in light theme"
+                class="block h-auto w-full"
+              />
+            {:else}
+              <enhanced:img
+                src={screenDark}
+                sizes="(min-width: 1024px) 620px, 100vw"
+                alt="Grabbr desktop queue showing active, completed, and paused downloads in dark theme"
+                class="block h-auto w-full"
+              />
+            {/if}
             {#if front !== "queue"}
               <button
                 type="button"
@@ -135,18 +140,21 @@
               ? 'relative z-20 translate-x-0 translate-y-0 scale-100 opacity-100 shadow-[0_24px_70px_-20px_rgba(0,0,0,0.35)] dark:shadow-[0_28px_80px_-20px_rgba(0,0,0,0.75)]'
               : 'absolute inset-0 z-10 translate-x-3 -translate-y-4 scale-[0.96] opacity-40 hover:opacity-65 sm:translate-x-6 sm:-translate-y-6'}"
           >
-            <enhanced:img
-              src={optionsLight}
-              sizes="(min-width: 1024px) 620px, 100vw"
-              alt="Grabbr options dock showing format and quality presets in light theme"
-              class="block h-auto w-full dark:hidden"
-            />
-            <enhanced:img
-              src={optionsDark}
-              sizes="(min-width: 1024px) 620px, 100vw"
-              alt="Grabbr options dock showing format and quality presets in dark theme"
-              class="hidden h-auto w-full dark:block"
-            />
+            {#if isLight}
+              <enhanced:img
+                src={optionsLight}
+                sizes="(min-width: 1024px) 620px, 100vw"
+                alt="Grabbr options dock showing format and quality presets in light theme"
+                class="block h-auto w-full"
+              />
+            {:else}
+              <enhanced:img
+                src={optionsDark}
+                sizes="(min-width: 1024px) 620px, 100vw"
+                alt="Grabbr options dock showing format and quality presets in dark theme"
+                class="block h-auto w-full"
+              />
+            {/if}
             {#if front !== "options"}
               <button
                 type="button"

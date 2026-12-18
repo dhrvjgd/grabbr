@@ -16,7 +16,6 @@ import {
   normalizeVideoFormatSelector,
   parseCustomYtDlpArgs,
 } from "@grabbr/shared/ytdlp";
-import { toast } from "svelte-sonner";
 
 import { preferences } from "#lib/preferences.svelte";
 import { rpc } from "#lib/rpc";
@@ -39,6 +38,7 @@ export type DownloadItem = {
   speed?: number;
   eta?: number;
   stage?: string;
+  stageSince?: number;
   filePath?: string;
   error?: string;
   vertical: boolean;
@@ -101,14 +101,86 @@ export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<
   }
 
   if (base.filesystem.output.length < 1) {
-    toast.error("Download location not set", { richColors: true });
-    return false;
+    const selectedPath = await rpc.request.selectFolder();
+    if (!selectedPath) {
+      return false;
+    }
+    await preferences.update("base.filesystem.output", selectedPath);
+    return true;
   }
   return true;
 };
 
+const STORAGE_KEY = "grabbr-downloads-v1";
+
+const persistDownloads = (items: ReadonlyArray<DownloadItem>): void => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Storage full/blocked: persistence is best-effort.
+  }
+};
+
+/**
+ * Restores the previous session's list. Anything that was mid-flight when
+ * the app closed becomes a failed item whose Retry resumes yt-dlp from
+ * its .part file; finished items keep their state.
+ */
+export const loadPersistedDownloads = (): DownloadItem[] => {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as DownloadItem[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item) =>
+          item !== null &&
+          typeof item === "object" &&
+          typeof item.id === "string" &&
+          typeof item.url === "string",
+      )
+      .map((item) =>
+        item.status === "downloading" || item.status === "waiting" || item.status === "paused"
+          ? {
+              ...item,
+              status: "failed" as const,
+              error: item.error ?? "App closed while downloading — press Retry to resume.",
+              stage: undefined,
+              stageSince: undefined,
+              speed: undefined,
+              eta: undefined,
+            }
+          : item,
+      );
+  } catch {
+    return [];
+  }
+};
+
 class DownloadsState {
   items = $state<Array<DownloadItem>>([]);
+  private readonly recentlyPrunedTerminalIds = new Map<string, number>();
+
+  private rememberPrunedTerminal(item: DownloadItem): void {
+    if (item.status !== "done" && item.status !== "failed") return;
+    this.recentlyPrunedTerminalIds.set(item.id, Date.now());
+    while (this.recentlyPrunedTerminalIds.size > 256) {
+      const oldestId = this.recentlyPrunedTerminalIds.keys().next().value;
+      if (oldestId === undefined) break;
+      this.recentlyPrunedTerminalIds.delete(oldestId);
+    }
+  }
+
+  private wasRecentlyPruned(id: string): boolean {
+    const expiredAt = Date.now() - 30_000;
+    for (const [terminalId, prunedAt] of this.recentlyPrunedTerminalIds) {
+      if (prunedAt < expiredAt) this.recentlyPrunedTerminalIds.delete(terminalId);
+    }
+    return this.recentlyPrunedTerminalIds.has(id);
+  }
 
   activeCountExcluding(id?: string): number {
     return this.items.filter(
@@ -124,14 +196,43 @@ class DownloadsState {
     return this.items.some((item) => item.status === "done" || item.status === "failed");
   }
 
+  private persist(): void {
+    this.pruneHistory(preferences.data.downloadHistoryLimit);
+    persistDownloads(this.items);
+  }
+
+  private pruneHistory(limit: number): void {
+    const completed = this.items.filter(
+      (item) => item.status === "done" || item.status === "failed",
+    );
+    const excess = Math.max(0, completed.length - limit);
+    if (excess === 0) return;
+
+    const pruned = completed.slice(0, excess);
+    for (const item of pruned) this.rememberPrunedTerminal(item);
+    const oldest = new Set(pruned);
+    this.items = this.items.filter((item) => !oldest.has(item));
+  }
+
+  trimHistory(limit: number): void {
+    this.pruneHistory(limit);
+    persistDownloads(this.items);
+  }
+
   private find(id: string): DownloadItem | undefined {
     return this.items.find((item) => item.id === id);
   }
 
   add(item: DownloadItem): void {
+    // A fast failure/completion event can beat the startDownload RPC response.
+    // If history retention already pruned that terminal row, don't recreate it
+    // as a permanently active item when the response arrives.
+    if (this.wasRecentlyPruned(item.id)) return;
+
     const existing = this.find(item.id);
     if (!existing) {
       this.items.push(item);
+      this.persist();
       return;
     }
     const keepStatus = existing.status !== "waiting" ? existing.status : item.status;
@@ -149,6 +250,7 @@ class DownloadsState {
       error: existing.error ?? item.error,
       vertical: item.vertical || existing.vertical,
     });
+    this.persist();
   }
 
   applyInit({ id, url }: DownloadInitPayload): void {
@@ -159,6 +261,7 @@ class DownloadsState {
       if (existing.status === "waiting") {
         existing.status = "downloading";
       }
+      this.persist();
       return;
     }
     this.items.push({
@@ -172,6 +275,7 @@ class DownloadsState {
       downloadedBytes: 0,
       vertical: false,
     });
+    this.persist();
   }
 
   applyStart(payload: DownloadStartPayload): void {
@@ -191,6 +295,7 @@ class DownloadsState {
         downloadedBytes: 0,
         vertical: false,
       });
+      this.persist();
       return;
     }
     existing.title = payload.name;
@@ -199,6 +304,7 @@ class DownloadsState {
     if (payload.duration !== undefined) existing.duration = payload.duration;
     if (payload.totalBytes !== undefined) existing.totalBytes = payload.totalBytes;
     if (existing.status === "waiting") existing.status = "downloading";
+    this.persist();
   }
 
   applyProgress(payload: DownloadProgressPayload): void {
@@ -231,10 +337,14 @@ class DownloadsState {
   applyStage({ id, stage }: DownloadStagePayload): void {
     const existing = this.find(id);
     if (!existing) return;
+    const prevStage = existing.stage;
     existing.stage = stage || undefined;
     if (stage) {
+      if (prevStage !== stage) existing.stageSince = Date.now();
       existing.speed = undefined;
       existing.eta = undefined;
+    } else {
+      existing.stageSince = undefined;
     }
   }
 
@@ -253,14 +363,17 @@ class DownloadsState {
         filePath: payload.filePath,
         vertical: false,
       });
+      this.persist();
       return;
     }
     existing.status = "done";
     existing.stage = undefined;
+    existing.stageSince = undefined;
     existing.speed = undefined;
     existing.eta = undefined;
     if (payload.name) existing.title = payload.name;
     existing.filePath = payload.filePath;
+    this.persist();
   }
 
   applyError(payload: DownloadErrorPayload): void {
@@ -278,32 +391,39 @@ class DownloadsState {
         error: payload.msg,
         vertical: false,
       });
+      this.persist();
       return;
     }
     existing.status = "failed";
     existing.stage = undefined;
+    existing.stageSince = undefined;
     existing.speed = undefined;
     existing.eta = undefined;
     existing.error = payload.msg;
     if (payload.name && payload.name !== "Download failed") existing.title = payload.name;
+    this.persist();
   }
 
   applyCancel({ id }: DownloadCancelPayload): void {
     this.items = this.items.filter((item) => item.id !== id);
+    this.persist();
   }
 
   applyPaused({ id }: DownloadPausedPayload): void {
     const existing = this.find(id);
     if (existing) existing.status = "paused";
+    this.persist();
   }
 
   applyResumed({ id }: DownloadResumedPayload): void {
     const existing = this.find(id);
     if (existing && existing.status === "paused") existing.status = "downloading";
+    this.persist();
   }
 
   remove(id: string): void {
     this.items = this.items.filter((item) => item.id !== id);
+    this.persist();
   }
 
   applyRetry(oldId: string, newId: string, meta: { mediaType: MediaType; summary: string }): void {
@@ -322,6 +442,7 @@ class DownloadsState {
       this.items = this.items
         .filter((item) => item !== arrivedItem)
         .map((item, idx) => (idx === oldIdx ? arrivedItem : item));
+      this.persist();
       return;
     }
 
@@ -336,6 +457,7 @@ class DownloadsState {
     target.speed = undefined;
     target.eta = undefined;
     target.stage = undefined;
+    target.stageSince = undefined;
     target.error = undefined;
     target.filePath = undefined;
     target.thumbnail = undefined;
@@ -343,15 +465,20 @@ class DownloadsState {
     target.totalBytes = undefined;
     target.vertical = false;
     target.title = target.url;
+    this.persist();
   }
 
   clearCompleted(): void {
     this.items = this.items.filter((item) => item.status !== "done" && item.status !== "failed");
+    this.persist();
   }
 
   markVertical(id: string): void {
     const existing = this.find(id);
-    if (existing) existing.vertical = true;
+    if (existing) {
+      existing.vertical = true;
+      this.persist();
+    }
   }
 }
 

@@ -1,15 +1,17 @@
 {
   "name": "desktop",
-  "version": "1.0.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Multimedia Downloader",
   "scripts": {
+    "prepare-devkit": "hutch electrobun prepare",
     "dev": "hutch electrobun dev --watch",
     "build": "hutch electrobun build --env=stable",
     "build:canary": "hutch electrobun build --env=canary",
     "start": "hutch electrobun dev",
     "check-types": "tsrs --noEmit",
     "test": "bun test",
+    "test:cross-platform": "bun test test/bun-child-process-spawner.test.ts test/download-and-ytdlp.test.ts test/preferences-repository.test.ts test/single-instance-and-resolver.test.ts test/system-encoders.test.ts test/ytdlp-args.test.ts",
     "clean": "rm -rf .cottontail-tmp .hutch build dist artifacts"
   },
   "dependencies": {
@@ -19,7 +21,7 @@
   },
   "devDependencies": {
     "@grabbr/config": "workspace:*",
-    "@types/bun": "latest",
+    "@types/bun": "^1.4.5",
     "electrobun": "^2.0.8",
     "resedit-cli": "^3.1.1",
     "typescript": "catalog:"

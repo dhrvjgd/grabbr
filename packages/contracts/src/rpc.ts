@@ -14,7 +14,6 @@ export const CancelDownloadParamsSchema = Schema.Struct({
 export type CancelDownloadParams = typeof CancelDownloadParamsSchema.Type;
 
 export const SelectFileParamsSchema = Schema.Struct({
-  name: Schema.optional(Schema.String),
   extensions: Schema.optional(Schema.Array(Schema.String)),
 });
 export type SelectFileParams = typeof SelectFileParamsSchema.Type;

@@ -7,6 +7,7 @@ import {
   FFmpegVCodecCPUEnum,
 } from "@grabbr/shared/ffmpeg";
 import type { Preferences } from "@grabbr/shared/preferences";
+import { isPlaylistUrl } from "@grabbr/shared/url";
 import {
   AudioFormatEnum,
   type AudioPreferences,
@@ -27,6 +28,71 @@ import {
   type VideoPreferences,
 } from "@grabbr/shared/ytdlp";
 
+/**
+ * Boolean flag pairs where the negative (`--no-*`) form wins when both are
+ * present. Preferences can persist both forms (e.g. `embedThumbnail` and
+ * `noEmbedThumbnail`); without this, resolution depended on yt-dlp's
+ * last-flag-wins ordering. Only single-token boolean flags belong here —
+ * value-taking flags must never be dropped by token matching.
+ */
+const CONFLICTING_FLAG_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["--update", "--no-update"],
+  ["--abort-on-error", "--no-abort-on-error"],
+  ["--flat-playlist", "--no-flat-playlist"],
+  ["--live-from-start", "--no-live-from-start"],
+  ["--mark-watched", "--no-mark-watched"],
+  ["--yes-playlist", "--no-playlist"],
+  ["--break-on-existing", "--no-break-on-existing"],
+  ["--break-per-input", "--no-break-per-input"],
+  ["--keep-fragments", "--no-keep-fragments"],
+  ["--resize-buffer", "--no-resize-buffer"],
+  ["--lazy-playlist", "--no-lazy-playlist"],
+  ["--hls-use-mpegts", "--no-hls-use-mpegts"],
+  ["--restrict-filenames", "--no-restrict-filenames"],
+  ["--windows-filenames", "--no-windows-filenames"],
+  ["--force-overwrites", "--no-force-overwrites"],
+  ["--continue", "--no-continue"],
+  ["--part", "--no-part"],
+  ["--mtime", "--no-mtime"],
+  ["--write-thumbnail", "--no-write-thumbnail"],
+  ["--write-description", "--no-write-description"],
+  ["--write-info-json", "--no-write-info-json"],
+  ["--write-playlist-metafiles", "--no-write-playlist-metafiles"],
+  ["--clean-info-json", "--no-clean-info-json"],
+  ["--write-comments", "--no-write-comments"],
+  ["--quiet", "--no-quiet"],
+  ["--simulate", "--no-simulate"],
+  ["--ignore-no-formats-error", "--no-ignore-no-formats-error"],
+  ["--progress", "--no-progress"],
+  ["--hls-split-discontinuity", "--no-hls-split-discontinuity"],
+  ["--format-sort-force", "--no-format-sort-force"],
+  ["--video-multistreams", "--no-video-multistreams"],
+  ["--audio-multistreams", "--no-audio-multistreams"],
+  ["--prefer-free-formats", "--no-prefer-free-formats"],
+  ["--check-formats", "--no-check-formats"],
+  ["--write-subs", "--no-write-subs"],
+  ["--write-auto-subs", "--no-write-auto-subs"],
+  ["--keep-video", "--no-keep-video"],
+  ["--post-overwrites", "--no-post-overwrites"],
+  ["--embed-thumbnail", "--no-embed-thumbnail"],
+  ["--embed-metadata", "--no-embed-metadata"],
+  ["--embed-chapters", "--no-embed-chapters"],
+  ["--embed-info-json", "--no-embed-info-json"],
+  ["--embed-subs", "--no-embed-subs"],
+  ["--split-chapters", "--no-split-chapters"],
+  ["--force-keyframes-at-cuts", "--no-force-keyframes-at-cuts"],
+];
+
+export const resolveConflictingFlags = (args: ReadonlyArray<string>): string[] => {
+  const present = new Set(args);
+  const dropped = new Set(
+    CONFLICTING_FLAG_PAIRS.filter(([, negative]) => present.has(negative)).map(
+      ([positive]) => positive,
+    ),
+  );
+  return dropped.size === 0 ? [...args] : args.filter((arg) => !dropped.has(arg));
+};
+
 export const buildBaseArgs = (base: BasePreferences, bunPath?: string): string[] => {
   const args: string[] = [];
 
@@ -41,7 +107,6 @@ export const buildBaseArgs = (base: BasePreferences, bunPath?: string): string[]
     internetShortcut,
     verbosity,
     workarounds,
-    authentication,
     sponsorblock,
     extractor,
   } = base;
@@ -281,29 +346,6 @@ export const buildBaseArgs = (base: BasePreferences, bunPath?: string): string[]
     }
     if (workarounds.sleepSubtitles) {
       args.push("--sleep-subtitles", String(workarounds.sleepSubtitles));
-    }
-  }
-
-  if (authentication) {
-    if (authentication.username) args.push("--username", authentication.username);
-    if (authentication.password) args.push("--password", authentication.password);
-    if (authentication.twofactor) args.push("--twofactor", authentication.twofactor);
-    if (authentication.netrc) args.push("--netrc");
-    if (authentication.netrcLocation) args.push("--netrc-location", authentication.netrcLocation);
-    if (authentication.netrcCmd) args.push("--netrc-cmd", authentication.netrcCmd);
-    if (authentication.videoPassword) args.push("--video-password", authentication.videoPassword);
-    if (authentication.apMso) args.push("--ap-mso", authentication.apMso);
-    if (authentication.apUsername) args.push("--ap-username", authentication.apUsername);
-    if (authentication.apPassword) args.push("--ap-password", authentication.apPassword);
-    if (authentication.apListMso) args.push("--ap-list-mso");
-    if (authentication.clientCertificate) {
-      args.push("--client-certificate", authentication.clientCertificate);
-    }
-    if (authentication.clientCertificateKey) {
-      args.push("--client-certificate-key", authentication.clientCertificateKey);
-    }
-    if (authentication.clientCertificatePassword) {
-      args.push("--client-certificate-password", authentication.clientCertificatePassword);
     }
   }
 
@@ -666,5 +708,12 @@ export const buildDownloadArgs = (
       ? buildAudioArgs(preferences.audio)
       : buildVideoArgs(preferences.video);
 
-  return [...defaultArgs, ...baseArgs, ...typeArgs, url];
+  const combinedArgs = [...defaultArgs, ...baseArgs, ...typeArgs];
+  // A playlist URL means the whole playlist, even when the
+  // "no playlist" preference is on (it governs single-video links
+  // that happen to carry a list parameter).
+  const effectiveArgs = isPlaylistUrl(url)
+    ? combinedArgs.filter((arg) => arg !== "--no-playlist")
+    : combinedArgs;
+  return [...resolveConflictingFlags(effectiveArgs), url];
 };

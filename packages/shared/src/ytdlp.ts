@@ -613,24 +613,9 @@ export const BasePreferencesSchema = Schema.Struct({
     }),
   ),
 
-  authentication: Schema.optional(
-    Schema.Struct({
-      username: Schema.optional(Schema.String),
-      password: Schema.optional(Schema.String),
-      twofactor: Schema.optional(Schema.String),
-      netrc: Schema.optional(Schema.Boolean),
-      netrcLocation: Schema.optional(Schema.String),
-      netrcCmd: Schema.optional(Schema.String),
-      videoPassword: Schema.optional(Schema.String),
-      apMso: Schema.optional(Schema.String),
-      apUsername: Schema.optional(Schema.String),
-      apPassword: Schema.optional(Schema.String),
-      apListMso: Schema.optional(Schema.Boolean),
-      clientCertificate: Schema.optional(Schema.String),
-      clientCertificateKey: Schema.optional(Schema.String),
-      clientCertificatePassword: Schema.optional(Schema.String),
-    }),
-  ),
+  // NOTE: no `authentication` section. Credentials must never be persisted
+  // in the preferences DB; users who need them can pass flags via the
+  // advanced Custom yt-dlp Args override for a single download.
 
   sponsorblock: Schema.optional(
     Schema.Struct({

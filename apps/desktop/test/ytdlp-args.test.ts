@@ -25,6 +25,7 @@ import {
   buildDownloadArgs,
   buildFormatSortValue,
   buildPostProcessorArgs,
+  resolveConflictingFlags,
 } from "../src/lib/ytdlp-args.ts";
 
 describe("yt-dlp argument builder", () => {
@@ -323,6 +324,51 @@ describe("yt-dlp argument builder", () => {
         vcodec: VideoCodecEnum.H264,
       }),
     ).toBe("");
+  });
+
+  test("resolveConflictingFlags drops positive forms when the --no- form is present", () => {
+    expect(
+      resolveConflictingFlags(["--embed-thumbnail", "--no-embed-thumbnail", "--embed-metadata"]),
+    ).toEqual(["--no-embed-thumbnail", "--embed-metadata"]);
+    expect(resolveConflictingFlags(["--progress", "--no-progress"])).toEqual(["--no-progress"]);
+    expect(resolveConflictingFlags(["--embed-thumbnail"])).toEqual(["--embed-thumbnail"]);
+
+    const prefs = withByPath(
+      withByPath(
+        structuredClone(DefaultPreferences),
+        "audio.custom.postProcessing.noEmbedThumbnail",
+        true,
+      ),
+      "audio.custom.postProcessing.embedThumbnail",
+      true,
+    );
+    const customPrefs = withByPath(prefs, "audio.preset", "custom" as const);
+    const args = buildDownloadArgs(
+      "https://www.youtube.com/watch?v=x",
+      customPrefs,
+      "/mock/ffmpeg",
+    );
+    expect(args).toContain("--no-embed-thumbnail");
+    expect(args).not.toContain("--embed-thumbnail");
+  });
+
+  test("playlist URLs drop --no-playlist while single videos keep it", () => {
+    const prefs = withByPath(structuredClone(DefaultPreferences), "type", "video" as const);
+    expect(prefs.base.videoSelection.noPlaylist).toBe(true);
+
+    const playlistArgs = buildDownloadArgs(
+      "https://www.youtube.com/playlist?list=PL123abc",
+      prefs,
+      "/mock/ffmpeg",
+    );
+    expect(playlistArgs).not.toContain("--no-playlist");
+
+    const watchArgs = buildDownloadArgs(
+      "https://www.youtube.com/watch?v=abc123&list=PL123abc",
+      prefs,
+      "/mock/ffmpeg",
+    );
+    expect(watchArgs).toContain("--no-playlist");
   });
 
   test("custom yt-dlp args replace all Grabbr preferences while preserving telemetry and overrides", () => {

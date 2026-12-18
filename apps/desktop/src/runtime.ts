@@ -94,6 +94,8 @@ export const makeCoreAppLayer = (options?: {
     ChildProcessSpawner.ChildProcessSpawner | Path.Path
   >;
   readonly desktopBridgeLayer?: Layer.Layer<DesktopBridge>;
+  readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
+  readonly pauseViaInterrupt?: boolean;
   readonly systemEncodersLayer?: Layer.Layer<SystemEncoders>;
 }) => {
   const spawner = options?.spawnerLayer ?? BunChildProcessSpawnerLayer;
@@ -119,10 +121,10 @@ export const makeCoreAppLayer = (options?: {
   const binarySetup = options?.binarySetupLayer
     ? options.binarySetupLayer.pipe(Layer.provideMerge(baseServices))
     : BinarySetup.layer.pipe(Layer.provideMerge(baseServices));
-  const downloadManager = DownloadManager.layer.pipe(
-    Layer.provideMerge(systemEncoders),
-    Layer.provideMerge(binarySetup),
-  );
+  const downloadManager = DownloadManager.makeLayer({
+    checkOnline: options?.checkOnline,
+    pauseViaInterrupt: options?.pauseViaInterrupt,
+  }).pipe(Layer.provideMerge(systemEncoders), Layer.provideMerge(binarySetup));
   const ytdlpService = YtDlpService.layer.pipe(Layer.provideMerge(downloadManager));
 
   return BootstrapPreferencesLayer.pipe(Layer.provideMerge(ytdlpService));

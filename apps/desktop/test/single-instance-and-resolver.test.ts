@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,6 +84,11 @@ describe("SingleInstance, BinaryResolver, and paused process termination", () =>
     writeFileSync(resYtDlp, "res");
     writeFileSync(resFfmpeg, "ffmpeg");
     writeFileSync(resFfprobe, "ffprobe");
+    if (process.platform !== "win32") {
+      for (const file of [userYtDlp, resYtDlp, resFfmpeg, resFfprobe]) {
+        chmodSync(file, 0o755);
+      }
+    }
 
     const layer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir }).pipe(
       Layer.provide(Path.layer),

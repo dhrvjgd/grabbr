@@ -35,7 +35,6 @@
   const chooseCookiesFilePath = async () => {
     try {
       const selectedFilePath = await rpc.request.selectFile({
-        name: "Text File",
         extensions: ["txt"],
       });
       if (selectedFilePath) {
@@ -55,10 +54,15 @@
   let customArgsDraft = $state("");
   let saveArgsTimer: ReturnType<typeof setTimeout> | undefined;
 
+  // Only sync the draft when the saved value changes externally (load,
+  // reset). Syncing on our own saves would clobber in-progress typing and
+  // jump the textarea cursor.
+  let lastFlushed = "";
   $effect(() => {
-    clearTimeout(saveArgsTimer);
-    saveArgsTimer = undefined;
-    customArgsDraft = savedCustomArgs;
+    if (savedCustomArgs !== lastFlushed) {
+      lastFlushed = savedCustomArgs;
+      customArgsDraft = savedCustomArgs;
+    }
   });
 
   const flushCustomArgs = (raw: string): void => {
@@ -66,6 +70,7 @@
     saveArgsTimer = undefined;
     const normalized = raw.trim();
     if (normalized === savedCustomArgs) return;
+    lastFlushed = normalized;
     void preferences.update("base.general.customArgs", normalized);
   };
 
@@ -213,7 +218,8 @@
       </div>
       <p class="text-muted-foreground text-xs leading-relaxed">
         Ignores all app preferences and runs yt-dlp with only these flags. Leave empty to use app
-        settings.
+        settings. Warning: flags such as <span class="font-mono">--exec</span> run shell commands on this
+        device.
       </p>
     </div>
     <textarea

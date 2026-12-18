@@ -7,13 +7,20 @@
   import { toast } from "svelte-sonner";
 
   import { Button } from "#lib/components/ui/button";
+  import { Input } from "#lib/components/ui/input";
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { Tooltip, TooltipContent, TooltipTrigger } from "#lib/components/ui/tooltip";
+  import { downloads } from "#lib/downloads.svelte";
   import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
 
   let prefReset = $state(false);
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
+  let historyLimitDraft = $state(String(preferences.data.downloadHistoryLimit));
+
+  $effect(() => {
+    historyLimitDraft = String(preferences.data.downloadHistoryLimit);
+  });
 
   onDestroy(() => {
     clearTimeout(resetTimer);
@@ -52,6 +59,7 @@
       clearTimeout(resetTimer);
       await rpc.request.clearPreferences();
       await preferences.reload();
+      downloads.trimHistory(preferences.data.downloadHistoryLimit);
       prefReset = true;
       resetTimer = setTimeout(() => {
         prefReset = false;
@@ -60,6 +68,19 @@
       prefReset = false;
       toast.error("Failed to reset preferences");
     }
+  };
+
+  const saveHistoryLimit = async () => {
+    const raw = historyLimitDraft.trim();
+    if (!/^\d+$/.test(raw)) {
+      historyLimitDraft = String(preferences.data.downloadHistoryLimit);
+      return;
+    }
+
+    const limit = Math.min(1000, Number(raw));
+    await preferences.update("downloadHistoryLimit", limit);
+    historyLimitDraft = String(preferences.data.downloadHistoryLimit);
+    downloads.trimHistory(preferences.data.downloadHistoryLimit);
   };
 </script>
 
@@ -121,6 +142,34 @@
       {#if downloadMode === DownloadModeEnum.SELECT && outputDir}
         <Button variant="outline" onclick={selectDownloadDirectory}>Change</Button>
       {/if}
+    </div>
+  </div>
+  <div class="space-y-1.5">
+    <div class="space-y-0.5">
+      <label for="download-history-limit" class="font-medium">Download History</label>
+      <p class="text-muted-foreground text-xs leading-relaxed">
+        Keep up to this many completed or failed downloads. Active downloads are always kept; 0
+        clears completed history.
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <Input
+        id="download-history-limit"
+        class="w-24"
+        type="number"
+        min="0"
+        max="1000"
+        step="1"
+        value={historyLimitDraft}
+        oninput={(event) => {
+          historyLimitDraft = event.currentTarget.value;
+        }}
+        onblur={saveHistoryLimit}
+        onkeydown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+      />
+      <span class="text-muted-foreground text-xs">items (default 100)</span>
     </div>
   </div>
   <div class="space-y-1.5">

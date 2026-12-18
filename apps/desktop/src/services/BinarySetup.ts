@@ -140,6 +140,9 @@ const ffmpegArchivesFor = (
         },
       ];
     case "darwin":
+      // evermeet.cx publishes no checksum manifest for these endpoints
+      // (and the yt-dlp FFmpeg-Builds publish no macOS artifacts), so the
+      // downloaded binaries are verified only by probing `-version`.
       return [
         {
           url: "https://evermeet.cx/ffmpeg/getrelease/zip",
@@ -469,13 +472,7 @@ export class BinarySetup extends Context.Service<
                 totalBytes,
               });
               if (checksumUrl) {
-                yield* verifyChecksum(
-                  "yt-dlp",
-                  staging,
-                  checksumUrl,
-                  checksumTarget,
-                  Boolean(config.ytDlpChecksumUrl),
-                );
+                yield* verifyChecksum("yt-dlp", staging, checksumUrl, checksumTarget, true);
               }
               yield* makeExecutable(staging, "yt-dlp");
               const ready = yield* probe("yt-dlp", staging, ["--version"]);
@@ -652,7 +649,7 @@ export class BinarySetup extends Context.Service<
               installArchiveBinaries(
                 url,
                 checksumUrl,
-                Boolean(config.ffmpegChecksumUrl),
+                Boolean(checksumUrl),
                 binaries,
                 os,
                 (loaded, total) => {

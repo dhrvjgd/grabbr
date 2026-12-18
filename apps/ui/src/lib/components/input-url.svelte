@@ -12,7 +12,11 @@
   } from "./ui/context-menu";
   import { Input } from "./ui/input";
 
-  let { url = $bindable(""), onSubmit }: { url: string; onSubmit?: () => void } = $props();
+  let {
+    url = $bindable(""),
+    onSubmit,
+    disabled = false,
+  }: { url: string; onSubmit?: () => void; disabled?: boolean } = $props();
 
   const pasteLink = async () => {
     try {
@@ -38,6 +42,7 @@
       id="url"
       placeholder="Enter or Paste YouTube/Instagram URL"
       class="h-7 rounded-md font-mono text-xs font-medium md:text-xs"
+      {disabled}
       bind:value={url}
       onkeydown={(event) => {
         if (event.key === "Enter" && url.trim().length > 0) {
@@ -48,7 +53,7 @@
     />
   </ContextMenuTrigger>
   <ContextMenuContent>
-    <ContextMenuItem onSelect={pasteLink}>
+    <ContextMenuItem {disabled} onSelect={pasteLink}>
       <HugeiconsIcon icon={ClipboardPaste} /> Paste
     </ContextMenuItem>
   </ContextMenuContent>

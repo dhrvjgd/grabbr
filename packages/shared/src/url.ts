@@ -50,7 +50,7 @@ export const isSupportedMediaUrl = (rawUrl: string): boolean => {
     return false;
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
   const { pathname, searchParams } = parsed;
   const segments = pathname.split("/").filter(Boolean);
 
@@ -63,7 +63,12 @@ export const isSupportedMediaUrl = (rawUrl: string): boolean => {
     }
     if (pathname === "/watch") {
       const videoId = searchParams.get("v");
-      return videoId !== null && videoId.length > 0;
+      const listId = searchParams.get("list");
+      return (videoId !== null && videoId.length > 0) || (listId !== null && listId.length > 0);
+    }
+    if (pathname === "/playlist") {
+      const listId = searchParams.get("list");
+      return listId !== null && listId.length > 0;
     }
     if (segments.length >= 2 && YOUTUBE_PATH_PREFIXES.has(segments[0]!)) {
       return segments[1]!.length > 0;
@@ -100,7 +105,8 @@ export const validateExternalHttpUrl = (rawUrl: string): string => {
 export const MediaUrlSchema = Schema.Trim.check(
   Schema.makeFilter(
     (input) =>
-      isSupportedMediaUrl(input) || "Expected a supported YouTube or Instagram video/post URL",
+      isSupportedMediaUrl(input) ||
+      "Expected a supported YouTube or Instagram video, playlist, or post URL",
   ),
 );
 
@@ -108,3 +114,25 @@ export type MediaUrl = typeof MediaUrlSchema.Type;
 
 export const decodeMediaUrl = Schema.decodeUnknownEffect(MediaUrlSchema);
 export const isValidUrl = (url: string): boolean => isSupportedMediaUrl(url);
+
+/**
+ * A URL that targets a whole playlist rather than a single video:
+ * `/playlist?list=…`, or `/watch?list=…` with no single `v=` video.
+ * A `watch?v=…&list=…` link still means the single video.
+ */
+export const isPlaylistUrl = (rawUrl: string): boolean => {
+  const parsed = parseWithOptionalHttps(rawUrl);
+  if (!parsed) return false;
+  const { url } = parsed;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!VALID_YOUTUBE_HOSTS.has(hostname) || hostname === "youtu.be") return false;
+  const listId = url.searchParams.get("list");
+  if (listId === null || listId.length === 0) return false;
+  if (url.pathname === "/playlist") return true;
+  if (url.pathname === "/watch") {
+    const videoId = url.searchParams.get("v");
+    return videoId === null || videoId.length === 0;
+  }
+  return false;
+};

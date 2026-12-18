@@ -1,5 +1,6 @@
 export {
   decodeMediaUrl,
+  isPlaylistUrl,
   isSupportedMediaUrl,
   isValidUrl,
   MediaUrlSchema,

@@ -8,11 +8,19 @@
 
   import { Button } from "#lib/components/ui/button";
   import { Spinner } from "#lib/components/ui/spinner";
+  import { downloads } from "#lib/downloads.svelte";
   import { rpc } from "#lib/rpc";
+  import { updateState } from "#lib/update-state.svelte";
 
   const YTDLP_VERSION_KEY = "ytdlp-version";
 
-  let isLoading = $state(false);
+  const isLoading = $derived(updateState.ytdlp);
+  const hasActiveDownloads = $derived(
+    downloads.items.some(
+      (item) =>
+        item.status === "downloading" || item.status === "waiting" || item.status === "paused",
+    ),
+  );
   let ytdlpVersion = $state(cachedYtdlpVersion ?? localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
 
   onMount(async () => {
@@ -28,7 +36,8 @@
   });
 
   const updateYtdlp = async () => {
-    isLoading = true;
+    if (updateState.ytdlp) return;
+    updateState.ytdlp = true;
     try {
       const { version, alreadyLatest } = await rpc.request.ytdlpUpdate();
       cachedYtdlpVersion = version;
@@ -47,7 +56,7 @@
         richColors: true,
       });
     } finally {
-      isLoading = false;
+      updateState.ytdlp = false;
     }
   };
 </script>
@@ -58,7 +67,15 @@
     <li>Sources: YouTube, Instagram</li>
     <li>Version: <span class="text-foreground font-mono">{ytdlpVersion}</span></li>
   </ul>
-  <Button class="mt-1" variant="outline" onclick={updateYtdlp} disabled={isLoading}>
+  {#if hasActiveDownloads}
+    <p class="text-muted-foreground text-xs">Finish or cancel active downloads to update yt-dlp.</p>
+  {/if}
+  <Button
+    class="mt-1"
+    variant="outline"
+    onclick={updateYtdlp}
+    disabled={isLoading || hasActiveDownloads}
+  >
     {#if isLoading}
       <Spinner data-icon="inline-start" />
       Updating...

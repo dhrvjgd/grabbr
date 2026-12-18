@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { Context, Effect, Layer, Path } from "effect";
@@ -33,6 +33,9 @@ export class BinaryResolver extends Context.Service<
         const isWindows = process.platform === "win32";
         const exeName = (base: string) => (isWindows ? `${base}.exe` : base);
 
+        // NOTE: deliberately no `process.cwd()/bin` candidate — the process
+        // working directory is arbitrary (depends on how the app was
+        // launched) and must never shadow trusted binary locations.
         const candidateDirectories = [
           // Binaries installed by the first-run setup flow live here.
           path.join(config.userDataDir, "bin"),
@@ -44,8 +47,18 @@ export class BinaryResolver extends Context.Service<
             : []),
           resolve(import.meta.dir, "../../bin"),
           resolve(dirname(process.execPath), "bin"),
-          resolve(process.cwd(), "bin"),
         ];
+
+        const isUsableBinary = (candidate: string): boolean => {
+          if (!existsSync(candidate)) return false;
+          if (isWindows) return true;
+          try {
+            accessSync(candidate, constants.X_OK);
+            return true;
+          } catch {
+            return false;
+          }
+        };
 
         const resolveBinary = Effect.fn("BinaryResolver.resolveBinary")(function* (
           baseName: string,
@@ -56,7 +69,7 @@ export class BinaryResolver extends Context.Service<
           for (const dir of candidateDirectories) {
             const candidate = path.join(dir, filename);
             searched.push(candidate);
-            if (existsSync(candidate)) {
+            if (isUsableBinary(candidate)) {
               return candidate;
             }
           }

@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import pkg from "../package.json";
+
 const formatWinVersion = (rawVersion: string): string => {
   const parts = rawVersion
     .split(/[^0-9]+/)
@@ -15,9 +17,12 @@ const formatWinVersion = (rawVersion: string): string => {
 
 const runResedit = (args: ReadonlyArray<string>): void => {
   const cliPath = resolve(import.meta.dir, "../node_modules/resedit-cli/dist/cli.js");
-  const cmd = existsSync(cliPath)
-    ? [process.execPath, cliPath, ...args]
-    : ["bunx", "resedit-cli", ...args];
+  if (!existsSync(cliPath)) {
+    throw new Error(
+      `resedit-cli not found at ${cliPath}. Run \`bun install\` in apps/desktop first.`,
+    );
+  }
+  const cmd = [process.execPath, cliPath, ...args];
   const result = Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit" });
   if (result.exitCode !== 0) {
     throw new Error(`resedit failed (${result.exitCode}) for args: ${args.join(" ")}`);
@@ -38,7 +43,7 @@ const main = (): void => {
   const appName = process.env["ELECTROBUN_APP_NAME"] || "Grabbr";
   const buildEnv = process.env["ELECTROBUN_BUILD_ENV"] || "stable";
   const bundleName = buildEnv === "stable" ? appName : `${appName}-${buildEnv}`;
-  const version = formatWinVersion(process.env["ELECTROBUN_APP_VERSION"] || "0.3.1");
+  const version = formatWinVersion(process.env["ELECTROBUN_APP_VERSION"] || pkg.version);
   const iconPath = resolve(import.meta.dir, "../assets/icon.ico");
 
   const binCandidates = [

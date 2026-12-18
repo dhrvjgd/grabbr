@@ -11,49 +11,21 @@
     ensureOutputDirectory,
     summaryForPreferences,
   } from "#lib/downloads.svelte";
+  import { formatBytes, formatDuration, formatEta, formatSpeed } from "#lib/format";
   import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
+  import { updateState } from "#lib/update-state.svelte";
 
   const brokenThumbs = new SvelteSet<string>();
-  const canPause = typeof navigator === "undefined" || !/windows/i.test(navigator.userAgent);
+  let tick = $state(Date.now());
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes < 1000) return `${bytes} B`;
-    if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
-    if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
-    return `${(bytes / 1e9).toFixed(2)} GB`;
-  };
-
-  const formatSpeed = (speed?: number): string => {
-    if (speed === undefined) return "";
-    return speed >= 1e6
-      ? `${(speed / 1e6).toFixed(1)} MB/s`
-      : speed >= 1e3
-        ? `${Math.round(speed / 1e3)} KB/s`
-        : `${Math.round(speed)} B/s`;
-  };
-
-  const formatEta = (eta?: number): string => {
-    if (eta === undefined) return "";
-    const seconds = Math.round(eta);
-    if (seconds < 60) return `${seconds}s left`;
-    if (seconds < 3600) {
-      return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s left`;
-    }
-    const hours = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    return `${hours}h ${String(mins).padStart(2, "0")}m left`;
-  };
-
-  const formatDuration = (duration?: number): string => {
-    if (!duration) return "";
-    const hours = Math.floor(duration / 3600);
-    const minutes = Math.floor((duration % 3600) / 60);
-    const seconds = Math.floor(duration % 60);
-    return hours > 0
-      ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-      : `${minutes}:${String(seconds).padStart(2, "0")}`;
-  };
+  $effect(() => {
+    if (!downloads.items.some((item) => item.stage)) return;
+    const timer = setInterval(() => {
+      tick = Date.now();
+    }, 1000);
+    return () => clearInterval(timer);
+  });
 
   const progressPercent = (item: DownloadItem): number | undefined =>
     item.stage
@@ -75,7 +47,10 @@
         return ["Waiting", "starts when a slot frees", item.summary].filter(Boolean).join(" · ");
       case "downloading":
         if (item.stage) {
-          return [item.stage, item.totalBytes ? formatBytes(item.totalBytes) : "", item.summary]
+          const elapsed = item.stageSince
+            ? formatDuration(Math.max(0, Math.floor((tick - item.stageSince) / 1000)))
+            : "";
+          return ["Downloaded ✓", item.stage, elapsed ? `${elapsed} elapsed` : "", item.summary]
             .filter(Boolean)
             .join(" · ");
         }
@@ -128,6 +103,7 @@
 
   const retry = (item: DownloadItem) =>
     runAction(async () => {
+      if (updateState.ytdlp) return;
       if (!item.url) return;
       if (!(await ensureOutputDirectory(false))) {
         return;
@@ -180,16 +156,14 @@
             {/if}
             <div class="dl-actions">
               {#if item.status === "downloading"}
-                {#if canPause}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    class="h-[26px] px-2.5 text-[11.5px]"
-                    onclick={() => runAction(() => rpc.request.pauseDownload({ id: item.id }))}
-                  >
-                    Pause
-                  </Button>
-                {/if}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-[26px] px-2.5 text-[11.5px]"
+                  onclick={() => runAction(() => rpc.request.pauseDownload({ id: item.id }))}
+                >
+                  Pause
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"
@@ -249,7 +223,7 @@
                   variant="outline"
                   size="sm"
                   class="h-[26px] px-2.5 text-[11.5px]"
-                  disabled={!item.url}
+                  disabled={!item.url || updateState.ytdlp}
                   onclick={() => retry(item)}
                 >
                   Retry

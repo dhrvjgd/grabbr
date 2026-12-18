@@ -7,6 +7,9 @@
       "packages/*"
     ],
     "catalog": {
+      "@fontsource-variable/geist": "^5.3.1",
+      "@fontsource-variable/geist-mono": "^5.3.1",
+      "@fontsource-variable/instrument-sans": "^5.3.1",
       "@hugeicons/core-free-icons": "^4.5.0",
       "@hugeicons/svelte": "^1.1.6",
       "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -19,7 +22,7 @@
       "tailwind-variants": "^4.1.0",
       "tailwindcss": "^4.3.5",
       "tw-animate-css": "^1.5.0",
-      "typescript": "npm:tsrs@latest",
+      "typescript": "npm:tsrs@7.1.0-rc.5",
       "vite": "^8.4.4"
     }
   },
@@ -30,9 +33,11 @@
     "format": "bun fmt",
     "check-types": "turbo run check-types",
     "test": "turbo run test",
-    "clean": "turbo run clean && rm -rf bun.lock && fd --prune -t d -I -g '.turbo' -H -X rm -rf && fd --prune -t d -I -g 'node_modules' -X rm -rf"
+    "clean": "turbo run clean && rm -rf bun.lock .turbo node_modules apps/*/node_modules apps/*/.turbo packages/*/node_modules packages/*/.turbo",
+    "lint": "oxlint apps packages"
   },
   "devDependencies": {
+    "oxlint": "^1.98.0",
     "turbo": "^2.11.17",
     "typescript": "catalog:"
   },
