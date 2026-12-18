@@ -6,7 +6,7 @@
 
   const QUALITY_CONFIG = {
     [FFmpegEncoderEnum.CPU]: {
-      field: "crf",
+      path: "video.custom.postProcessing.postProcessorArgs.cpu.crf",
       options: [
         { label: "High (18)", value: "18" },
         { label: "Balanced (23)", value: "23" },
@@ -15,7 +15,7 @@
       ],
     },
     [FFmpegEncoderEnum.NVIDIA]: {
-      field: "cq",
+      path: "video.custom.postProcessing.postProcessorArgs.nvenc.cq",
       options: [
         { label: "Auto", value: "0" },
         { label: "High (19)", value: "19" },
@@ -25,7 +25,7 @@
       ],
     },
     [FFmpegEncoderEnum.AMD]: {
-      field: "qp",
+      path: "video.custom.postProcessing.postProcessorArgs.amf.qp",
       options: [
         { label: "Auto", value: "-1" },
         { label: "High (19)", value: "19" },
@@ -35,7 +35,7 @@
       ],
     },
     [FFmpegEncoderEnum.INTEL]: {
-      field: "globalQuality",
+      path: "video.custom.postProcessing.postProcessorArgs.qsv.globalQuality",
       options: [
         { label: "Auto (25)", value: "25" },
         { label: "High (19)", value: "19" },
@@ -80,10 +80,7 @@
       if (!value) return;
       const numeric = Number(value);
       if (Number.isNaN(numeric)) return;
-      void preferences.update(
-        `video.custom.postProcessing.postProcessorArgs.${activeEncoder}.${config.field}`,
-        numeric as never,
-      );
+      void preferences.update(config.path, numeric);
     }}
   >
     {#each config.options as { label, value } (value)}
