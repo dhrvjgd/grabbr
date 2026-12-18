@@ -43,7 +43,7 @@ grabbr/
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) `1.4.6+`
+- [Bun](https://bun.sh/) `1.4.5+`
 - [Hutch CLI](https://hutch.blackboard.sh/) 0.31.0 (the version pinned in CI) — `curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh -s -- --version 0.31.0` on Linux/macOS, or the PowerShell installer with `-Version 0.31.0` on Windows
 
 ## Getting Started
