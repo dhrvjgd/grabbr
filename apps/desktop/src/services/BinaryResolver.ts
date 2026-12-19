@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
-import { Context, Effect, Layer, Path } from "effect";
+import { Context, Effect, Layer } from "effect";
 
 import { BinaryNotFoundError } from "../errors.ts";
 
@@ -23,13 +23,10 @@ export class BinaryResolver extends Context.Service<
     readonly resolveBinary: (name: string) => Effect.Effect<string, BinaryNotFoundError>;
   }
 >()("grabbr/desktop/BinaryResolver") {
-  static readonly makeLayerNoDeps = (
-    config: BinaryResolverConfig,
-  ): Layer.Layer<BinaryResolver, never, Path.Path> =>
+  static readonly makeLayerNoDeps = (config: BinaryResolverConfig): Layer.Layer<BinaryResolver> =>
     Layer.effect(
       BinaryResolver,
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
+      Effect.sync(() => {
         const isWindows = process.platform === "win32";
         const exeName = (base: string) => (isWindows ? `${base}.exe` : base);
 
@@ -38,11 +35,11 @@ export class BinaryResolver extends Context.Service<
         // launched) and must never shadow trusted binary locations.
         const candidateDirectories = [
           // Binaries installed by the first-run setup flow live here.
-          path.join(config.userDataDir, "bin"),
+          join(config.userDataDir, "bin"),
           ...(config.resourcesDir
             ? [
-                path.join(config.resourcesDir, "app", "bin"),
-                path.join(config.resourcesDir, "app.asar.unpacked", "bin"),
+                join(config.resourcesDir, "app", "bin"),
+                join(config.resourcesDir, "app.asar.unpacked", "bin"),
               ]
             : []),
           resolve(import.meta.dir, "../../bin"),
@@ -67,7 +64,7 @@ export class BinaryResolver extends Context.Service<
           const searched: string[] = [];
 
           for (const dir of candidateDirectories) {
-            const candidate = path.join(dir, filename);
+            const candidate = join(dir, filename);
             searched.push(candidate);
             if (isUsableBinary(candidate)) {
               return candidate;
@@ -107,7 +104,7 @@ export class BinaryResolver extends Context.Service<
       }),
     );
 
-  static readonly layerNoDeps: Layer.Layer<BinaryResolver, never, Path.Path> = Layer.unwrap(
+  static readonly layerNoDeps: Layer.Layer<BinaryResolver> = Layer.unwrap(
     Effect.promise(async () => {
       const [{ RESOURCES_FOLDER }, { paths }] = await Promise.all([
         import("electrobun/main/paths"),
@@ -120,5 +117,5 @@ export class BinaryResolver extends Context.Service<
     }),
   );
 
-  static readonly layer = BinaryResolver.layerNoDeps.pipe(Layer.provide(Path.layer));
+  static readonly layer = BinaryResolver.layerNoDeps;
 }

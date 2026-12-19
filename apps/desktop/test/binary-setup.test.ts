@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
-import { Effect, Fiber, Layer, Path, Stream } from "effect";
+import { Effect, Fiber, Layer, Stream } from "effect";
 
 import { BinaryResolver } from "../src/services/BinaryResolver.ts";
 import { BinarySetup, parseSha256Sums } from "../src/services/BinarySetup.ts";
@@ -22,10 +22,7 @@ const writeFakeBinary = (dir: string, name: string, label: string, exitCode = 0)
 };
 
 const makeLayer = (binDir: string, urls: { ytDlpUrl?: string; ffmpegUrl?: string } = {}) =>
-  BinarySetup.makeLayer({ binDir, ...urls }).pipe(
-    Layer.provide(BunChildProcessSpawnerLayer),
-    Layer.provide(Path.layer),
-  );
+  BinarySetup.makeLayer({ binDir, ...urls }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
 
 const serveBytes = (bytes: Uint8Array<ArrayBuffer>) => {
   const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
@@ -286,7 +283,7 @@ describe("BinarySetup", () => {
       binDir,
       ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
       ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
-    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(Path.layer));
+    }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
 
     await Effect.runPromise(
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(goodLayer)),
@@ -299,7 +296,7 @@ describe("BinarySetup", () => {
       binDir: badBinDir,
       ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
       ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
-    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(Path.layer));
+    }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
 
     const exit = await Effect.runPromiseExit(
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(badLayer)),
@@ -317,17 +314,11 @@ describe("BinarySetup", () => {
     writeFakeBinary(resBinDir, "ffprobe", "ffprobe");
     writeFakeBinary(resBinDir, "yt-dlp", "yt-dlp");
 
-    const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir }).pipe(
-      Layer.provide(Path.layer),
-    );
+    const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir });
     const setupLayer = BinarySetup.makeLayer({
       binDir: join(userDataDir, "bin"),
       checkResolverFallback: true,
-    }).pipe(
-      Layer.provide(BunChildProcessSpawnerLayer),
-      Layer.provide(resolverLayer),
-      Layer.provide(Path.layer),
-    );
+    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(resolverLayer));
 
     const status = await Effect.runPromise(
       BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),

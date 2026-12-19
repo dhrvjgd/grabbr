@@ -75,22 +75,25 @@ describe("SystemEncoders", () => {
     ]);
   });
 
-  test("reads display controller vendors from Linux sysfs layout", () => {
-    const sysfsDir = mkdtempSync(join(tmpdir(), "grabbr-sysfs-"));
-    tempDirs.push(sysfsDir);
+  // Linux PCI sysfs entries contain colons (e.g. "0000:01:00.0"), which are invalid on Windows.
+  if (process.platform !== "win32") {
+    test("reads display controller vendors from Linux sysfs layout", () => {
+      const sysfsDir = mkdtempSync(join(tmpdir(), "grabbr-sysfs-"));
+      tempDirs.push(sysfsDir);
 
-    const gpuDir = join(sysfsDir, "0000:01:00.0");
-    mkdirSync(gpuDir);
-    writeFileSync(join(gpuDir, "class"), "0x030000\n");
-    writeFileSync(join(gpuDir, "vendor"), "0x10de\n");
+      const gpuDir = join(sysfsDir, "0000:01:00.0");
+      mkdirSync(gpuDir);
+      writeFileSync(join(gpuDir, "class"), "0x030000\n");
+      writeFileSync(join(gpuDir, "vendor"), "0x10de\n");
 
-    const nicDir = join(sysfsDir, "0000:02:00.0");
-    mkdirSync(nicDir);
-    writeFileSync(join(nicDir, "class"), "0x020000\n");
-    writeFileSync(join(nicDir, "vendor"), "0x10ec\n");
+      const nicDir = join(sysfsDir, "0000:02:00.0");
+      mkdirSync(nicDir);
+      writeFileSync(join(nicDir, "class"), "0x020000\n");
+      writeFileSync(join(nicDir, "vendor"), "0x10ec\n");
 
-    expect(readLinuxSysfsVendorIds(sysfsDir)).toEqual([0x10de]);
-  });
+      expect(readLinuxSysfsVendorIds(sysfsDir)).toEqual([0x10de]);
+    });
+  }
 
   test("falls back gracefully to CPU when spawner fails", async () => {
     const failingSpawner = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner)(

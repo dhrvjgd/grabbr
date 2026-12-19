@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Path, Stream } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { SingleInstanceError } from "../src/errors.ts";
@@ -90,9 +90,7 @@ describe("SingleInstance, BinaryResolver, and paused process termination", () =>
       }
     }
 
-    const layer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir }).pipe(
-      Layer.provide(Path.layer),
-    );
+    const layer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir });
 
     const resolved = await Effect.runPromise(
       Effect.gen(function* () {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
-import { Context, Effect, Layer, Option, Path, PubSub, Semaphore, Stream } from "effect";
+import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BinarySetupError } from "../errors.ts";
@@ -184,12 +184,11 @@ export class BinarySetup extends Context.Service<
 >()("grabbr/desktop/BinarySetup") {
   static readonly makeLayer = (
     config: BinarySetupConfig,
-  ): Layer.Layer<BinarySetup, never, ChildProcessSpawner.ChildProcessSpawner | Path.Path> =>
+  ): Layer.Layer<BinarySetup, never, ChildProcessSpawner.ChildProcessSpawner> =>
     Layer.effect(
       BinarySetup,
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const path = yield* Path.Path;
         const maybeResolver = config.checkResolverFallback
           ? yield* Effect.serviceOption(BinaryResolver)
           : Option.none();
@@ -204,9 +203,9 @@ export class BinarySetup extends Context.Service<
         const isWindows = process.platform === "win32";
         const { binDir } = config;
 
-        const ffmpegPath = path.join(binDir, exeName("ffmpeg"));
-        const ffprobePath = path.join(binDir, exeName("ffprobe"));
-        const ytDlpPath = path.join(binDir, exeName("yt-dlp"));
+        const ffmpegPath = join(binDir, exeName("ffmpeg"));
+        const ffprobePath = join(binDir, exeName("ffprobe"));
+        const ytDlpPath = join(binDir, exeName("yt-dlp"));
 
         const emitProgress = (payload: BinarySetupProgressPayload): void => {
           Effect.runSync(PubSub.publish(progressPubSub, payload).pipe(Effect.ignore));
@@ -448,7 +447,7 @@ export class BinarySetup extends Context.Service<
             checksumTarget = filename;
           }
 
-          const staging = path.join(binDir, `yt-dlp.staging${isWindows ? ".exe" : ""}`);
+          const staging = join(binDir, `yt-dlp.staging${isWindows ? ".exe" : ""}`);
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
@@ -508,8 +507,8 @@ export class BinarySetup extends Context.Service<
           const isZip = url.endsWith(".zip") || url.includes("/zip");
           const suffix = isZip ? "zip" : url.endsWith(".tar.xz") ? "tar.xz" : "tar";
           const unique = crypto.randomUUID();
-          const archive = path.join(tmpdir(), `grabbr-ffmpeg-${unique}.${suffix}`);
-          const extractDir = path.join(tmpdir(), `grabbr-ffmpeg-extract-${unique}`);
+          const archive = join(tmpdir(), `grabbr-ffmpeg-${unique}.${suffix}`);
+          const extractDir = join(tmpdir(), `grabbr-ffmpeg-extract-${unique}`);
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
@@ -558,7 +557,7 @@ export class BinarySetup extends Context.Service<
                 Effect.fnUntraced(function* ({ name, args }) {
                   const base = name.startsWith("ffprobe") ? "ffprobe" : "ffmpeg";
                   const dest = base === "ffprobe" ? ffprobePath : ffmpegPath;
-                  const staging = path.join(binDir, `${base}.staging${isWindows ? ".exe" : ""}`);
+                  const staging = join(binDir, `${base}.staging${isWindows ? ".exe" : ""}`);
                   const src = yield* Effect.tryPromise({
                     try: () => findFile(extractDir, name),
                     catch: (cause) => fail("ffmpeg", `Failed searching ${name} in archive`, cause),
@@ -690,17 +689,14 @@ export class BinarySetup extends Context.Service<
       }),
     );
 
-  static readonly layer: Layer.Layer<
-    BinarySetup,
-    never,
-    ChildProcessSpawner.ChildProcessSpawner | Path.Path
-  > = Layer.unwrap(
-    Effect.promise(async () => {
-      const { paths: electrobunPaths } = await import("electrobun/main/utils");
-      return BinarySetup.makeLayer({
-        binDir: join(electrobunPaths.userData, "bin"),
-        checkResolverFallback: true,
-      });
-    }),
-  );
+  static readonly layer: Layer.Layer<BinarySetup, never, ChildProcessSpawner.ChildProcessSpawner> =
+    Layer.unwrap(
+      Effect.promise(async () => {
+        const { paths: electrobunPaths } = await import("electrobun/main/utils");
+        return BinarySetup.makeLayer({
+          binDir: join(electrobunPaths.userData, "bin"),
+          checkResolverFallback: true,
+        });
+      }),
+    );
 }
