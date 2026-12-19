@@ -51,13 +51,7 @@ const makeItem = (overrides: Partial<DownloadItem> = {}): DownloadItem => ({
   ...overrides,
 });
 
-type MutableDeep<T> = T extends ReadonlyArray<infer Item>
-  ? MutableDeep<Item>[]
-  : T extends object
-    ? { -readonly [Key in keyof T]: MutableDeep<T[Key]> }
-    : T;
-
-const clonePrefs = (): MutableDeep<Preferences> => structuredClone(DefaultPreferences);
+const clonePrefs = (): Preferences => structuredClone(DefaultPreferences);
 
 beforeEach(() => {
   downloads.items.splice(0, downloads.items.length);
@@ -78,19 +72,18 @@ describe("sourceForUrl", () => {
 
 describe("summaryForPreferences", () => {
   it("summarizes audio/video presets and custom args", () => {
-    const prefs = clonePrefs();
+    let prefs = clonePrefs();
     expect(summaryForPreferences(prefs)).toBe("Best MP3");
 
-    prefs.audio.preset = "custom";
-    prefs.audio.custom.postProcessing.audioFormat = "flac";
+    prefs = withByPath(prefs, "audio.preset", "custom");
+    prefs = withByPath(prefs, "audio.custom.postProcessing.audioFormat", "flac");
     expect(summaryForPreferences(prefs)).toBe("FLAC");
 
-    const videoPrefs = clonePrefs();
-    videoPrefs.type = "video";
+    let videoPrefs = clonePrefs();
+    videoPrefs = withByPath(videoPrefs, "type", "video");
     expect(summaryForPreferences(videoPrefs)).toBe("Best");
 
-    videoPrefs.audio.preset = "custom";
-    videoPrefs.base.general.customArgs = "--format bv+ba/best";
+    videoPrefs = withByPath(videoPrefs, "base.general.customArgs", "--format bv+ba/best");
     expect(summaryForPreferences(videoPrefs)).toBe("Custom Args");
   });
 });
@@ -146,6 +139,19 @@ describe("downloads state", () => {
     expect(item?.error).toBeUndefined();
     expect(item?.thumbnail).toBeUndefined();
     expect(item?.mediaType).toBe("video");
+  });
+
+  it("replaces the old row even when the retry item arrived earlier in the list", () => {
+    downloads.add(makeItem({ id: "id-new", url: "", title: "Early Start" }));
+    downloads.add(makeItem({ id: "id-old", status: "failed", error: "boom" }));
+    downloads.add(makeItem({ id: "id-after", status: "done" }));
+
+    downloads.applyRetry("id-old", "id-new", { mediaType: "video", summary: "4K MP4" });
+
+    expect(downloads.items.map((item) => item.id)).toEqual(["id-new", "id-after"]);
+    expect(downloads.items[0]?.url).toBe("https://www.youtube.com/watch?v=abc");
+    expect(downloads.items[0]?.title).toBe("Early Start");
+    expect(downloads.items[0]?.mediaType).toBe("video");
   });
 
   it("counts paused as active and clears only completed items", () => {

@@ -438,10 +438,9 @@ class DownloadsState {
       if (arrivedItem.title === "" || arrivedItem.title === arrivedItem.url) {
         arrivedItem.title = oldItem.url;
       }
-      const oldIdx = this.items.indexOf(oldItem);
       this.items = this.items
         .filter((item) => item !== arrivedItem)
-        .map((item, idx) => (idx === oldIdx ? arrivedItem : item));
+        .map((item) => (item === oldItem ? arrivedItem : item));
       this.persist();
       return;
     }

@@ -150,7 +150,10 @@ export class DownloadManager extends Context.Service<
         const pauseViaInterrupt = options?.pauseViaInterrupt ?? false;
         const jobSpecs = new Map<string, { readonly url: string; readonly prefs: Preferences }>();
         const pausedJobs = new Map<string, { readonly url: string; readonly prefs: Preferences }>();
-        const pauseRequestedIds = new Set<string>();
+        const pendingPauseJobs = new Map<
+          string,
+          { readonly url: string; readonly prefs: Preferences }
+        >();
         let ytdlpUpdateInProgress = false;
 
         const connectivityProbeUrl = (mediaUrl: string): string => {
@@ -467,7 +470,9 @@ export class DownloadManager extends Context.Service<
               Effect.sync(() => {
                 knownIds.delete(id);
                 pauseGates.delete(id);
-                pausedIds.delete(id);
+                if (!pausedJobs.has(id)) {
+                  pausedIds.delete(id);
+                }
                 jobSpecs.delete(id);
               }),
             ),
@@ -490,8 +495,11 @@ export class DownloadManager extends Context.Service<
             }),
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
-                if (pauseRequestedIds.has(id)) {
-                  pauseRequestedIds.delete(id);
+                const pendingJob = pendingPauseJobs.get(id);
+                if (pendingJob) {
+                  pendingPauseJobs.delete(id);
+                  pausedJobs.set(id, pendingJob);
+                  pausedIds.add(id);
                   yield* Effect.logInfo(`Download paused (interrupt): ${id}`);
                   yield* events.publish({ _tag: "DownloadPaused", id });
                   return;
@@ -585,7 +593,7 @@ export class DownloadManager extends Context.Service<
 
         const activeCount: Effect.Effect<number> = Effect.map(
           FiberMap.size(activeDownloads),
-          (size) => size + pausedJobs.size,
+          (size) => size + pausedJobs.size + pendingPauseJobs.size,
         );
 
         const beginYtDlpUpdate = operationGate.withPermit(
@@ -604,6 +612,7 @@ export class DownloadManager extends Context.Service<
         );
 
         const cancelDownload = Effect.fn("DownloadManager.cancelDownload")(function* (id: string) {
+          pendingPauseJobs.delete(id);
           if (pausedJobs.has(id)) {
             pausedJobs.delete(id);
             pausedIds.delete(id);
@@ -623,7 +632,7 @@ export class DownloadManager extends Context.Service<
         });
 
         const pauseDownload = Effect.fn("DownloadManager.pauseDownload")(function* (id: string) {
-          if (pauseGates.has(id) || pausedJobs.has(id)) return;
+          if (pauseGates.has(id) || pausedJobs.has(id) || pendingPauseJobs.has(id)) return;
           if (!pauseViaInterrupt && process.platform !== "win32") {
             const signalled = yield* signalProcess(id, "SIGSTOP");
             if (signalled) {
@@ -637,10 +646,10 @@ export class DownloadManager extends Context.Service<
           if (handles.has(id)) {
             const job = jobSpecs.get(id);
             if (job) {
-              pauseRequestedIds.add(id);
-              pausedJobs.set(id, job);
-              pausedIds.add(id);
+              pendingPauseJobs.set(id, job);
               yield* FiberMap.remove(activeDownloads, id);
+              // Clear if the download exited normally before interruption.
+              pendingPauseJobs.delete(id);
               return;
             }
           }

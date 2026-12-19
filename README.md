@@ -43,7 +43,7 @@ grabbr/
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) `1.4.5+`
+- [Bun](https://bun.sh/) `1.5.0+`
 - [Hutch CLI](https://hutch.blackboard.sh/) 0.31.0 (the version pinned in CI) — `curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh -s -- --version 0.31.0` on Linux/macOS, or the PowerShell installer with `-Version 0.31.0` on Windows
 
 ## Getting Started
@@ -77,7 +77,7 @@ bun run dev
 
 Pushing a version tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml) to typecheck, run the full test suite on Linux and macOS plus the cross-platform test subset on Windows, build artifacts for `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-26`, `macos-26-intel`, and `windows-latest`, and upload them to a draft GitHub Release.
 
-Pull requests and pushes to `main` run typechecks and lint on Linux and Windows, the full test suite on Linux, and the cross-platform test subset on Windows via [ci.yml](.github/workflows/ci.yml).
+Pull requests and pushes to `master` run typechecks and lint on Linux and Windows, the full test suite on Linux, and the cross-platform test subset on Windows via [ci.yml](.github/workflows/ci.yml).
 
 Artifacts are not code-signed or notarized, so macOS Gatekeeper and Windows SmartScreen will warn on first launch. The website (`apps/web`) deploys manually via the `Deploy Web` workflow dispatch (requires `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets) or `bunx wrangler deploy` from `apps/web`.
 

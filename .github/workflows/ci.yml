@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [master]
 
 permissions:
   contents: read
@@ -11,7 +11,7 @@ permissions:
 env:
   TURBO_TELEMETRY_DISABLED: 1
   # Pinned to match `devEngines` in the root package.json and README.
-  BUN_VERSION: "1.4.5"
+  BUN_VERSION: "1.5.0"
   HUTCH_VERSION: "0.31.0"
 
 jobs:

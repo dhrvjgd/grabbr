@@ -29,7 +29,7 @@
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tsconfig/svelte": "^5.0.9",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "bits-ui": "^2.24.1",
     "cn": "catalog:",
     "shadcn-svelte": "catalog:",

@@ -47,7 +47,7 @@
     };
     document.addEventListener("contextmenu", preventContextMenu);
     const onPasteGo = (event: KeyboardEvent) => {
-      if (updateState.ytdlp) return;
+      if (updateState.ytdlp || !binariesReady || preferences.loading) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
       const target = event.target;
       const isEditable =
@@ -125,7 +125,7 @@
   let dragDepth = 0;
 
   const submitCandidate = (candidate: string) => {
-    if (updateState.ytdlp) return;
+    if (updateState.ytdlp || !binariesReady || preferences.loading) return;
     const trimmed = candidate.trim();
     if (!trimmed) return;
     if (!isValidUrl(trimmed)) {
