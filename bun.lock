@@ -12,7 +12,7 @@
     },
     "apps/desktop": {
       "name": "desktop",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "dependencies": {
         "@grabbr/contracts": "workspace:*",
         "@grabbr/shared": "workspace:*",
