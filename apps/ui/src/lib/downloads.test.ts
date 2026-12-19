@@ -21,7 +21,12 @@ vi.mock("svelte-sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
-import { DefaultPreferences, DownloadModeEnum, type Preferences } from "@grabbr/shared/preferences";
+import {
+  DefaultPreferences,
+  DownloadModeEnum,
+  type Preferences,
+  withByPath,
+} from "@grabbr/shared/preferences";
 
 import {
   type DownloadItem,
@@ -46,7 +51,13 @@ const makeItem = (overrides: Partial<DownloadItem> = {}): DownloadItem => ({
   ...overrides,
 });
 
-const clonePrefs = (): Preferences => structuredClone(DefaultPreferences);
+type MutableDeep<T> = T extends ReadonlyArray<infer Item>
+  ? MutableDeep<Item>[]
+  : T extends object
+    ? { -readonly [Key in keyof T]: MutableDeep<T[Key]> }
+    : T;
+
+const clonePrefs = (): MutableDeep<Preferences> => structuredClone(DefaultPreferences);
 
 beforeEach(() => {
   downloads.items.splice(0, downloads.items.length);
@@ -113,7 +124,7 @@ describe("downloads state", () => {
   });
 
   it("keeps zero-history downloads pruned when the start response arrives late", () => {
-    preferences.data.downloadHistoryLimit = 0;
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 0);
 
     downloads.applyError({ id: "zero-history-id", name: "Invalid URL", msg: "bad url" });
     expect(downloads.items).toHaveLength(0);
@@ -218,8 +229,8 @@ describe("session persistence", () => {
 describe("ensureOutputDirectory", () => {
   it("prompts for a folder in SELECT mode when none is set", async () => {
     preferences.data = clonePrefs();
-    preferences.data.downloadMode = DownloadModeEnum.SELECT;
-    preferences.data.base.filesystem.output = "";
+    preferences.data = withByPath(preferences.data, "downloadMode", DownloadModeEnum.SELECT);
+    preferences.data = withByPath(preferences.data, "base.filesystem.output", "");
 
     await expect(ensureOutputDirectory(true)).resolves.toBe(true);
     expect(mocks.selectFolder).toHaveBeenCalledTimes(1);
@@ -228,8 +239,8 @@ describe("ensureOutputDirectory", () => {
 
   it("does not prompt when a fixed folder is already set", async () => {
     preferences.data = clonePrefs();
-    preferences.data.downloadMode = DownloadModeEnum.SELECT;
-    preferences.data.base.filesystem.output = "/already/set";
+    preferences.data = withByPath(preferences.data, "downloadMode", DownloadModeEnum.SELECT);
+    preferences.data = withByPath(preferences.data, "base.filesystem.output", "/already/set");
 
     await expect(ensureOutputDirectory(true)).resolves.toBe(true);
     expect(mocks.selectFolder).not.toHaveBeenCalled();
@@ -238,8 +249,8 @@ describe("ensureOutputDirectory", () => {
   it("returns false when the folder dialog is cancelled", async () => {
     mocks.selectFolder.mockResolvedValue(null);
     preferences.data = clonePrefs();
-    preferences.data.downloadMode = DownloadModeEnum.SELECT;
-    preferences.data.base.filesystem.output = "";
+    preferences.data = withByPath(preferences.data, "downloadMode", DownloadModeEnum.SELECT);
+    preferences.data = withByPath(preferences.data, "base.filesystem.output", "");
 
     await expect(ensureOutputDirectory(true)).resolves.toBe(false);
   });
