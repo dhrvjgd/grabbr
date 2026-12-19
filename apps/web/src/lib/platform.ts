@@ -67,10 +67,8 @@ const detectArchitecture = async (
   probe: PlatformProbe,
   os: PlatformOS,
 ): Promise<{ readonly arch: PlatformArch; readonly confirmed: boolean }> => {
-  if (os === "windows") {
-    return { arch: "x64", confirmed: true };
-  }
-
+  // Client hints first for every OS: Windows on ARM reports architecture
+  // "arm" here, while its UA string still claims Win64/x64 (emulation).
   if (probe.userAgentData?.getHighEntropyValues) {
     try {
       const { architecture } = await probe.userAgentData.getHighEntropyValues(["architecture"]);

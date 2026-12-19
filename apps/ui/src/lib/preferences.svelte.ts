@@ -13,6 +13,9 @@ import { rpc } from "#lib/rpc";
 class PreferencesState {
   data = $state<Preferences>(DefaultPreferences);
   loading = $state(true);
+  // Serializes setPreference RPCs so rapid updates cannot complete out of
+  // order or roll back over a newer optimistic value.
+  private writeChain: Promise<void> = Promise.resolve();
 
   async load(): Promise<void> {
     await Effect.runPromise(
@@ -44,6 +47,18 @@ class PreferencesState {
   }
 
   async update<K extends PreferenceKey>(key: K, value: PreferenceMap[K]): Promise<void> {
+    const run = this.writeChain.then(() => this.performUpdate(key, value));
+    this.writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async performUpdate<K extends PreferenceKey>(
+    key: K,
+    value: PreferenceMap[K],
+  ): Promise<void> {
     const previous = this.data;
     try {
       this.data = withByPath(this.data, key, value);

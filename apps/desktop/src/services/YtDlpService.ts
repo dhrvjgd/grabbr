@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 
 import type { YtdlpUpdateResult } from "@grabbr/contracts/rpc";
-import { Context, Effect, Layer, Option, Semaphore, Stream } from "effect";
+import { Context, Duration, Effect, Layer, Option, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { YtDlpError } from "../errors.ts";
@@ -51,6 +51,7 @@ export class YtDlpService extends Context.Service<
 
       const runCommandText = Effect.fn("YtDlpService.runCommandText")(function* (
         args: ReadonlyArray<string>,
+        timeout: Duration.Input,
       ) {
         const ytDlpPath = yield* resolveYtDlp(args.join(" "));
 
@@ -80,6 +81,16 @@ export class YtDlpService extends Context.Service<
             return { stdout: stdout.trim(), stderr: stderr.trim() };
           }),
         ).pipe(
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () =>
+              Effect.fail(
+                new YtDlpError({
+                  command: args.join(" "),
+                  message: `yt-dlp ${args[0]} timed out`,
+                }),
+              ),
+          }),
           Effect.catchTag(
             "PlatformError",
             (cause) =>
@@ -92,7 +103,7 @@ export class YtDlpService extends Context.Service<
         );
       });
 
-      const getVersion = runCommandText(["--version"]).pipe(
+      const getVersion = runCommandText(["--version"], "10 seconds").pipe(
         Effect.map(({ stdout }) => stdout),
         Effect.withSpan("YtDlpService.getVersion"),
       );
@@ -121,43 +132,56 @@ export class YtDlpService extends Context.Service<
       const update = updateSemaphore
         .withPermit(
           Effect.gen(function* () {
-            if (Option.isSome(maybeDownloads)) {
-              const active = yield* maybeDownloads.value.activeCount;
-              if (active > 0) {
-                return yield* new YtDlpError({
-                  command: "--update",
-                  message: "Cannot update yt-dlp while downloads are in progress",
-                });
-              }
-            }
-
-            const ytDlpPath = yield* resolveYtDlp("--update");
-            // When yt-dlp resolves to an existing read-only binary on disk (skipping virtual test paths),
-            // install a managed copy into userData/bin instead of failing on self-update.
-            if (existsSync(ytDlpPath) && !isBinaryWritable(ytDlpPath)) {
-              yield* Effect.logInfo("System yt-dlp is read-only; installing managed copy", {
-                ytDlpPath,
+            const lockResult = Option.isSome(maybeDownloads)
+              ? yield* maybeDownloads.value.beginYtDlpUpdate
+              : "started";
+            if (lockResult !== "started") {
+              return yield* new YtDlpError({
+                command: "--update",
+                message:
+                  lockResult === "downloads-active"
+                    ? "Cannot update yt-dlp while downloads are in progress"
+                    : "A yt-dlp update is already in progress",
               });
-              return yield* installManagedFallback();
             }
 
-            yield* Effect.logInfo("Starting yt-dlp update...");
-            const updateResult = yield* runCommandText(["--update"]).pipe(Effect.result);
-            if (updateResult._tag === "Failure") {
-              if (NON_UPDATABLE_RE.test(updateResult.failure.message)) {
-                yield* Effect.logInfo(
-                  "yt-dlp refused self-update; installing managed copy",
-                  updateResult.failure,
-                );
+            const performUpdate = Effect.gen(function* () {
+              const ytDlpPath = yield* resolveYtDlp("--update");
+              // When yt-dlp resolves to an existing read-only binary on disk (skipping virtual test paths),
+              // install a managed copy into userData/bin instead of failing on self-update.
+              if (existsSync(ytDlpPath) && !isBinaryWritable(ytDlpPath)) {
+                yield* Effect.logInfo("System yt-dlp is read-only; installing managed copy", {
+                  ytDlpPath,
+                });
                 return yield* installManagedFallback();
               }
-              return yield* Effect.fail(updateResult.failure);
-            }
 
-            const { stdout, stderr } = updateResult.success;
-            const alreadyLatest = /is up to date/i.test(`${stdout}\n${stderr}`);
-            const version = yield* getVersion;
-            return { alreadyLatest, version };
+              yield* Effect.logInfo("Starting yt-dlp update...");
+              const updateResult = yield* runCommandText(["--update"], "5 minutes").pipe(
+                Effect.result,
+              );
+              if (updateResult._tag === "Failure") {
+                if (NON_UPDATABLE_RE.test(updateResult.failure.message)) {
+                  yield* Effect.logInfo(
+                    "yt-dlp refused self-update; installing managed copy",
+                    updateResult.failure,
+                  );
+                  return yield* installManagedFallback();
+                }
+                return yield* Effect.fail(updateResult.failure);
+              }
+
+              const { stdout, stderr } = updateResult.success;
+              const alreadyLatest = /is up to date/i.test(`${stdout}\n${stderr}`);
+              const version = yield* getVersion;
+              return { alreadyLatest, version };
+            });
+
+            return yield* performUpdate.pipe(
+              Effect.ensuring(
+                Option.isSome(maybeDownloads) ? maybeDownloads.value.endYtDlpUpdate : Effect.void,
+              ),
+            );
           }),
         )
         .pipe(Effect.withSpan("YtDlpService.update"));

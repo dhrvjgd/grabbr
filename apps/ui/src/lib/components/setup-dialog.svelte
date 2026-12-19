@@ -14,6 +14,7 @@
     DialogTitle,
   } from "#lib/components/ui/dialog";
   import { Spinner } from "#lib/components/ui/spinner";
+  import { formatBytes } from "#lib/format";
   import { rpc } from "#lib/rpc";
 
   let {
@@ -25,6 +26,7 @@
   type BinaryProgress = { downloadedBytes: number; totalBytes?: number };
 
   let open = $state(true);
+  let dismissed = $state(false);
   let ffmpegState = $state<StepState>("checking");
   let ytDlpState = $state<StepState>("checking");
   let ffmpegError = $state("");
@@ -36,13 +38,6 @@
 
   const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : "Something went wrong";
-
-  const formatBytes = (bytes: number): string => {
-    if (bytes < 1000) return `${bytes} B`;
-    if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
-    if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
-    return `${(bytes / 1e9).toFixed(2)} GB`;
-  };
 
   const progressPercent = (p: BinaryProgress): number | undefined =>
     p.totalBytes && p.totalBytes > 0
@@ -193,51 +188,65 @@
   </div>
 {/snippet}
 
-<Dialog
-  bind:open
-  onOpenChange={(next) => {
-    if (!next) open = true;
-  }}
->
-  <DialogContent
-    class="sm:max-w-md"
-    showCloseButton={false}
-    onEscapeKeydown={(event) => event.preventDefault()}
-    onInteractOutside={(event) => event.preventDefault()}
+{#if dismissed}
+  <div class="flex min-h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
+    <p class="text-sm font-medium">Setup required</p>
+    <p class="text-muted-foreground max-w-sm text-xs leading-relaxed">
+      Grabbr needs FFmpeg and yt-dlp before it can download. Close this window to quit, or finish
+      setup now.
+    </p>
+    <Button
+      variant="outline"
+      onclick={() => {
+        dismissed = false;
+        open = true;
+      }}
+    >
+      Open setup
+    </Button>
+  </div>
+{:else}
+  <Dialog
+    bind:open
+    onOpenChange={(next) => {
+      if (!next) dismissed = true;
+    }}
   >
-    <DialogHeader>
-      <DialogTitle>Welcome to Grabbr</DialogTitle>
-      <DialogDescription class="text-xs leading-relaxed">
-        Grabbr needs two free tools installed before you can download anything. Each is downloaded
-        once and stored locally on this device.
-      </DialogDescription>
-    </DialogHeader>
+    <DialogContent class="sm:max-w-md" showCloseButton={false}>
+      <DialogHeader>
+        <DialogTitle>Welcome to Grabbr</DialogTitle>
+        <DialogDescription class="text-xs leading-relaxed">
+          Grabbr needs two free tools installed before you can download anything. Each is downloaded
+          once and stored locally on this device.
+        </DialogDescription>
+      </DialogHeader>
 
-    <div class="space-y-4">
-      {@render binaryRow(
-        "FFmpeg",
-        "Merges and converts audio/video. Includes ffprobe.",
-        ffmpegState,
-        ffmpegProgress,
-        ffmpegError,
-        "Setup FFmpeg",
-        setupFfmpeg,
-      )}
+      <div class="space-y-4">
+        {@render binaryRow(
+          "FFmpeg",
+          "Merges and converts audio/video. Includes ffprobe.",
+          ffmpegState,
+          ffmpegProgress,
+          ffmpegError,
+          "Setup FFmpeg",
+          setupFfmpeg,
+        )}
 
-      {@render binaryRow(
-        "yt-dlp",
-        "Fetches media from YouTube and Instagram.",
-        ytDlpState,
-        ytDlpProgress,
-        ytDlpError,
-        "Setup yt-dlp",
-        setupYtDlp,
-      )}
-    </div>
+        {@render binaryRow(
+          "yt-dlp",
+          "Fetches media from YouTube and Instagram.",
+          ytDlpState,
+          ytDlpProgress,
+          ytDlpError,
+          "Setup yt-dlp",
+          setupYtDlp,
+        )}
+      </div>
 
-    <Button class="w-full" disabled={!bothReady} onclick={onReady}>Continue to Grabbr</Button>
-  </DialogContent>
-</Dialog>
+      <Button class="w-full" disabled={!bothReady} onclick={onReady}>Continue to Grabbr</Button>
+    </DialogContent>
+  </Dialog>
+{/if}
 
 <style>
   .setup-progress {

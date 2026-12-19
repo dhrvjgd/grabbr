@@ -1,5 +1,5 @@
 import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
-import { Context, Deferred, Effect, Layer, Path } from "effect";
+import { Context, Deferred, Effect, Layer } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { BinaryResolver } from "./services/BinaryResolver.ts";
@@ -21,7 +21,6 @@ export class StartupStatus extends Context.Service<
 >()("grabbr/desktop/StartupStatus") {}
 
 export type AppEnvironment =
-  | Path.Path
   | ChildProcessSpawner.ChildProcessSpawner
   | BinaryResolver
   | BinarySetup
@@ -91,21 +90,21 @@ export const makeCoreAppLayer = (options?: {
   readonly binarySetupLayer?: Layer.Layer<
     BinarySetup,
     never,
-    ChildProcessSpawner.ChildProcessSpawner | Path.Path
+    ChildProcessSpawner.ChildProcessSpawner
   >;
   readonly desktopBridgeLayer?: Layer.Layer<DesktopBridge>;
+  readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
+  readonly pauseViaInterrupt?: boolean;
   readonly systemEncodersLayer?: Layer.Layer<SystemEncoders>;
 }) => {
   const spawner = options?.spawnerLayer ?? BunChildProcessSpawnerLayer;
-  const binaryResolver =
-    options?.binaryResolverLayer ?? BinaryResolver.layerNoDeps.pipe(Layer.provide(Path.layer));
+  const binaryResolver = options?.binaryResolverLayer ?? BinaryResolver.layerNoDeps;
   const prefsRepo = options?.dbPath
     ? PreferencesRepository.makeLayer(options.dbPath)
     : PreferencesRepository.layer;
   const desktopBridge = options?.desktopBridgeLayer ?? DesktopBridge.layer;
 
   const baseServices = Layer.mergeAll(
-    Path.layer,
     spawner,
     binaryResolver,
     prefsRepo,
@@ -119,10 +118,10 @@ export const makeCoreAppLayer = (options?: {
   const binarySetup = options?.binarySetupLayer
     ? options.binarySetupLayer.pipe(Layer.provideMerge(baseServices))
     : BinarySetup.layer.pipe(Layer.provideMerge(baseServices));
-  const downloadManager = DownloadManager.layer.pipe(
-    Layer.provideMerge(systemEncoders),
-    Layer.provideMerge(binarySetup),
-  );
+  const downloadManager = DownloadManager.makeLayer({
+    checkOnline: options?.checkOnline,
+    pauseViaInterrupt: options?.pauseViaInterrupt,
+  }).pipe(Layer.provideMerge(systemEncoders), Layer.provideMerge(binarySetup));
   const ytdlpService = YtDlpService.layer.pipe(Layer.provideMerge(downloadManager));
 
   return BootstrapPreferencesLayer.pipe(Layer.provideMerge(ytdlpService));

@@ -25,12 +25,14 @@
   import {
     downloads,
     ensureOutputDirectory,
+    loadPersistedDownloads,
     sourceForUrl,
     summaryForPreferences,
   } from "#lib/downloads.svelte";
   import { registerListeners } from "#lib/listeners";
   import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
+  import { updateState } from "#lib/update-state.svelte";
 
   onMount(() => {
     const preventContextMenu = (event: MouseEvent) => {
@@ -44,9 +46,52 @@
       event.preventDefault();
     };
     document.addEventListener("contextmenu", preventContextMenu);
+    const onPasteGo = (event: KeyboardEvent) => {
+      if (updateState.ytdlp || !binariesReady || preferences.loading) return;
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
+      const target = event.target;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable);
+      if (isEditable) return;
+      void (async () => {
+        try {
+          const text = (await navigator.clipboard.readText()).trim();
+          if (text && isValidUrl(text)) submitCandidate(text);
+        } catch {
+          // Clipboard unavailable; the input's own paste still works.
+        }
+      })();
+    };
+    document.addEventListener("keydown", onPasteGo);
     const unregisterListeners = registerListeners();
+    const restoredItems = loadPersistedDownloads();
+    if (restoredItems.length > 0 && downloads.items.length === 0) {
+      downloads.items = restoredItems;
+    }
+    const onOnline = () => {
+      isOnline = true;
+      toast.success("Back online", { richColors: true });
+    };
+    const onOffline = () => {
+      isOnline = false;
+      toast.warning("You're offline", {
+        description: "Downloads won't work until the connection returns.",
+        richColors: true,
+      });
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    if (!isOnline) {
+      toast.warning("You're offline", {
+        description: "Downloads won't work until the connection returns.",
+        richColors: true,
+      });
+    }
     void preferences.load().then(() => {
       activeSection = preferences.data.type;
+      downloads.trimHistory(preferences.data.downloadHistoryLimit);
     });
     void (async () => {
       try {
@@ -63,6 +108,9 @@
 
     return () => {
       document.removeEventListener("contextmenu", preventContextMenu);
+      document.removeEventListener("keydown", onPasteGo);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       unregisterListeners();
     };
   });
@@ -72,15 +120,65 @@
   let binariesChecked = $state(false);
   let initialBinariesStatus = $state<BinariesStatus | null>(null);
   let activeSection = $state<PillSection>("audio");
+  let dragActive = $state(false);
+  let isOnline = $state(typeof navigator === "undefined" ? true : navigator.onLine);
+  let dragDepth = 0;
 
-  const addDownload = async () => {
+  const submitCandidate = (candidate: string) => {
+    if (updateState.ytdlp || !binariesReady || preferences.loading) return;
+    const trimmed = candidate.trim();
+    if (!trimmed) return;
+    if (!isValidUrl(trimmed)) {
+      toast.warning("Invalid URL", { richColors: true });
+      return;
+    }
+    url = normalizeMediaUrl(trimmed);
+    void addDownload(url);
+  };
+
+  const onDragEnter = (event: DragEvent) => {
+    event.preventDefault();
+    if (updateState.ytdlp) return;
+    dragDepth += 1;
+    dragActive = true;
+  };
+
+  const onDragLeave = () => {
+    dragDepth -= 1;
+    if (dragDepth <= 0) {
+      dragDepth = 0;
+      dragActive = false;
+    }
+  };
+
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    dragDepth = 0;
+    dragActive = false;
+    if (updateState.ytdlp) return;
+    const types = event.dataTransfer;
+    const uriList = types?.getData("text/uri-list")?.trim();
+    const uri = uriList?.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+    submitCandidate(types?.getData("text/plain") ?? uri ?? "");
+  };
+
+  const addDownload = async (input?: string) => {
+    if (updateState.ytdlp) return;
     try {
-      const rawUrl = url.trim();
+      const rawUrl = (input ?? url).trim();
       if (!isValidUrl(rawUrl)) {
         toast.warning("Invalid URL", { richColors: true });
         return;
       }
       const normalizedUrl = normalizeMediaUrl(rawUrl);
+
+      if (!isOnline) {
+        toast.error("No internet connection", {
+          description: "Connect to the internet and try again.",
+          richColors: true,
+        });
+        return;
+      }
 
       if (!(await ensureOutputDirectory(true))) {
         return;
@@ -127,11 +225,30 @@
   />
 {:else}
   <TooltipProvider>
-    <div class="relative flex h-dvh flex-col">
+    <div
+      class="relative flex h-dvh flex-col"
+      role="region"
+      aria-label="Download area. Drop a YouTube or Instagram link here to download it."
+      ondragover={(event) => event.preventDefault()}
+      ondragenter={onDragEnter}
+      ondragleave={onDragLeave}
+      ondrop={onDrop}
+    >
+      {#if dragActive && !updateState.ytdlp}
+        <div
+          class="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px]"
+        >
+          <div
+            class="border-foreground/40 text-foreground rounded-2xl border-2 border-dashed bg-white/80 px-6 py-4 text-sm font-medium shadow-xl dark:bg-neutral-900/80"
+          >
+            Drop a YouTube or Instagram link to download
+          </div>
+        </div>
+      {/if}
       <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-28">
         <div class="flex items-center gap-2">
           <div class="min-w-0 flex-1">
-            <InputUrl bind:url onSubmit={addDownload} />
+            <InputUrl bind:url onSubmit={addDownload} disabled={updateState.ytdlp} />
           </div>
           <ToggleGroup
             type="single"
@@ -166,8 +283,8 @@
           </ToggleGroup>
           <Button
             size="sm"
-            disabled={!isValidUrl(url.trim())}
-            onclick={addDownload}
+            disabled={updateState.ytdlp || !isValidUrl(url.trim())}
+            onclick={() => addDownload()}
             class="px-3 text-xs"
           >
             Download

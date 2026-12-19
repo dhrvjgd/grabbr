@@ -26,6 +26,7 @@ const RESETTABLE_KEYS: readonly PreferenceKey[] = [
   "audio",
   "video",
   "downloadMode",
+  "downloadHistoryLimit",
 ];
 
 // Session-only preference paths live in memory for the current app run and are not persisted.
@@ -92,8 +93,10 @@ export class PreferencesRepository extends Context.Service<
           `INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`,
         );
         const stmtDelete = db.query<void, [string]>(`DELETE FROM preferences WHERE key = ?`);
-        const stmtDeletePrefix = db.query<void, [string, string]>(
-          `DELETE FROM preferences WHERE key = ? OR key LIKE ?`,
+        // substr() comparison instead of LIKE: `_`/`%` in a key would
+        // otherwise act as wildcards and delete unrelated rows.
+        const stmtDeletePrefix = db.query<void, [string, string, string]>(
+          `DELETE FROM preferences WHERE key = ? OR substr(key, 1, length(?) + 1) = (? || '.')`,
         );
 
         const initialPreferences = yield* Effect.try({
@@ -206,7 +209,7 @@ export class PreferencesRepository extends Context.Service<
             try: () => {
               const transaction = db.transaction(() => {
                 for (const key of keys) {
-                  stmtDeletePrefix.run(key, `${key}.%`);
+                  stmtDeletePrefix.run(key, key, key);
                 }
               });
               transaction();

@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsrs -p tsconfig.node.json",
-    "check-types": "bun run check"
+    "check-types": "bun run check",
+    "test": "vitest run"
   },
   "dependencies": {
     "@grabbr/contracts": "workspace:*",
@@ -18,17 +19,17 @@
     "svelte-sonner": "^1.2.3"
   },
   "devDependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
-    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/geist": "catalog:",
+    "@fontsource-variable/geist-mono": "catalog:",
     "@grabbr/config": "workspace:*",
-    "@hugeicons/core-free-icons": "^4.5.0",
-    "@hugeicons/svelte": "^1.1.6",
+    "@hugeicons/core-free-icons": "catalog:",
+    "@hugeicons/svelte": "catalog:",
     "@internationalized/date": "^3.12.4",
     "@sveltejs/ts-content-mapper": "0.2.0",
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tsconfig/svelte": "^5.0.9",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "bits-ui": "^2.24.1",
     "cn": "catalog:",
     "shadcn-svelte": "catalog:",
@@ -38,6 +39,7 @@
     "tailwindcss": "catalog:",
     "tw-animate-css": "catalog:",
     "typescript": "catalog:",
-    "vite": "catalog:"
+    "vite": "catalog:",
+    "vitest": "^5.1.2"
   }
 }

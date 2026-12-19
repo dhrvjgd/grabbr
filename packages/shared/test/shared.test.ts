@@ -11,7 +11,13 @@ import {
   PreferencesSchema,
   withByPath,
 } from "../src/preferences";
-import { decodeMediaUrl, isValidUrl, normalizeMediaUrl, validateExternalHttpUrl } from "../src/url";
+import {
+  decodeMediaUrl,
+  isPlaylistUrl,
+  isValidUrl,
+  normalizeMediaUrl,
+  validateExternalHttpUrl,
+} from "../src/url";
 import {
   FormatSortAudioCodecEnum,
   FormatSortFieldEnum,
@@ -50,6 +56,19 @@ describe("Media URL validation", () => {
       const parsed = await Effect.runPromise(decodeMediaUrl(url));
       expect(parsed).toBe(url.trim());
     }
+  });
+
+  test("accepts playlist URLs and distinguishes them from single videos", () => {
+    expect(isValidUrl("https://www.youtube.com/playlist?list=PL123abc")).toBe(true);
+    expect(isValidUrl("https://www.youtube.com/watch?list=PL123abc")).toBe(true);
+    expect(isValidUrl("https://www.youtube.com/playlist")).toBe(false);
+    expect(isValidUrl("https://www.youtube.com/playlist?list=")).toBe(false);
+
+    expect(isPlaylistUrl("https://www.youtube.com/playlist?list=PL123abc")).toBe(true);
+    expect(isPlaylistUrl("https://www.youtube.com/watch?list=PL123abc")).toBe(true);
+    expect(isPlaylistUrl("https://www.youtube.com/watch?v=abc&list=PL123abc")).toBe(false);
+    expect(isPlaylistUrl("https://www.youtube.com/watch?v=abc")).toBe(false);
+    expect(isPlaylistUrl("https://www.instagram.com/reel/C12345/")).toBe(false);
   });
 
   test("normalizes scheme-less supported URLs", async () => {
@@ -103,7 +122,24 @@ describe("Preferences schema and immutable path helpers", () => {
   test("validates DefaultPreferences and rejects out-of-range fields", () => {
     const decode = Schema.decodeUnknownSync(PreferencesSchema);
     expect(() => decode(DefaultPreferences)).not.toThrow();
+    expect(DefaultPreferences.downloadHistoryLimit).toBe(100);
     expect(DefaultPreferences.base.filesystem.noPart).toBe(false);
+
+    for (const validLimit of [0, 1000]) {
+      const validHistoryLimit = {
+        ...DefaultPreferences,
+        downloadHistoryLimit: validLimit,
+      };
+      expect(() => decode(validHistoryLimit)).not.toThrow();
+    }
+
+    for (const invalidLimit of [-1, 1001, 1.5]) {
+      const invalidHistoryLimit = {
+        ...DefaultPreferences,
+        downloadHistoryLimit: invalidLimit,
+      };
+      expect(() => decode(invalidHistoryLimit)).toThrow();
+    }
 
     const invalidType = { ...DefaultPreferences, type: "podcast" };
     expect(() => decode(invalidType)).toThrow();

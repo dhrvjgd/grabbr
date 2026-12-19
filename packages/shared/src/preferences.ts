@@ -45,6 +45,7 @@ export const DownloadModeSchema = Schema.Literals([DownloadModeEnum.ASK, Downloa
 export const PreferencesSchema = Schema.Struct({
   type: MediaTypeSchema,
   downloadMode: DownloadModeSchema,
+  downloadHistoryLimit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
   supportedEncoders: Schema.Array(FFmpegEncoderSchema),
   encoderDetectionError: Schema.optional(Schema.String),
   appVersion: Schema.String,
@@ -64,6 +65,7 @@ export type PreferenceKey = keyof PreferenceMap;
 export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSchema)({
   type: MediaTypeEnum.AUDIO,
   downloadMode: DownloadModeEnum.ASK,
+  downloadHistoryLimit: 100,
   supportedEncoders: [FFmpegEncoderEnum.CPU],
   appVersion: "x.x.x",
   base: {

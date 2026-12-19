@@ -1,5 +1,7 @@
 import type { ElectrobunConfig } from "electrobun";
 
+import pkg from "./package.json";
+
 const isDev = Bun.env["ELECTROBUN_BUILD_ENV"] === "dev";
 
 export default {
@@ -7,7 +9,7 @@ export default {
     name: "Grabbr",
     description: "Multimedia Downloader",
     identifier: "grabbr",
-    version: "0.3.1",
+    version: pkg.version,
   },
   runtime: {
     exitOnLastWindowClosed: true,
