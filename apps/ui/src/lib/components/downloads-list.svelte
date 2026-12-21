@@ -14,7 +14,7 @@
   import { formatBytes, formatDuration, formatEta, formatSpeed } from "#lib/format";
   import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
-  import { updateState } from "#lib/update-state.svelte";
+  import { isAnyBinaryUpdating } from "#lib/update-state.svelte";
 
   const brokenThumbs = new SvelteSet<string>();
   let tick = $state(Date.now());
@@ -103,7 +103,7 @@
 
   const retry = (item: DownloadItem) =>
     runAction(async () => {
-      if (updateState.ytdlp) return;
+      if (isAnyBinaryUpdating()) return;
       if (!item.url) return;
       if (!(await ensureOutputDirectory(false))) {
         return;
@@ -143,7 +143,7 @@
             </div>
             <p class="dl-meta">{metaLine(item)}</p>
             {#if item.status === "downloading" || item.status === "paused"}
-              {@const pct = progressPercent(item)}
+              {const pct = $derived(progressPercent(item))}
               <div class="progress">
                 {#if pct !== undefined}
                   <div style="width:{pct}%"></div>
@@ -223,7 +223,7 @@
                   variant="outline"
                   size="sm"
                   class="h-[26px] px-2.5 text-[11.5px]"
-                  disabled={!item.url || updateState.ytdlp}
+                  disabled={!item.url || isAnyBinaryUpdating()}
                   onclick={() => retry(item)}
                 >
                   Retry

@@ -53,7 +53,7 @@
 
 <div class="space-y-3">
   <div class="space-y-1.5">
-    <div class="text-sm font-medium" class:opacity-50={!active}>Video Codec</div>
+    <div class={["text-sm font-medium", !active && "opacity-50"]}>Video Codec</div>
     <ToggleGroup
       type="single"
       size="sm"
@@ -74,7 +74,7 @@
   </div>
 
   <div class="space-y-1.5">
-    <div class="text-sm font-medium" class:opacity-50={!active}>Audio Codec</div>
+    <div class={["text-sm font-medium", !active && "opacity-50"]}>Audio Codec</div>
     <ToggleGroup
       type="single"
       size="sm"

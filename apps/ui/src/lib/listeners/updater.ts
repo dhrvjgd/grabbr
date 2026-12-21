@@ -1,7 +1,9 @@
+import type { BinaryUpdateState } from "@grabbr/contracts/rpc";
 import type { UpdateStatusType } from "electrobun/updater-types";
 import { toast } from "svelte-sonner";
 
 import { rpc } from "#lib/rpc";
+import { applyLiveBinaryUpdateState } from "#lib/update-state.svelte";
 
 export const registerUpdaterListeners = (): (() => void) => {
   const onStatus = (status: UpdateStatusType) => {
@@ -28,6 +30,15 @@ export const registerUpdaterListeners = (): (() => void) => {
           action: {
             label: "Install Now",
             onClick: () => {
+              toast.loading("Installing Update", {
+                id: "update",
+                position: "bottom-right",
+                duration: Infinity,
+                dismissible: false,
+                description: "Restarting Grabbr...",
+                action: undefined,
+                class: "w-max! text-nowrap",
+              });
               void rpc.request.applyUpdate().catch(() => {
                 onStatus("error");
               });
@@ -54,9 +65,15 @@ export const registerUpdaterListeners = (): (() => void) => {
     }
   };
 
+  const onBinaryUpdateState = (next: BinaryUpdateState) => {
+    applyLiveBinaryUpdateState(next);
+  };
+
   rpc.addMessageListener("updateStatus", onStatus);
+  rpc.addMessageListener("binaryUpdateState", onBinaryUpdateState);
 
   return () => {
     rpc.removeMessageListener("updateStatus", onStatus);
+    rpc.removeMessageListener("binaryUpdateState", onBinaryUpdateState);
   };
 };

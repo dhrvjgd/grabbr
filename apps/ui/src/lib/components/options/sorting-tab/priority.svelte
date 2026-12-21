@@ -52,14 +52,14 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="text-sm font-medium" class:opacity-50={!active}>Priority Order</div>
+  <div class={["text-sm font-medium", !active && "opacity-50"]}>Priority Order</div>
 
   {#if !hasMultipleRules}
-    <p class="text-muted-foreground text-xs" class:opacity-50={!active}>
+    <p class={["text-muted-foreground text-xs", !active && "opacity-50"]}>
       All sorting rules are Auto — default yt-dlp order applies.
     </p>
   {:else}
-    <div class="flex flex-col gap-1" class:opacity-50={!active}>
+    <div class={["flex flex-col gap-1", !active && "opacity-50"]}>
       {#each activeRules as field, index (field)}
         <div
           class="bg-muted/60 border-border/70 flex items-center justify-between rounded-md border px-2.5 py-1 text-xs"

@@ -3,8 +3,8 @@ linker = "isolated"
 globalStore = true
 hoist = false
 
-[run]
-bun = true
+# Do not set `[run] bun = true`: Bun's node shim crashes @sveltejs/ts-content-mapper
+# (missing `stdout._handle.fd`), breaking `svelte-check` in apps/ui under `bun run -F`.
 
 [fmt]
 printWidth = 100

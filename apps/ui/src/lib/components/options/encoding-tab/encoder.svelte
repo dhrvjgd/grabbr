@@ -43,7 +43,7 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="space-y-0.5" class:opacity-50={!enabled}>
+  <div class={["space-y-0.5", !enabled && "opacity-50"]}>
     <div class="text-sm font-medium">Encoder</div>
     <p class="text-muted-foreground text-xs leading-relaxed">
       Dedicated GPU is recommended; otherwise use CPU. Avoid integrated GPU.
@@ -65,8 +65,8 @@
     }}
   >
     {#each ALL_ENCODERS as enc (enc)}
-      {@const supported = isSupported(enc)}
-      {@const itemDisabled = !enabled || !supported}
+      {const supported = $derived(isSupported(enc))}
+      {const itemDisabled = $derived(!enabled || !supported)}
       {#if supported}
         <ToggleGroupItem value={enc} disabled={itemDisabled}>
           {labelForEncoder(enc)}
@@ -75,7 +75,7 @@
         <Tooltip>
           <TooltipTrigger>
             {#snippet child({ props })}
-              {@const { tabindex: _tabindex, ...triggerProps } = props}
+              {const { tabindex: _tabindex, ...triggerProps } = $derived(props)}
               <span {...triggerProps} class="inline-flex cursor-not-allowed">
                 <ToggleGroupItem value={enc} disabled={itemDisabled}>
                   {labelForEncoder(enc)}

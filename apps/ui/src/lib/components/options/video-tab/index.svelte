@@ -19,7 +19,7 @@
       Overridden by <span class="text-foreground font-medium">Custom yt-dlp Args</span> in Advanced.
     </p>
   {/if}
-  <div class="space-y-4" class:opacity-50={hasCustomArgs} class:pointer-events-none={hasCustomArgs}>
+  <div class={["space-y-4", hasCustomArgs && "pointer-events-none opacity-50"]}>
     <Preset />
     <Quality />
     <Container />

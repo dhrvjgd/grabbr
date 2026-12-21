@@ -4,6 +4,15 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
+import {
+  formatMinFfmpegVersion,
+  isFfmpegVersionSatisfied,
+  isYtDlpVersionSatisfied,
+  MIN_BINARY_VERSIONS,
+  type MinBinaryVersions,
+  parseFfmpegVersion,
+  parseYtDlpVersion,
+} from "@grabbr/shared/binaries";
 import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -22,6 +31,8 @@ export type BinarySetupConfig = {
   readonly ffmpegChecksumUrl?: string;
   /** Allow getStatus to accept binaries resolved via BinaryResolver (bundled or PATH). */
   readonly checkResolverFallback?: boolean;
+  /** Minimum version overrides (used by tests); defaults to MIN_BINARY_VERSIONS. */
+  readonly minVersions?: MinBinaryVersions;
 };
 
 export const parseSha256Sums = (content: string, targetFilename: string): string | undefined => {
@@ -177,6 +188,7 @@ export class BinarySetup extends Context.Service<
   BinarySetup,
   {
     readonly getStatus: Effect.Effect<BinariesStatus>;
+    readonly getFfmpegVersion: Effect.Effect<string, BinarySetupError>;
     readonly setupFfmpeg: Effect.Effect<void, BinarySetupError>;
     readonly setupYtDlp: Effect.Effect<void, BinarySetupError>;
     readonly subscribeProgress: Stream.Stream<BinarySetupProgressPayload>;
@@ -218,31 +230,60 @@ export class BinarySetup extends Context.Service<
             cause: cause instanceof Error ? cause : undefined,
           });
 
+        const minVersions = config.minVersions ?? MIN_BINARY_VERSIONS;
+        const ffmpegMinLabel = formatMinFfmpegVersion(minVersions.ffmpeg);
+        const ytDlpMinLabel = minVersions.ytDlp ?? undefined;
+
+        const probeWithOutput = Effect.fn("BinarySetup.probeWithOutput")(function* (
+          binary: string,
+          file: string,
+          args: ReadonlyArray<string>,
+        ) {
+          const result = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(
+                ChildProcess.make(file, args, { windowsHide: true }),
+              );
+              const [stdout, exitCode] = yield* Effect.all(
+                [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
+                { concurrency: "unbounded" },
+              );
+              return { ok: exitCode === ChildProcessSpawner.ExitCode(0), stdout: stdout.trim() };
+            }),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: "5 seconds",
+              orElse: () => Effect.succeed({ ok: false, stdout: "" }),
+            }),
+            Effect.catch(() => Effect.succeed({ ok: false, stdout: "" })),
+          );
+          if (!result.ok) {
+            yield* Effect.logWarning(`Binary probe failed for ${binary}`, { file });
+          }
+          return result;
+        });
+
         const probe = Effect.fn("BinarySetup.probe")(function* (
           binary: string,
           file: string,
           args: ReadonlyArray<string>,
         ) {
-          const code = yield* Effect.scoped(
-            spawner
-              .exitCode(ChildProcess.make(file, args, { windowsHide: true }))
-              .pipe(
-                Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed(-1) }),
-              ),
-          ).pipe(Effect.catch(() => Effect.succeed(-1)));
-          if (code !== ChildProcessSpawner.ExitCode(0)) {
-            yield* Effect.logWarning(`Binary probe failed for ${binary}`, { file, code });
-            return false;
-          }
-          return true;
+          return (yield* probeWithOutput(binary, file, args)).ok;
         });
 
-        const isFfmpegReady = Effect.gen(function* () {
+        const extractFfmpegLabel = (stdout: string): string | undefined => {
+          const parsed = parseFfmpegVersion(stdout);
+          if (parsed) return parsed.label;
+          const firstLine = stdout.split(/\r?\n/, 1)[0]?.trim();
+          return firstLine || undefined;
+        };
+
+        const extractYtDlpLabel = (stdout: string): string | undefined =>
+          parseYtDlpVersion(stdout) ?? (stdout.split(/\r?\n/, 1)[0]?.trim() || undefined);
+
+        const resolveFfmpegPair = Effect.gen(function* () {
           if (existsSync(ffmpegPath) && existsSync(ffprobePath)) {
-            return (
-              (yield* probe("ffmpeg", ffmpegPath, ["-version"])) &&
-              (yield* probe("ffprobe", ffprobePath, ["-version"]))
-            );
+            return { ffmpeg: ffmpegPath, ffprobe: ffprobePath };
           }
           if (Option.isSome(maybeResolver)) {
             const resolved = yield* maybeResolver.value.resolveBinary("ffmpeg").pipe(Effect.option);
@@ -250,36 +291,115 @@ export class BinarySetup extends Context.Service<
               .resolveBinary("ffprobe")
               .pipe(Effect.option);
             if (Option.isSome(resolved) && Option.isSome(resolvedProbe)) {
-              return (
-                (yield* probe("ffmpeg", resolved.value, ["-version"])) &&
-                (yield* probe("ffprobe", resolvedProbe.value, ["-version"]))
-              );
+              return { ffmpeg: resolved.value, ffprobe: resolvedProbe.value };
             }
           }
-          return false;
+          return null;
         });
 
-        const isYtDlpReady = Effect.gen(function* () {
+        const checkFfmpegStatus = Effect.gen(function* () {
+          const pair = yield* resolveFfmpegPair;
+          if (!pair) {
+            return {
+              ready: false,
+              outdated: false,
+              version: undefined as string | undefined,
+            };
+          }
+          const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
+            [
+              probeWithOutput("ffmpeg", pair.ffmpeg, ["-version"]),
+              probe("ffprobe", pair.ffprobe, ["-version"]),
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (!ffmpegProbe.ok || !ffprobeOk) {
+            return {
+              ready: false,
+              outdated: false,
+              version: undefined as string | undefined,
+            };
+          }
+          const version = extractFfmpegLabel(ffmpegProbe.stdout);
+          const satisfied = isFfmpegVersionSatisfied(ffmpegProbe.stdout, minVersions.ffmpeg);
+          return {
+            ready: satisfied,
+            outdated: !satisfied,
+            version,
+          };
+        });
+
+        const checkYtDlpStatus = Effect.gen(function* () {
+          let target: string | null = null;
           if (existsSync(ytDlpPath)) {
-            return yield* probe("yt-dlp", ytDlpPath, ["--version"]);
-          }
-          if (Option.isSome(maybeResolver)) {
+            target = ytDlpPath;
+          } else if (Option.isSome(maybeResolver)) {
             const resolved = yield* maybeResolver.value.resolveBinary("yt-dlp").pipe(Effect.option);
-            if (Option.isSome(resolved)) {
-              return yield* probe("yt-dlp", resolved.value, ["--version"]);
-            }
+            if (Option.isSome(resolved)) target = resolved.value;
           }
-          return false;
+          if (!target) {
+            return {
+              ready: false,
+              outdated: false,
+              version: undefined as string | undefined,
+            };
+          }
+          const ytProbe = yield* probeWithOutput("yt-dlp", target, ["--version"]);
+          if (!ytProbe.ok) {
+            return {
+              ready: false,
+              outdated: false,
+              version: undefined as string | undefined,
+            };
+          }
+          const version = extractYtDlpLabel(ytProbe.stdout);
+          const satisfied = isYtDlpVersionSatisfied(ytProbe.stdout, minVersions.ytDlp);
+          return {
+            ready: satisfied,
+            outdated: !satisfied,
+            version,
+          };
+        });
+
+        const getFfmpegVersion = Effect.gen(function* () {
+          const pair = yield* resolveFfmpegPair;
+          if (!pair) {
+            return yield* fail("ffmpeg", "FFmpeg binary not found");
+          }
+          const result = yield* probeWithOutput("ffmpeg", pair.ffmpeg, ["-version"]);
+          if (!result.ok) {
+            return yield* fail("ffmpeg", "Failed to read FFmpeg version");
+          }
+          return extractFfmpegLabel(result.stdout) ?? "unknown";
         });
 
         const getStatus = Effect.gen(function* () {
-          const [ffmpeg, ytDlp] = yield* Effect.all([isFfmpegReady, isYtDlpReady], {
-            concurrency: "unbounded",
-          });
-          const status = { ffmpeg, ytDlp };
+          const [ffmpegState, ytDlpState] = yield* Effect.all(
+            [checkFfmpegStatus, checkYtDlpStatus],
+            { concurrency: "unbounded" },
+          );
+          const status: BinariesStatus = {
+            ffmpeg: ffmpegState.ready,
+            ytDlp: ytDlpState.ready,
+            ffmpegVersion: ffmpegState.version,
+            ytDlpVersion: ytDlpState.version,
+            ffmpegOutdated: ffmpegState.outdated,
+            ytDlpOutdated: ytDlpState.outdated,
+            ffmpegMinVersion: ffmpegMinLabel,
+            ytDlpMinVersion: ytDlpMinLabel,
+          };
           yield* Effect.logInfo("Binaries status", status);
           return status;
-        }).pipe(Effect.catch(() => Effect.succeed({ ffmpeg: false, ytDlp: false })));
+        }).pipe(
+          Effect.catch(() =>
+            Effect.succeed<BinariesStatus>({
+              ffmpeg: false,
+              ytDlp: false,
+              ffmpegMinVersion: ffmpegMinLabel,
+              ytDlpMinVersion: ytDlpMinLabel,
+            }),
+          ),
+        );
 
         const downloadTo = Effect.fn("BinarySetup.downloadTo")(function* (
           binary: string,
@@ -474,9 +594,16 @@ export class BinarySetup extends Context.Service<
                 yield* verifyChecksum("yt-dlp", staging, checksumUrl, checksumTarget, true);
               }
               yield* makeExecutable(staging, "yt-dlp");
-              const ready = yield* probe("yt-dlp", staging, ["--version"]);
-              if (!ready) {
+              const probed = yield* probeWithOutput("yt-dlp", staging, ["--version"]);
+              if (!probed.ok) {
                 return yield* fail("yt-dlp", "Downloaded yt-dlp did not run (--version failed)");
+              }
+              if (!isYtDlpVersionSatisfied(probed.stdout, minVersions.ytDlp)) {
+                const got = extractYtDlpLabel(probed.stdout) ?? "unknown";
+                return yield* fail(
+                  "yt-dlp",
+                  `Downloaded yt-dlp (${got}) is older than required version ${ytDlpMinLabel}`,
+                );
               }
               yield* Effect.tryPromise({
                 try: () => rename(staging, ytDlpPath),
@@ -573,11 +700,21 @@ export class BinarySetup extends Context.Service<
                           fail("ffmpeg", `Failed staging ${name} to ${staging}`, cause),
                       });
                       yield* makeExecutable(staging, "ffmpeg");
-                      const ready = yield* probe("ffmpeg", staging, args);
-                      if (!ready) {
+                      const probed = yield* probeWithOutput("ffmpeg", staging, args);
+                      if (!probed.ok) {
                         return yield* fail(
                           "ffmpeg",
                           `Installed ${name} did not run (${args[0]} failed)`,
+                        );
+                      }
+                      if (
+                        base === "ffmpeg" &&
+                        !isFfmpegVersionSatisfied(probed.stdout, minVersions.ffmpeg)
+                      ) {
+                        const got = extractFfmpegLabel(probed.stdout) ?? "unknown";
+                        return yield* fail(
+                          "ffmpeg",
+                          `Downloaded FFmpeg (${got}) is older than required version ${ffmpegMinLabel}`,
                         );
                       }
                       yield* Effect.tryPromise({
@@ -685,7 +822,13 @@ export class BinarySetup extends Context.Service<
         const setupYtDlp = ytDlpSemaphore.withPermit(setupYtDlpOnce);
         const subscribeProgress = Stream.fromPubSub(progressPubSub);
 
-        return BinarySetup.of({ getStatus, setupFfmpeg, setupYtDlp, subscribeProgress });
+        return BinarySetup.of({
+          getStatus,
+          getFfmpegVersion,
+          setupFfmpeg,
+          setupYtDlp,
+          subscribeProgress,
+        });
       }),
     );
 

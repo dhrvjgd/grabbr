@@ -14,7 +14,7 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="space-y-0.5" class:opacity-50={isBest || !isQualityConfigurable}>
+  <div class={["space-y-0.5", (isBest || !isQualityConfigurable) && "opacity-50"]}>
     <div class="font-medium">Quality</div>
     <p class="text-muted-foreground text-xs">
       Supported formats: {QLTY_CHNG_AUDIO_FMTS.join(", ").toUpperCase()}

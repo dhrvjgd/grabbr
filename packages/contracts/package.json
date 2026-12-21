@@ -7,14 +7,13 @@
     "./rpc": "./src/rpc.ts"
   },
   "scripts": {
-    "check-types": "tsrs --noEmit"
+    "check-types": "bun check"
   },
   "dependencies": {
     "@grabbr/shared": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@grabbr/config": "workspace:*",
-    "typescript": "catalog:"
+    "@grabbr/config": "workspace:*"
   }
 }

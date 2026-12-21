@@ -6,9 +6,11 @@ import { applyWindowsWindowIcon } from "./lib/windows-icon.ts";
 import { createAppRpc } from "./rpc/index.ts";
 import { AppLiveLayer } from "./runtime.ts";
 import { BinarySetup } from "./services/BinarySetup.ts";
+import { BinaryUpdateStateService } from "./services/BinaryUpdateState.ts";
 import { DesktopBridge } from "./services/DesktopBridge.ts";
 import { type DownloadEvent, DownloadEvents } from "./services/DownloadEvents.ts";
 import { setSingleInstanceFocusHandler } from "./services/SingleInstance.ts";
+import { YtDlpService } from "./services/YtDlpService.ts";
 
 process.title = "Grabbr";
 
@@ -153,6 +155,46 @@ runtime.runFork(
   ),
 );
 
+runtime.runFork(
+  BinaryUpdateStateService.use((state) =>
+    Stream.runForEach(state.subscribe, (updateState) =>
+      Effect.sync(() => {
+        mainWindow.webview.rpc?.send("binaryUpdateState", updateState);
+      }),
+    ),
+  ),
+);
+
+const YTDLP_AUTO_UPDATE_INITIAL_DELAY_MS = 5_000;
+const YTDLP_AUTO_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+let ytdlpAutoUpdateStarted = false;
+let ytdlpStartupTimer: ReturnType<typeof setTimeout> | undefined;
+let ytdlpIntervalTimer: ReturnType<typeof setInterval> | undefined;
+
+const runYtDlpAutoCheck = (): void => {
+  void runtime
+    .runPromise(
+      Effect.gen(function* () {
+        const status = yield* BinarySetup.use((setup) => setup.getStatus);
+        if (!status.ytDlp) return;
+        yield* YtDlpService.use((ytdlp) => ytdlp.checkAndAutoUpdate());
+      }),
+    )
+    .catch(() => undefined);
+};
+
+mainWindow.webview.on("dom-ready", () => {
+  if (ytdlpAutoUpdateStarted) return;
+  ytdlpAutoUpdateStarted = true;
+  ytdlpStartupTimer = setTimeout(() => {
+    ytdlpStartupTimer = undefined;
+    runYtDlpAutoCheck();
+    ytdlpIntervalTimer = setInterval(runYtDlpAutoCheck, YTDLP_AUTO_UPDATE_INTERVAL_MS);
+    ytdlpIntervalTimer.unref?.();
+  }, YTDLP_AUTO_UPDATE_INITIAL_DELAY_MS);
+  ytdlpStartupTimer.unref?.();
+});
+
 if (channel !== "dev") {
   let autoUpdaterStarted = false;
   mainWindow.webview.on("dom-ready", () => {
@@ -170,6 +212,14 @@ if (channel !== "dev") {
 
 let disposePromise: Promise<void> | null = null;
 const shutdown = (): Promise<void> => {
+  if (ytdlpStartupTimer) {
+    clearTimeout(ytdlpStartupTimer);
+    ytdlpStartupTimer = undefined;
+  }
+  if (ytdlpIntervalTimer) {
+    clearInterval(ytdlpIntervalTimer);
+    ytdlpIntervalTimer = undefined;
+  }
   if (!disposePromise) {
     setSingleInstanceFocusHandler(null);
     disposePromise = runtime.dispose().catch(() => undefined);

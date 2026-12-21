@@ -4,6 +4,7 @@ import type { ChildProcessSpawner } from "effect/process";
 
 import { BinaryResolver } from "./services/BinaryResolver.ts";
 import { BinarySetup } from "./services/BinarySetup.ts";
+import { BinaryUpdateStateService } from "./services/BinaryUpdateState.ts";
 import { BunChildProcessSpawnerLayer } from "./services/BunChildProcessSpawner.ts";
 import { DesktopBridge } from "./services/DesktopBridge.ts";
 import { DownloadEvents } from "./services/DownloadEvents.ts";
@@ -24,6 +25,7 @@ export type AppEnvironment =
   | ChildProcessSpawner.ChildProcessSpawner
   | BinaryResolver
   | BinarySetup
+  | BinaryUpdateStateService
   | SystemEncoders
   | PreferencesRepository
   | DownloadEvents
@@ -110,6 +112,7 @@ export const makeCoreAppLayer = (options?: {
     prefsRepo,
     desktopBridge,
     DownloadEvents.layer,
+    BinaryUpdateStateService.layer,
   );
 
   const systemEncoders = options?.systemEncodersLayer

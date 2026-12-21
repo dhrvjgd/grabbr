@@ -837,6 +837,7 @@ describe("YtDlpService and DownloadManager", () => {
     const binarySetupLayer = Layer.succeed(BinarySetup)(
       BinarySetup.of({
         getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
+        getFfmpegVersion: Effect.succeed("7.1"),
         setupFfmpeg: Effect.void,
         setupYtDlp: Effect.sync(() => {
           installedManaged = true;
@@ -1322,5 +1323,103 @@ describe("YtDlpService and DownloadManager", () => {
       "best",
       "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     ]);
+  });
+
+  test("YtDlpService.checkAndAutoUpdate skips when up-to-date and updates when newer", async () => {
+    let localVersion = "2026.06.01";
+    let updateCalls = 0;
+
+    const layer = makeTestDeps((command) => {
+      const cmd = command as unknown as { command: string; args: readonly string[] };
+      const isUpdate = cmd.args.includes("--update");
+      if (isUpdate) {
+        updateCalls += 1;
+        localVersion = "2026.07.01";
+      }
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4001),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(encode(isUpdate ? "Updated yt-dlp\n" : `${localVersion}\n`)),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    const upToDate = await Effect.runPromise(
+      YtDlpService.use((svc) =>
+        svc.checkAndAutoUpdate({ fetchLatestTag: () => Effect.succeed("2026.06.01") }),
+      ).pipe(Effect.provide(layer)),
+    );
+    expect(upToDate).toEqual({ status: "up-to-date", version: "2026.06.01" });
+    expect(updateCalls).toBe(0);
+
+    const updated = await Effect.runPromise(
+      YtDlpService.use((svc) =>
+        svc.checkAndAutoUpdate({ fetchLatestTag: () => Effect.succeed("2026.07.01") }),
+      ).pipe(Effect.provide(layer)),
+    );
+    expect(updated).toEqual({ status: "updated", version: "2026.07.01" });
+    expect(updateCalls).toBe(1);
+  });
+
+  test("YtDlpService.checkAndAutoUpdate silently skips on fetch failure or active downloads", async () => {
+    const layer = makeTestDeps((command) => {
+      const cmd = command as unknown as { command: string; args: readonly string[] };
+      const isVersion = cmd.args.includes("--version");
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4002),
+          exitCode: isVersion
+            ? Effect.succeed(ChildProcessSpawner.ExitCode(0))
+            : Effect.never.pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          exitStatus: isVersion
+            ? Effect.succeed({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) })
+            : Effect.never,
+          isRunning: Effect.succeed(!isVersion),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: isVersion ? Stream.make(encode("2026.06.01\n")) : Stream.never,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    const results = await Effect.runPromise(
+      Effect.gen(function* () {
+        const ytdlp = yield* YtDlpService;
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const fetchFailed = yield* ytdlp.checkAndAutoUpdate({
+          fetchLatestTag: () => Effect.succeed(null),
+        });
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        const id = yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        yield* Effect.yieldNow;
+        const skippedActive = yield* ytdlp.checkAndAutoUpdate({
+          fetchLatestTag: () => Effect.succeed("2026.09.01"),
+        });
+        yield* manager.cancelDownload(id);
+        return { fetchFailed, skippedActive };
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(results.fetchFailed).toEqual({ status: "skipped-error" });
+    expect(results.skippedActive).toEqual({ status: "skipped-active" });
   });
 });

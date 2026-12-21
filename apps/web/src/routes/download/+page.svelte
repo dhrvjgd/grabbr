@@ -240,7 +240,7 @@
 
       <div class="divide-border/50 border-border/50 divide-y border-t border-b">
         {#each allBuilds as build (build.id)}
-          {@const isSelected = selectedBuild?.id === build.id}
+          {const isSelected = $derived(selectedBuild?.id === build.id)}
           <a
             href={build.downloadUrl}
             class="group flex items-center justify-between gap-4 py-3.5 transition-colors"

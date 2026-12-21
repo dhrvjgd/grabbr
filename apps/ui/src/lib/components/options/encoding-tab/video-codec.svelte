@@ -38,7 +38,7 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="text-sm font-medium" class:opacity-50={!enabled}>Video Codec</div>
+  <div class={["text-sm font-medium", !enabled && "opacity-50"]}>Video Codec</div>
   <ToggleGroup
     type="single"
     size="sm"

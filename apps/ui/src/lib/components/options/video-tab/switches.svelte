@@ -12,8 +12,10 @@
 </script>
 
 <div
-  class="flex items-start justify-between gap-4"
-  class:opacity-50={isBest || !isThumbnailConfigurable}
+  class={[
+    "flex items-start justify-between gap-4",
+    (isBest || !isThumbnailConfigurable) && "opacity-50",
+  ]}
 >
   <div class="min-w-0 space-y-0.5">
     <div class="font-medium">Embed Thumbnail</div>
@@ -30,7 +32,7 @@
     disabled={isBest || !isThumbnailConfigurable}
   />
 </div>
-<div class="flex items-start justify-between gap-4" class:opacity-50={isBest}>
+<div class={["flex items-start justify-between gap-4", isBest && "opacity-50"]}>
   <div class="min-w-0 space-y-0.5">
     <div class="font-medium">Embed Chapters</div>
     <p class="text-muted-foreground text-xs">Adds the video&apos;s timestamped sections</p>
@@ -44,7 +46,7 @@
     disabled={isBest}
   />
 </div>
-<div class="flex items-center justify-between gap-4" class:opacity-50={isBest}>
+<div class={["flex items-center justify-between gap-4", isBest && "opacity-50"]}>
   <div class="font-medium">Embed Metadata</div>
   <Switch
     checked={postProcessing.embedMetadata}

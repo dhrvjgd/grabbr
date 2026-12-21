@@ -22,19 +22,25 @@
     onReady,
   }: { initialStatus?: BinariesStatus | null; onReady: () => void } = $props();
 
-  type StepState = "checking" | "missing" | "downloading" | "installing" | "installed" | "error";
+  type StepState =
+    "checking" | "missing" | "outdated" | "downloading" | "installing" | "installed" | "error";
   type BinaryProgress = { downloadedBytes: number; totalBytes?: number };
 
   let open = $state(true);
   let dismissed = $state(false);
   let ffmpegState = $state<StepState>("checking");
   let ytDlpState = $state<StepState>("checking");
+  let ffmpegVersion = $state<string | undefined>(undefined);
+  let ytDlpVersion = $state<string | undefined>(undefined);
+  let ffmpegMinVersion = $state<string | undefined>(undefined);
+  let ytDlpMinVersion = $state<string | undefined>(undefined);
   let ffmpegError = $state("");
   let ytDlpError = $state("");
   let ffmpegProgress = $state<BinaryProgress>({ downloadedBytes: 0 });
   let ytDlpProgress = $state<BinaryProgress>({ downloadedBytes: 0 });
 
   const bothReady = $derived(ffmpegState === "installed" && ytDlpState === "installed");
+  const hasOutdated = $derived(ffmpegState === "outdated" || ytDlpState === "outdated");
 
   const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : "Something went wrong";
@@ -50,6 +56,15 @@
       return `${pct}% · ${formatBytes(p.downloadedBytes)} of ${formatBytes(p.totalBytes)}`;
     }
     return p.downloadedBytes > 0 ? `${formatBytes(p.downloadedBytes)} downloaded` : "Downloading…";
+  };
+
+  const applyStatus = (status: BinariesStatus): void => {
+    ffmpegVersion = status.ffmpegVersion;
+    ytDlpVersion = status.ytDlpVersion;
+    ffmpegMinVersion = status.ffmpegMinVersion;
+    ytDlpMinVersion = status.ytDlpMinVersion;
+    ffmpegState = status.ffmpeg ? "installed" : status.ffmpegOutdated ? "outdated" : "missing";
+    ytDlpState = status.ytDlp ? "installed" : status.ytDlpOutdated ? "outdated" : "missing";
   };
 
   onMount(() => {
@@ -74,14 +89,11 @@
     rpc.addMessageListener("binarySetupProgress", onSetupProgress);
 
     if (initialStatus) {
-      ffmpegState = initialStatus.ffmpeg ? "installed" : "missing";
-      ytDlpState = initialStatus.ytDlp ? "installed" : "missing";
+      applyStatus(initialStatus);
     } else {
       void (async () => {
         try {
-          const status = await rpc.request.getBinariesStatus();
-          ffmpegState = status.ffmpeg ? "installed" : "missing";
-          ytDlpState = status.ytDlp ? "installed" : "missing";
+          applyStatus(await rpc.request.getBinariesStatus());
         } catch {
           ffmpegState = "missing";
           ytDlpState = "missing";
@@ -127,9 +139,12 @@
   title: string,
   subtitle: string,
   state: StepState,
+  installedVersion: string | undefined,
+  minVersion: string | undefined,
   progress: BinaryProgress,
   error: string,
-  actionLabel: string,
+  setupLabel: string,
+  updateLabel: string,
   onSetup: () => Promise<void>,
 )}
   <div class="flex items-start justify-between gap-4">
@@ -141,7 +156,7 @@
           <Spinner class="size-3.5" /> Checking…
         </p>
       {:else if state === "downloading"}
-        {@const pct = progressPercent(progress)}
+        {const pct = $derived(progressPercent(progress))}
         <p class="text-muted-foreground mt-1 text-xs">{downloadProgressText(progress)}</p>
         <div class="setup-progress">
           {#if pct !== undefined}
@@ -155,6 +170,14 @@
       {:else if state === "installed"}
         <p class="text-muted-foreground mt-1 inline-flex items-center gap-1.5 text-xs">
           <HugeiconsIcon icon={Tick02Icon} class="size-3.5" /> Installed
+        </p>
+      {:else if state === "outdated"}
+        <p class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+          Update required{installedVersion ? ` (have ${installedVersion}` : ""}{minVersion
+            ? `${installedVersion ? ", " : " ("}need ${minVersion}+)`
+            : installedVersion
+              ? ")"
+              : ""}
         </p>
       {:else if state === "error"}
         <p class="text-destructive mt-1 text-xs break-words">{error}</p>
@@ -182,7 +205,7 @@
         disabled={state === "checking"}
       >
         <HugeiconsIcon icon={Download} />
-        {state === "error" ? "Retry" : actionLabel}
+        {state === "error" ? "Retry" : state === "outdated" ? updateLabel : setupLabel}
       </Button>
     {/if}
   </div>
@@ -190,10 +213,10 @@
 
 {#if dismissed}
   <div class="flex min-h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
-    <p class="text-sm font-medium">Setup required</p>
+    <p class="text-sm font-medium">{hasOutdated ? "Update required" : "Setup required"}</p>
     <p class="text-muted-foreground max-w-sm text-xs leading-relaxed">
-      Grabbr needs FFmpeg and yt-dlp before it can download. Close this window to quit, or finish
-      setup now.
+      Grabbr needs up-to-date FFmpeg and yt-dlp binaries before it can download. Close this window
+      to quit, or finish setup now.
     </p>
     <Button
       variant="outline"
@@ -214,10 +237,14 @@
   >
     <DialogContent class="sm:max-w-md" showCloseButton={false}>
       <DialogHeader>
-        <DialogTitle>Welcome to Grabbr</DialogTitle>
+        <DialogTitle>{hasOutdated ? "Update required" : "Welcome to Grabbr"}</DialogTitle>
         <DialogDescription class="text-xs leading-relaxed">
-          Grabbr needs two free tools installed before you can download anything. Each is downloaded
-          once and stored locally on this device.
+          {#if hasOutdated}
+            This version of Grabbr requires newer FFmpeg or yt-dlp binaries before you can continue.
+          {:else}
+            Grabbr needs two free tools installed before you can download anything. Each is
+            downloaded once and stored locally on this device.
+          {/if}
         </DialogDescription>
       </DialogHeader>
 
@@ -226,9 +253,12 @@
           "FFmpeg",
           "Merges and converts audio/video. Includes ffprobe.",
           ffmpegState,
+          ffmpegVersion,
+          ffmpegMinVersion,
           ffmpegProgress,
           ffmpegError,
           "Setup FFmpeg",
+          "Update FFmpeg",
           setupFfmpeg,
         )}
 
@@ -236,9 +266,12 @@
           "yt-dlp",
           "Fetches media from YouTube and Instagram.",
           ytDlpState,
+          ytDlpVersion,
+          ytDlpMinVersion,
           ytDlpProgress,
           ytDlpError,
           "Setup yt-dlp",
+          "Update yt-dlp",
           setupYtDlp,
         )}
       </div>
@@ -258,6 +291,7 @@
     margin-top: 6px;
     overflow: hidden;
   }
+
   :global(.dark) .setup-progress {
     background: rgb(255 255 255 / 0.12);
   }

@@ -28,9 +28,9 @@
       <span class="text-foreground font-medium">Custom</span>.
     </p>
   {/if}
-  <div class="space-y-3" class:opacity-50={hasCustomArgs} class:pointer-events-none={hasCustomArgs}>
+  <div class={["space-y-3", hasCustomArgs && "pointer-events-none opacity-50"]}>
     <div class="flex items-start justify-between gap-4">
-      <div class="min-w-0 space-y-0.5" class:opacity-50={!isVideoCustom}>
+      <div class={["min-w-0 space-y-0.5", !isVideoCustom && "opacity-50"]}>
         <div class="text-sm font-medium">Enable</div>
         <p class="text-destructive text-xs leading-relaxed">
           On low-end specs, keep this disabled and use an online converter instead.

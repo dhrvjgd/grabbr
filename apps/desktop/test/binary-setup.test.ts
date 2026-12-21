@@ -21,8 +21,17 @@ const writeFakeBinary = (dir: string, name: string, label: string, exitCode = 0)
   return file;
 };
 
-const makeLayer = (binDir: string, urls: { ytDlpUrl?: string; ffmpegUrl?: string } = {}) =>
-  BinarySetup.makeLayer({ binDir, ...urls }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
+const makeLayer = (
+  binDir: string,
+  options: {
+    ytDlpUrl?: string;
+    ffmpegUrl?: string;
+    minVersions?: {
+      readonly ytDlp: string | null;
+      readonly ffmpeg: { readonly release: string | null; readonly gitDate: string | null };
+    };
+  } = {},
+) => BinarySetup.makeLayer({ binDir, ...options }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
 
 const serveBytes = (bytes: Uint8Array<ArrayBuffer>) => {
   const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
@@ -59,7 +68,7 @@ describe("BinarySetup", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    expect(status).toEqual({ ffmpeg: false, ytDlp: false });
+    expect(status).toMatchObject({ ffmpeg: false, ytDlp: false });
   });
 
   test("detects working binaries and rejects broken ones", async () => {
@@ -75,7 +84,7 @@ describe("BinarySetup", () => {
         return yield* setup.getStatus;
       }).pipe(Effect.provide(layer)),
     );
-    expect(status).toEqual({ ffmpeg: true, ytDlp: true });
+    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
 
     writeFakeBinary(binDir, "yt-dlp", "yt-dlp", 1);
     const brokenStatus = await Effect.runPromise(
@@ -84,7 +93,7 @@ describe("BinarySetup", () => {
         return yield* setup.getStatus;
       }).pipe(Effect.provide(layer)),
     );
-    expect(brokenStatus).toEqual({ ffmpeg: true, ytDlp: false });
+    expect(brokenStatus).toMatchObject({ ffmpeg: true, ytDlp: false });
   });
 
   test("setupYtDlp downloads, installs and verifies yt-dlp", async () => {
@@ -243,7 +252,7 @@ describe("BinarySetup", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    expect(status).toEqual({ ffmpeg: true, ytDlp: true });
+    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
   });
 
   test("parseSha256Sums parses checksum manifests and ignores comments", () => {
@@ -323,6 +332,44 @@ describe("BinarySetup", () => {
     const status = await Effect.runPromise(
       BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
     );
-    expect(status).toEqual({ ffmpeg: true, ytDlp: true });
+    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+  });
+
+  test("marks outdated binaries and rejects outdated downloads when minVersions are set", async () => {
+    const binDir = join(makeTempDir(), "bin");
+    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 7.0.1");
+    writeFakeBinary(binDir, "ffprobe", "ffprobe version 7.0.1");
+    writeFakeBinary(binDir, "yt-dlp", "2025.01.01");
+
+    const { server, url } = serveBytes(new TextEncoder().encode("#!/bin/sh\necho 2025.01.01\n"));
+    servers.push(server);
+
+    const layer = makeLayer(binDir, {
+      ytDlpUrl: url,
+      minVersions: {
+        ytDlp: "2026.01.01",
+        ffmpeg: { release: "7.1", gitDate: null },
+      },
+    });
+
+    const status = await Effect.runPromise(
+      BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+    );
+    expect(status.ffmpeg).toBe(false);
+    expect(status.ffmpegOutdated).toBe(true);
+    expect(status.ytDlp).toBe(false);
+    expect(status.ytDlpOutdated).toBe(true);
+    expect(status.ffmpegMinVersion).toBe("7.1");
+    expect(status.ytDlpMinVersion).toBe("2026.01.01");
+
+    const version = await Effect.runPromise(
+      BinarySetup.use((setup) => setup.getFfmpegVersion).pipe(Effect.provide(layer)),
+    );
+    expect(version).toBe("7.0.1");
+
+    const downloadExit = await Effect.runPromiseExit(
+      BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(layer)),
+    );
+    expect(downloadExit._tag).toBe("Failure");
   });
 });

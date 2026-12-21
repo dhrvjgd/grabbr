@@ -24,7 +24,7 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="font-medium" class:opacity-50={isBest}>Quality</div>
+  <div class={["font-medium", isBest && "opacity-50"]}>Quality</div>
   <ToggleGroup
     type="single"
     spacing={1}
