@@ -72,6 +72,7 @@ export class DesktopBridgeError extends Schema.TaggedError<DesktopBridgeError>()
   "DesktopBridgeError",
   {
     operation: Schema.String,
-    cause: Schema.Defect(),
+    message: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
   },
 ) {}

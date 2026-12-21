@@ -32,7 +32,12 @@
   import { registerListeners } from "#lib/listeners";
   import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
-  import { updateState } from "#lib/update-state.svelte";
+  import {
+    applyFetchedBinaryUpdateState,
+    getBinaryUpdateStateRevision,
+    isAnyBinaryUpdating,
+    updatingBinaryLabel,
+  } from "#lib/update-state.svelte";
 
   onMount(() => {
     const preventContextMenu = (event: MouseEvent) => {
@@ -47,7 +52,7 @@
     };
     document.addEventListener("contextmenu", preventContextMenu);
     const onPasteGo = (event: KeyboardEvent) => {
-      if (updateState.ytdlp || !binariesReady || preferences.loading) return;
+      if (isAnyBinaryUpdating() || !binariesReady || preferences.loading) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
       const target = event.target;
       const isEditable =
@@ -66,6 +71,13 @@
     };
     document.addEventListener("keydown", onPasteGo);
     const unregisterListeners = registerListeners();
+    const rev = getBinaryUpdateStateRevision();
+    void rpc.request
+      .getBinaryUpdateState()
+      .then((state) => {
+        applyFetchedBinaryUpdateState(state, rev);
+      })
+      .catch(() => undefined);
     const restoredItems = loadPersistedDownloads();
     if (restoredItems.length > 0 && downloads.items.length === 0) {
       downloads.items = restoredItems;
@@ -125,7 +137,7 @@
   let dragDepth = 0;
 
   const submitCandidate = (candidate: string) => {
-    if (updateState.ytdlp || !binariesReady || preferences.loading) return;
+    if (isAnyBinaryUpdating() || !binariesReady || preferences.loading) return;
     const trimmed = candidate.trim();
     if (!trimmed) return;
     if (!isValidUrl(trimmed)) {
@@ -138,7 +150,7 @@
 
   const onDragEnter = (event: DragEvent) => {
     event.preventDefault();
-    if (updateState.ytdlp) return;
+    if (isAnyBinaryUpdating()) return;
     dragDepth += 1;
     dragActive = true;
   };
@@ -155,7 +167,7 @@
     event.preventDefault();
     dragDepth = 0;
     dragActive = false;
-    if (updateState.ytdlp) return;
+    if (isAnyBinaryUpdating()) return;
     const types = event.dataTransfer;
     const uriList = types?.getData("text/uri-list")?.trim();
     const uri = uriList?.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
@@ -163,7 +175,13 @@
   };
 
   const addDownload = async (input?: string) => {
-    if (updateState.ytdlp) return;
+    if (isAnyBinaryUpdating()) {
+      const label = updatingBinaryLabel();
+      toast.info(`${label ?? "A tool"} is updating`, {
+        description: "Try again when the update finishes.",
+      });
+      return;
+    }
     try {
       const rawUrl = (input ?? url).trim();
       if (!isValidUrl(rawUrl)) {
@@ -234,7 +252,7 @@
       ondragleave={onDragLeave}
       ondrop={onDrop}
     >
-      {#if dragActive && !updateState.ytdlp}
+      {#if dragActive && !isAnyBinaryUpdating()}
         <div
           class="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px]"
         >
@@ -248,7 +266,7 @@
       <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-28">
         <div class="flex items-center gap-2">
           <div class="min-w-0 flex-1">
-            <InputUrl bind:url onSubmit={addDownload} disabled={updateState.ytdlp} />
+            <InputUrl bind:url onSubmit={addDownload} disabled={isAnyBinaryUpdating()} />
           </div>
           <ToggleGroup
             type="single"
@@ -283,13 +301,18 @@
           </ToggleGroup>
           <Button
             size="sm"
-            disabled={updateState.ytdlp || !isValidUrl(url.trim())}
+            disabled={isAnyBinaryUpdating() || !isValidUrl(url.trim())}
             onclick={() => addDownload()}
             class="px-3 text-xs"
           >
             Download
           </Button>
         </div>
+        {#if isAnyBinaryUpdating()}
+          <p class="text-muted-foreground text-xs">
+            Downloads are paused while {updatingBinaryLabel()} updates.
+          </p>
+        {/if}
         <DownloadsList />
       </div>
       <OptionsPill bind:activeSection />

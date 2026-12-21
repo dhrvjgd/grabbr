@@ -27,7 +27,7 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class="font-medium" class:opacity-50={isBest}>Container</div>
+  <div class={["font-medium", isBest && "opacity-50"]}>Container</div>
   <ToggleGroup
     type="single"
     spacing={1}
@@ -46,7 +46,7 @@
       <Tooltip>
         <TooltipTrigger>
           {#snippet child({ props })}
-            {@const { tabindex: _tabindex, ...triggerProps } = props}
+            {const { tabindex: _tabindex, ...triggerProps } = $derived(props)}
             <span
               {...isBest ? triggerProps : props}
               class={isBest ? "inline-flex cursor-not-allowed" : "inline-flex"}

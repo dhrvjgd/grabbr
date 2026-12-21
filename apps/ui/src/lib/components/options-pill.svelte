@@ -151,8 +151,10 @@
   >
     <div
       bind:this={cardEl}
-      class="opt-card text-foreground w-[min(460px,calc(100vw-2rem))] rounded-2xl border border-black/10 bg-white/85 text-sm shadow-xl shadow-black/10 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/80 dark:shadow-2xl dark:shadow-black/50"
-      class:opt-open={cardOpen}
+      class={[
+        "opt-card text-foreground w-[min(460px,calc(100vw-2rem))] rounded-2xl border border-black/10 bg-white/85 text-sm shadow-xl shadow-black/10 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/80 dark:shadow-2xl dark:shadow-black/50",
+        cardOpen && "opt-open",
+      ]}
       aria-hidden={!cardOpen}
     >
       {#if activeSection === "audio"}
@@ -207,8 +209,10 @@
       {/each}
     </nav>
     <div
-      class="opt-label text-muted-foreground pointer-events-none text-xs font-medium tracking-wide whitespace-nowrap"
-      class:opt-label-open={cardOpen}
+      class={[
+        "opt-label text-muted-foreground pointer-events-none text-xs font-medium tracking-wide whitespace-nowrap",
+        cardOpen && "opt-label-open",
+      ]}
       aria-hidden={!cardOpen}
     >
       {activeLabel}

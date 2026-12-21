@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./binaries": "./src/binaries.ts",
     "./ffmpeg": "./src/ffmpeg.ts",
     "./ytdlp": "./src/ytdlp.ts",
     "./preferences": "./src/preferences.ts",
@@ -11,14 +12,13 @@
     "./utils": "./src/utils.ts"
   },
   "scripts": {
-    "check-types": "tsrs --noEmit",
+    "check-types": "bun check",
     "test": "bun test"
   },
   "dependencies": {
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@grabbr/config": "workspace:*",
-    "typescript": "catalog:"
+    "@grabbr/config": "workspace:*"
   }
 }

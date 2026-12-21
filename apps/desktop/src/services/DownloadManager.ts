@@ -120,8 +120,10 @@ export class DownloadManager extends Context.Service<
     readonly pauseDownload: (id: string) => Effect.Effect<void>;
     readonly resumeDownload: (id: string) => Effect.Effect<void>;
     readonly activeCount: Effect.Effect<number>;
-    readonly beginYtDlpUpdate: Effect.Effect<"started" | "downloads-active" | "already-updating">;
-    readonly endYtDlpUpdate: Effect.Effect<void>;
+    readonly beginBinaryUpdate: (
+      binary: "yt-dlp" | "ffmpeg",
+    ) => Effect.Effect<"started" | "downloads-active" | "already-updating">;
+    readonly endBinaryUpdate: Effect.Effect<void>;
   }
 >()("grabbr/desktop/DownloadManager") {
   static readonly makeLayer = (options?: {
@@ -154,7 +156,7 @@ export class DownloadManager extends Context.Service<
           string,
           { readonly url: string; readonly prefs: Preferences }
         >();
-        let ytdlpUpdateInProgress = false;
+        let binaryUpdateInProgress: "yt-dlp" | "ffmpeg" | null = null;
 
         const connectivityProbeUrl = (mediaUrl: string): string => {
           const hostname = new URL(mediaUrl).hostname.toLowerCase();
@@ -573,18 +575,19 @@ export class DownloadManager extends Context.Service<
 
           const started = yield* operationGate.withPermit(
             Effect.gen(function* () {
-              if (ytdlpUpdateInProgress) return false;
+              if (binaryUpdateInProgress !== null) return false;
               yield* FiberMap.run(activeDownloads, id, runDownload(id, normalizedUrl, prefs));
               return true;
             }),
           );
 
           if (!started) {
+            const label = binaryUpdateInProgress === "ffmpeg" ? "FFmpeg" : "yt-dlp";
             yield* events.publish({
               _tag: "DownloadError",
               id,
-              name: "yt-dlp is updating",
-              msg: "yt-dlp is being updated. Try again when the update finishes.",
+              name: `${label} is updating`,
+              msg: `${label} is being updated. Try again when the update finishes.`,
             });
           }
 
@@ -596,18 +599,19 @@ export class DownloadManager extends Context.Service<
           (size) => size + pausedJobs.size + pendingPauseJobs.size,
         );
 
-        const beginYtDlpUpdate = operationGate.withPermit(
-          Effect.gen(function* () {
-            if (ytdlpUpdateInProgress) return "already-updating" as const;
-            if ((yield* activeCount) > 0) return "downloads-active" as const;
-            ytdlpUpdateInProgress = true;
-            return "started" as const;
-          }),
-        );
+        const beginBinaryUpdate = (binary: "yt-dlp" | "ffmpeg") =>
+          operationGate.withPermit(
+            Effect.gen(function* () {
+              if (binaryUpdateInProgress !== null) return "already-updating" as const;
+              if ((yield* activeCount) > 0) return "downloads-active" as const;
+              binaryUpdateInProgress = binary;
+              return "started" as const;
+            }),
+          );
 
-        const endYtDlpUpdate = operationGate.withPermit(
+        const endBinaryUpdate = operationGate.withPermit(
           Effect.sync(() => {
-            ytdlpUpdateInProgress = false;
+            binaryUpdateInProgress = null;
           }),
         );
 
@@ -678,7 +682,7 @@ export class DownloadManager extends Context.Service<
           if (pausedJob) {
             yield* operationGate.withPermit(
               Effect.gen(function* () {
-                if (ytdlpUpdateInProgress || pausedJobs.get(id) !== pausedJob) return;
+                if (binaryUpdateInProgress !== null || pausedJobs.get(id) !== pausedJob) return;
                 pausedJobs.delete(id);
                 pausedIds.delete(id);
                 yield* FiberMap.run(
@@ -706,8 +710,8 @@ export class DownloadManager extends Context.Service<
           pauseDownload,
           resumeDownload,
           activeCount,
-          beginYtDlpUpdate,
-          endYtDlpUpdate,
+          beginBinaryUpdate,
+          endBinaryUpdate,
         });
       }),
     );

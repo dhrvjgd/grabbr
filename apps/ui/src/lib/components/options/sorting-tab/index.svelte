@@ -24,8 +24,8 @@
       <span class="text-foreground font-medium">Custom</span>.
     </p>
   {/if}
-  <div class="space-y-3" class:opacity-50={hasCustomArgs} class:pointer-events-none={hasCustomArgs}>
-    <p class="text-muted-foreground text-xs leading-relaxed" class:opacity-50={!isVideoCustom}>
+  <div class={["space-y-3", hasCustomArgs && "pointer-events-none opacity-50"]}>
+    <p class={["text-muted-foreground text-xs leading-relaxed", !isVideoCustom && "opacity-50"]}>
       Rank streams by codec, dynamic range, frame rate, or size without re-encoding. Leave any
       option on Auto to use yt-dlp defaults.
     </p>

@@ -32,7 +32,7 @@
 
 <div class="space-y-3">
   <div class="space-y-1.5">
-    <div class="text-sm font-medium" class:opacity-50={!active}>Dynamic Range</div>
+    <div class={["text-sm font-medium", !active && "opacity-50"]}>Dynamic Range</div>
     <ToggleGroup
       type="single"
       size="sm"
@@ -57,7 +57,7 @@
   </div>
 
   <div class="space-y-1.5">
-    <div class="text-sm font-medium" class:opacity-50={!active}>Max FPS</div>
+    <div class={["text-sm font-medium", !active && "opacity-50"]}>Max FPS</div>
     <ToggleGroup
       type="single"
       size="sm"
@@ -82,7 +82,7 @@
   </div>
 
   <div class="flex items-center justify-between gap-4">
-    <div class="min-w-0 space-y-0.5" class:opacity-50={!active}>
+    <div class={["min-w-0 space-y-0.5", !active && "opacity-50"]}>
       <div class="text-sm font-medium">Prefer Smaller Files</div>
       <p class="text-muted-foreground text-xs">Favors smallest file size and bitrate</p>
     </div>

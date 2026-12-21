@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 import { validateExternalHttpUrl } from "@grabbr/shared/url";
 import { Context, Effect, Layer } from "effect";
 import { Updater, type UpdateStatusType } from "electrobun/main/updater";
@@ -54,11 +56,21 @@ export class DesktopBridge extends Context.Service<
         }),
 
       showItemInFolder: (filePath) =>
-        Effect.try({
-          try: () => {
-            Utils.showItemInFolder(filePath);
-          },
-          catch: (cause) => new DesktopBridgeError({ operation: "showItemInFolder", cause }),
+        Effect.suspend(() => {
+          if (!existsSync(filePath)) {
+            return Effect.fail(
+              new DesktopBridgeError({
+                operation: "showItemInFolder",
+                message: "File was moved or deleted",
+              }),
+            );
+          }
+          return Effect.try({
+            try: () => {
+              Utils.showItemInFolder(filePath);
+            },
+            catch: (cause) => new DesktopBridgeError({ operation: "showItemInFolder", cause }),
+          });
         }),
 
       openExternalUrl: (url) =>
@@ -70,7 +82,16 @@ export class DesktopBridge extends Context.Service<
         }),
 
       applyUpdate: Effect.tryPromise({
-        try: () => Updater.applyUpdate(),
+        try: async () => {
+          try {
+            await Updater.applyUpdate();
+          } catch (error) {
+            if (error instanceof Error && error.message === "The updater has been shut down") {
+              return;
+            }
+            throw error;
+          }
+        },
         catch: (cause) => new DesktopBridgeError({ operation: "applyUpdate", cause }),
       }),
 

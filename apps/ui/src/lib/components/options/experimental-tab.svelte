@@ -112,7 +112,7 @@
 </script>
 
 <div class="space-y-4">
-  <div class="space-y-1.5" class:opacity-50={customArgsActive}>
+  <div class={["space-y-1.5", customArgsActive && "opacity-50"]}>
     <div class="space-y-0.5">
       <div class="font-medium">YouTube Player Client</div>
       <p class="text-muted-foreground text-xs leading-relaxed">
@@ -136,7 +136,7 @@
       {/each}
     </ToggleGroup>
   </div>
-  <div class="space-y-2" class:opacity-50={customArgsActive}>
+  <div class={["space-y-2", customArgsActive && "opacity-50"]}>
     <div class="space-y-0.5">
       <div class="font-medium">Custom Cookies</div>
       <p class="text-muted-foreground text-xs leading-relaxed">

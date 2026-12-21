@@ -2,6 +2,13 @@ import { describe, expect, test } from "bun:test";
 
 import { Effect, Schema } from "effect";
 
+import {
+  compareNumericVersion,
+  isFfmpegVersionSatisfied,
+  isYtDlpVersionSatisfied,
+  parseFfmpegVersion,
+  parseYtDlpVersion,
+} from "../src/binaries";
 import { FFmpegEncoderEnum } from "../src/ffmpeg";
 import {
   DefaultPreferences,
@@ -287,5 +294,55 @@ describe("Preferences schema and immutable path helpers", () => {
     expect(hasUnbalancedQuotes('--limit-rate "5M')).toBe(true);
     expect(hasUnbalancedQuotes("--limit-rate '5M")).toBe(true);
     expect(hasUnbalancedQuotes('--sub-langs "en.*"')).toBe(false);
+  });
+});
+
+describe("Binary version parsing and minimum checks", () => {
+  test("parses and compares yt-dlp versions", () => {
+    expect(parseYtDlpVersion("2026.12.01\n")).toBe("2026.12.01");
+    expect(parseYtDlpVersion("2026.12.01.230000")).toBe("2026.12.01.230000");
+    expect(compareNumericVersion("2026.12.01", "2026.12.01.1")).toBe(-1);
+    expect(compareNumericVersion("2026.12.02", "2026.12.01.230000")).toBe(1);
+    expect(isYtDlpVersionSatisfied("2026.06.01", null)).toBe(true);
+    expect(isYtDlpVersionSatisfied("2026.06.01", "2026.12.01")).toBe(false);
+    expect(isYtDlpVersionSatisfied("2026.12.01", "2026.12.01")).toBe(true);
+    expect(isYtDlpVersionSatisfied("unparseable", "2026.12.01")).toBe(true);
+  });
+
+  test("parses and checks release and git FFmpeg versions", () => {
+    expect(parseFfmpegVersion("ffmpeg version 7.1.1-1ubuntu1 Copyright")).toEqual({
+      label: "7.1.1",
+      kind: "release",
+      release: "7.1.1",
+    });
+    expect(parseFfmpegVersion("ffmpeg version N-123456-gabcdef0-20261215 Copyright")).toEqual({
+      label: "N-123456-gabcdef0-20261215",
+      kind: "git",
+      gitDate: "20261215",
+    });
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version 7.0.2", { release: "7.1", gitDate: null }),
+    ).toBe(false);
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version 7.1.0", { release: "7.1", gitDate: null }),
+    ).toBe(true);
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version N-123456-gabcdef0-20261201", {
+        release: "7.1",
+        gitDate: "20261215",
+      }),
+    ).toBe(false);
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version N-123456-gabcdef0-20261215", {
+        release: "7.1",
+        gitDate: "20261215",
+      }),
+    ).toBe(true);
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version N-123456-gabcdef0-20261201", {
+        release: "7.1",
+        gitDate: null,
+      }),
+    ).toBe(true);
   });
 });

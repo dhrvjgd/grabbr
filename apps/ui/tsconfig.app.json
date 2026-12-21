@@ -21,5 +21,6 @@
       "electrobun/updater-types": ["../desktop/.hutch/devkit/api/sdks/main/core/UpdaterTypes.ts"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"],
+  "exclude": ["src/**/*.test.ts"]
 }

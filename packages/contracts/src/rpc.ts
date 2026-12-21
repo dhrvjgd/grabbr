@@ -36,8 +36,20 @@ export const SetPreferenceParamsSchema = Schema.Struct({
 export const BinariesStatusSchema = Schema.Struct({
   ffmpeg: Schema.Boolean,
   ytDlp: Schema.Boolean,
+  ffmpegVersion: Schema.optional(Schema.String),
+  ytDlpVersion: Schema.optional(Schema.String),
+  ffmpegOutdated: Schema.optional(Schema.Boolean),
+  ytDlpOutdated: Schema.optional(Schema.Boolean),
+  ffmpegMinVersion: Schema.optional(Schema.String),
+  ytDlpMinVersion: Schema.optional(Schema.String),
 });
 export type BinariesStatus = typeof BinariesStatusSchema.Type;
+
+export const BinaryUpdateStateSchema = Schema.Struct({
+  ytDlp: Schema.Literals(["idle", "checking", "updating"]),
+  ffmpeg: Schema.Literals(["idle", "updating"]),
+});
+export type BinaryUpdateState = typeof BinaryUpdateStateSchema.Type;
 
 export const BinarySetupProgressPayloadSchema = Schema.Struct({
   binary: Schema.Literals(["ffmpeg", "yt-dlp"]),
@@ -52,6 +64,11 @@ export const YtdlpUpdateResultSchema = Schema.Struct({
   version: Schema.String,
 });
 export type YtdlpUpdateResult = typeof YtdlpUpdateResultSchema.Type;
+
+export const FfmpegUpdateResultSchema = Schema.Struct({
+  version: Schema.String,
+});
+export type FfmpegUpdateResult = typeof FfmpegUpdateResultSchema.Type;
 
 export const DownloadInitPayloadSchema = Schema.Struct({
   id: Schema.String,
@@ -179,6 +196,18 @@ export type AppRPC = {
         params: void;
         response: string;
       };
+      ffmpegUpdate: {
+        params: void;
+        response: FfmpegUpdateResult;
+      };
+      ffmpegVersion: {
+        params: void;
+        response: string;
+      };
+      getBinaryUpdateState: {
+        params: void;
+        response: BinaryUpdateState;
+      };
 
       getBinariesStatus: {
         params: void;
@@ -199,6 +228,7 @@ export type AppRPC = {
       updateStatus: UpdateStatusType;
 
       binarySetupProgress: BinarySetupProgressPayload;
+      binaryUpdateState: BinaryUpdateState;
 
       downloadInit: DownloadInitPayload;
       downloadStart: DownloadStartPayload;

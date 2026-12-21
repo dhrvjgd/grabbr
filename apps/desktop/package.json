@@ -9,7 +9,7 @@
     "build": "hutch electrobun build --env=stable",
     "build:canary": "hutch electrobun build --env=canary",
     "start": "hutch electrobun dev",
-    "check-types": "tsrs --noEmit",
+    "check-types": "bun check",
     "test": "bun test",
     "test:cross-platform": "bun test test/bun-child-process-spawner.test.ts test/download-and-ytdlp.test.ts test/preferences-repository.test.ts test/single-instance-and-resolver.test.ts test/system-encoders.test.ts test/ytdlp-args.test.ts",
     "clean": "rm -rf .cottontail-tmp .hutch build dist artifacts"
@@ -21,9 +21,8 @@
   },
   "devDependencies": {
     "@grabbr/config": "workspace:*",
-    "@types/bun": "^1.5.0",
+    "@types/bun": "catalog:",
     "electrobun": "^2.0.8",
-    "resedit-cli": "^3.1.1",
-    "typescript": "catalog:"
+    "resedit-cli": "^3.1.1"
   }
 }
