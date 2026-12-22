@@ -5,55 +5,57 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: oklch(0.986 0.002 90);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.145 0 0);
-  --primary-foreground: oklch(0.986 0 0);
-  --secondary: oklch(0.95 0.003 90);
-  --secondary-foreground: oklch(0.145 0 0);
-  --muted: oklch(0.95 0.003 90);
-  --muted-foreground: oklch(0.48 0 0);
-  --accent: oklch(0.95 0.003 90);
-  --accent-foreground: oklch(0.145 0 0);
-  --brand: oklch(0.555 0.163 48.998);
-  --brand-foreground: oklch(0.987 0.022 95.277);
+  --background: oklch(0.952 0.011 92);
+  --foreground: oklch(0.185 0.006 92);
+  --card: oklch(0.984 0.005 92);
+  --card-foreground: oklch(0.185 0.006 92);
+  --popover: oklch(0.984 0.005 92);
+  --popover-foreground: oklch(0.185 0.006 92);
+  --primary: oklch(0.185 0.006 92);
+  --primary-foreground: oklch(0.952 0.011 92);
+  --secondary: oklch(0.905 0.01 92);
+  --secondary-foreground: oklch(0.185 0.006 92);
+  --muted: oklch(0.905 0.01 92);
+  --muted-foreground: oklch(0.46 0.008 92);
+  --accent: oklch(0.905 0.01 92);
+  --accent-foreground: oklch(0.185 0.006 92);
+  --brand: oklch(0.815 0.165 130);
+  --brand-foreground: oklch(0.2 0.03 130);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.145 0 0 / 10%);
-  --input: oklch(0.145 0 0 / 14%);
-  --ring: oklch(0.555 0.163 48.998);
-  --radius: 0.75rem;
+  --border: oklch(0.185 0.006 92 / 14%);
+  --input: oklch(0.185 0.006 92 / 20%);
+  --ring: oklch(0.52 0.13 130);
+  --radius: 0.25rem;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 .dark {
-  --background: oklch(0.115 0 0);
-  --foreground: oklch(0.96 0 0);
-  --card: oklch(0.155 0 0);
-  --card-foreground: oklch(0.96 0 0);
-  --popover: oklch(0.165 0 0);
-  --popover-foreground: oklch(0.96 0 0);
-  --primary: oklch(0.96 0 0);
-  --primary-foreground: oklch(0.115 0 0);
-  --secondary: oklch(0.195 0 0);
-  --secondary-foreground: oklch(0.96 0 0);
-  --muted: oklch(0.195 0 0);
-  --muted-foreground: oklch(0.62 0 0);
-  --accent: oklch(0.195 0 0);
-  --accent-foreground: oklch(0.96 0 0);
-  --brand: oklch(0.75 0.175 65);
-  --brand-foreground: oklch(0.16 0.02 48);
+  --background: oklch(0.135 0.004 92);
+  --foreground: oklch(0.942 0.01 92);
+  --card: oklch(0.185 0.004 92);
+  --card-foreground: oklch(0.942 0.01 92);
+  --popover: oklch(0.2 0.004 92);
+  --popover-foreground: oklch(0.942 0.01 92);
+  --primary: oklch(0.942 0.01 92);
+  --primary-foreground: oklch(0.135 0.004 92);
+  --secondary: oklch(0.24 0.005 92);
+  --secondary-foreground: oklch(0.942 0.01 92);
+  --muted: oklch(0.225 0.005 92);
+  --muted-foreground: oklch(0.68 0.008 92);
+  --accent: oklch(0.24 0.005 92);
+  --accent-foreground: oklch(0.942 0.01 92);
+  --brand: oklch(0.855 0.175 130);
+  --brand-foreground: oklch(0.18 0.03 130);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 9%);
-  --input: oklch(1 0 0 / 14%);
-  --ring: oklch(0.75 0.175 65);
+  --border: oklch(0.942 0.01 92 / 12%);
+  --input: oklch(0.942 0.01 92 / 18%);
+  --ring: oklch(0.855 0.175 130);
 }
 
 @theme inline {
   --font-sans: "Instrument Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-heading: "Instrument Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-heading: "Geist Mono Variable", ui-monospace, monospace;
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
   --color-ring: var(--ring);
   --color-input: var(--input);
@@ -82,6 +84,11 @@
   --radius-2xl: calc(var(--radius) * 1.8);
 }
 
+@theme {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -90,11 +97,43 @@
     @apply scroll-smooth font-sans antialiased;
   }
   body {
-    @apply bg-background text-foreground selection:bg-brand/25 selection:text-foreground min-h-dvh;
+    @apply bg-background text-foreground selection:bg-brand selection:text-brand-foreground min-h-dvh;
   }
   button:not(:disabled),
   a[href],
   [role="button"] {
     cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Theme toggle circle reveal (View Transitions). The new theme snapshot
+   is clipped to an expanding circle from the toggle; see site-header. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hover-lift {
+    transition:
+      transform 220ms var(--ease-out),
+      border-color 220ms ease,
+      background-color 220ms ease;
+  }
+  .hover-lift:hover {
+    transform: translateY(-3px);
   }
 }

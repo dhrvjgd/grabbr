@@ -28,9 +28,9 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     arch: "arm64",
     archLabel: "Apple Silicon",
     shortLabel: "Apple Silicon",
-    filename: "macos-arm64-Grabbr.dmg",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/macos-arm64-Grabbr.dmg`,
-    size: "34.4 MB",
+    filename: "Grabbr-mac-arm64.dmg",
+    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-mac-arm64.dmg`,
+    size: "—",
     formatLabel: ".dmg",
     requirement: "macOS 13 or newer",
     installHint: "Open the disk image and drag Grabbr into Applications.",
@@ -42,9 +42,9 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     arch: "x64",
     archLabel: "Intel",
     shortLabel: "Intel",
-    filename: "macos-x64-Grabbr.dmg",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/macos-x64-Grabbr.dmg`,
-    size: "37.6 MB",
+    filename: "Grabbr-mac-x64.dmg",
+    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-mac-x64.dmg`,
+    size: "—",
     formatLabel: ".dmg",
     requirement: "macOS 13 or newer",
     installHint: "Open the disk image and drag Grabbr into Applications.",
@@ -56,12 +56,12 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     arch: "x64",
     archLabel: "64-bit",
     shortLabel: "64-bit",
-    filename: "win-x64-Grabbr-Setup.zip",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/win-x64-Grabbr-Setup.zip`,
-    size: "48.2 MB",
-    formatLabel: ".zip",
+    filename: "Grabbr-win-x64-setup.exe",
+    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-win-x64-setup.exe`,
+    size: "—",
+    formatLabel: ".exe",
     requirement: "Windows 10 or 11",
-    installHint: "Unzip the download and run the Grabbr installer.",
+    installHint: "Run the installer to install Grabbr.",
   },
   {
     id: "linux-x64",
@@ -70,12 +70,12 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     arch: "x64",
     archLabel: "64-bit",
     shortLabel: "64-bit",
-    filename: "linux-x64-Grabbr-Setup.tar.gz",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/linux-x64-Grabbr-Setup.tar.gz`,
-    size: "52.2 MB",
-    formatLabel: ".tar.gz",
+    filename: "Grabbr-linux-x86_64.AppImage",
+    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-linux-x86_64.AppImage`,
+    size: "—",
+    formatLabel: ".AppImage",
     requirement: "64-bit Linux",
-    installHint: "Extract the archive and run the installer.",
+    installHint: "Make the AppImage executable and run it, or install the .deb instead.",
   },
   {
     id: "linux-arm64",
@@ -84,12 +84,12 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     arch: "arm64",
     archLabel: "ARM64",
     shortLabel: "ARM64",
-    filename: "linux-arm64-Grabbr-Setup.tar.gz",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/linux-arm64-Grabbr-Setup.tar.gz`,
-    size: "51.1 MB",
-    formatLabel: ".tar.gz",
+    filename: "Grabbr-linux-arm64.AppImage",
+    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-linux-arm64.AppImage`,
+    size: "—",
+    formatLabel: ".AppImage",
     requirement: "ARM64 Linux",
-    installHint: "Extract the archive and run the installer.",
+    installHint: "Make the AppImage executable and run it, or install the .deb instead.",
   },
 ] as const;
 
@@ -129,28 +129,38 @@ const ASSET_MATCHERS: ReadonlyArray<{
 }> = [
   {
     id: "macos-arm64",
-    matches: (n) => n.includes("macos") && (n.includes("arm64") || n.includes("aarch64")),
+    matches: (n) =>
+      n.endsWith(".dmg") &&
+      (n.includes("mac") || n.includes("darwin")) &&
+      (n.includes("arm64") || n.includes("aarch64")),
   },
   {
     id: "macos-x64",
     matches: (n) =>
-      n.includes("macos") && (n.includes("x64") || n.includes("intel")) && !n.includes("arm64"),
+      n.endsWith(".dmg") &&
+      (n.includes("mac") || n.includes("darwin")) &&
+      (n.includes("x64") || n.includes("intel") || n.includes("x86_64")) &&
+      !n.includes("arm64"),
   },
   {
     id: "windows-x64",
-    matches: (n) => n.includes("win") && !n.includes("arm"),
+    matches: (n) => n.endsWith(".exe") && n.includes("win") && !n.includes("arm"),
   },
   {
     id: "linux-x64",
     matches: (n) =>
+      n.endsWith(".appimage") &&
       n.includes("linux") &&
-      (n.includes("x64") || n.includes("amd64")) &&
+      (n.includes("x64") || n.includes("amd64") || n.includes("x86_64")) &&
       !n.includes("arm64") &&
       !n.includes("aarch64"),
   },
   {
     id: "linux-arm64",
-    matches: (n) => n.includes("linux") && (n.includes("arm64") || n.includes("aarch64")),
+    matches: (n) =>
+      n.endsWith(".appimage") &&
+      n.includes("linux") &&
+      (n.includes("arm64") || n.includes("aarch64")),
   },
 ];
 

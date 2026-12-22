@@ -1,7 +1,5 @@
 import type { PreferenceMap, Preferences } from "@grabbr/shared/preferences";
 import { Schema } from "effect";
-import type { RPCSchema } from "electrobun/rpc";
-import type { UpdateStatusType } from "electrobun/updater-types";
 
 export const StartDownloadParamsSchema = Schema.Struct({
   url: Schema.String,
@@ -42,6 +40,10 @@ export const BinariesStatusSchema = Schema.Struct({
   ytDlpOutdated: Schema.optional(Schema.Boolean),
   ffmpegMinVersion: Schema.optional(Schema.String),
   ytDlpMinVersion: Schema.optional(Schema.String),
+  ffmpegSource: Schema.optional(Schema.Literals(["managed", "system"])),
+  ytDlpSource: Schema.optional(Schema.Literals(["managed", "system"])),
+  systemFfmpegAvailable: Schema.optional(Schema.Boolean),
+  managedBinariesSizeBytes: Schema.optional(Schema.Number),
 });
 export type BinariesStatus = typeof BinariesStatusSchema.Type;
 
@@ -130,115 +132,137 @@ export const DownloadCancelPayloadSchema = Schema.Struct({
 });
 export type DownloadCancelPayload = typeof DownloadCancelPayloadSchema.Type;
 
-export type AppRPC = {
-  bun: RPCSchema<{
-    requests: {
-      applyUpdate: {
-        params: void;
-        response: void;
-      };
+export type UpdateStatus = "update-available" | "download-complete" | "error";
 
-      startDownload: {
-        params: StartDownloadParams;
-        response: string;
-      };
-      cancelDownload: {
-        params: CancelDownloadParams;
-        response: void;
-      };
-      pauseDownload: {
-        params: CancelDownloadParams;
-        response: void;
-      };
-      resumeDownload: {
-        params: CancelDownloadParams;
-        response: void;
-      };
+export interface AppRequests {
+  applyUpdate: {
+    params: void;
+    response: void;
+  };
 
-      selectFolder: {
-        params: void;
-        response: string | null;
-      };
-      selectFile: {
-        params: SelectFileParams;
-        response: string | null;
-      };
-      showItemInFolder: {
-        params: ShowItemInFolderParams;
-        response: void;
-      };
-      openExternalUrl: {
-        params: OpenExternalUrlParams;
-        response: void;
-      };
+  startDownload: {
+    params: StartDownloadParams;
+    response: string;
+  };
+  cancelDownload: {
+    params: CancelDownloadParams;
+    response: void;
+  };
+  pauseDownload: {
+    params: CancelDownloadParams;
+    response: void;
+  };
+  resumeDownload: {
+    params: CancelDownloadParams;
+    response: void;
+  };
 
-      getPreferences: {
-        params: void;
-        response: Preferences;
-      };
-      setPreference: {
-        params: {
-          key: keyof PreferenceMap;
-          value: PreferenceMap[keyof PreferenceMap];
-        };
-        response: void;
-      };
-      clearPreferences: {
-        params: void;
-        response: void;
-      };
+  selectFolder: {
+    params: void;
+    response: string | null;
+  };
+  selectFile: {
+    params: SelectFileParams;
+    response: string | null;
+  };
+  showItemInFolder: {
+    params: ShowItemInFolderParams;
+    response: void;
+  };
+  openExternalUrl: {
+    params: OpenExternalUrlParams;
+    response: void;
+  };
 
-      ytdlpUpdate: {
-        params: void;
-        response: YtdlpUpdateResult;
-      };
-      ytdlpVersion: {
-        params: void;
-        response: string;
-      };
-      ffmpegUpdate: {
-        params: void;
-        response: FfmpegUpdateResult;
-      };
-      ffmpegVersion: {
-        params: void;
-        response: string;
-      };
-      getBinaryUpdateState: {
-        params: void;
-        response: BinaryUpdateState;
-      };
-
-      getBinariesStatus: {
-        params: void;
-        response: BinariesStatus;
-      };
-      setupFfmpeg: {
-        params: void;
-        response: void;
-      };
-      setupYtdlp: {
-        params: void;
-        response: void;
-      };
+  getPreferences: {
+    params: void;
+    response: Preferences;
+  };
+  setPreference: {
+    params: {
+      key: keyof PreferenceMap;
+      value: PreferenceMap[keyof PreferenceMap];
     };
-  }>;
-  webview: RPCSchema<{
-    messages: {
-      updateStatus: UpdateStatusType;
+    response: void;
+  };
+  clearPreferences: {
+    params: void;
+    response: void;
+  };
 
-      binarySetupProgress: BinarySetupProgressPayload;
-      binaryUpdateState: BinaryUpdateState;
+  ytdlpUpdate: {
+    params: void;
+    response: YtdlpUpdateResult;
+  };
+  ytdlpVersion: {
+    params: void;
+    response: string;
+  };
+  ffmpegUpdate: {
+    params: void;
+    response: FfmpegUpdateResult;
+  };
+  ffmpegVersion: {
+    params: void;
+    response: string;
+  };
+  useSystemFfmpeg: {
+    params: void;
+    response: BinariesStatus;
+  };
+  removeDownloadedBinaries: {
+    params: void;
+    response: BinariesStatus;
+  };
+  getBinaryUpdateState: {
+    params: void;
+    response: BinaryUpdateState;
+  };
 
-      downloadInit: DownloadInitPayload;
-      downloadStart: DownloadStartPayload;
-      downloadProgress: DownloadProgressPayload;
-      downloadStage: DownloadStagePayload;
-      downloadPaused: DownloadPausedPayload;
-      downloadResumed: DownloadResumedPayload;
-      downloadComplete: DownloadCompletePayload;
-      downloadError: DownloadErrorPayload;
-      downloadCancel: DownloadCancelPayload;
-    };
-  }>;
+  getBinariesStatus: {
+    params: void;
+    response: BinariesStatus;
+  };
+  setupFfmpeg: {
+    params: void;
+    response: void;
+  };
+  setupYtdlp: {
+    params: void;
+    response: void;
+  };
+}
+
+export interface AppEvents {
+  updateStatus: UpdateStatus;
+
+  binarySetupProgress: BinarySetupProgressPayload;
+  binaryUpdateState: BinaryUpdateState;
+
+  downloadInit: DownloadInitPayload;
+  downloadStart: DownloadStartPayload;
+  downloadProgress: DownloadProgressPayload;
+  downloadStage: DownloadStagePayload;
+  downloadPaused: DownloadPausedPayload;
+  downloadResumed: DownloadResumedPayload;
+  downloadComplete: DownloadCompletePayload;
+  downloadError: DownloadErrorPayload;
+  downloadCancel: DownloadCancelPayload;
+}
+
+export { EVENT_NAMES, eventChannel, REQUEST_NAMES, requestChannel } from "./channels";
+export type { EventName, RequestName } from "./channels";
+
+export type AppRequestClient = {
+  readonly [K in keyof AppRequests]: AppRequests[K]["params"] extends void
+    ? () => Promise<AppRequests[K]["response"]>
+    : (params: AppRequests[K]["params"]) => Promise<AppRequests[K]["response"]>;
 };
+
+export interface DesktopApi {
+  readonly request: AppRequestClient;
+  readonly on: <K extends keyof AppEvents>(
+    event: K,
+    listener: (payload: AppEvents[K]) => void,
+  ) => () => void;
+}

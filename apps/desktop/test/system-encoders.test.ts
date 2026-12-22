@@ -15,7 +15,7 @@ import {
   parseWindowsVendorIds,
   readLinuxSysfsVendorIds,
   SystemEncoders,
-} from "../src/services/SystemEncoders.ts";
+} from "../src/main/services/SystemEncoders.ts";
 
 describe("SystemEncoders", () => {
   const tempDirs: string[] = [];

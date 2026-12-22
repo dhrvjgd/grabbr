@@ -1,0 +1,49 @@
+export const REQUEST_NAMES = [
+  "applyUpdate",
+  "startDownload",
+  "cancelDownload",
+  "pauseDownload",
+  "resumeDownload",
+  "selectFolder",
+  "selectFile",
+  "showItemInFolder",
+  "openExternalUrl",
+  "getPreferences",
+  "setPreference",
+  "clearPreferences",
+  "ytdlpUpdate",
+  "ytdlpVersion",
+  "ffmpegUpdate",
+  "ffmpegVersion",
+  "useSystemFfmpeg",
+  "removeDownloadedBinaries",
+  "getBinaryUpdateState",
+  "getBinariesStatus",
+  "setupFfmpeg",
+  "setupYtdlp",
+] as const;
+
+export type RequestName = (typeof REQUEST_NAMES)[number];
+
+export const EVENT_NAMES = [
+  "updateStatus",
+  "binarySetupProgress",
+  "binaryUpdateState",
+  "downloadInit",
+  "downloadStart",
+  "downloadProgress",
+  "downloadStage",
+  "downloadPaused",
+  "downloadResumed",
+  "downloadComplete",
+  "downloadError",
+  "downloadCancel",
+] as const;
+
+export type EventName = (typeof EVENT_NAMES)[number];
+
+export const requestChannel = <K extends RequestName>(name: K): `grabbr:request:${K}` =>
+  `grabbr:request:${name}`;
+
+export const eventChannel = <K extends EventName>(name: K): `grabbr:event:${K}` =>
+  `grabbr:event:${name}`;

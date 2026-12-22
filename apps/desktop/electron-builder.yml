@@ -1,0 +1,47 @@
+appId: com.grabbr.app
+productName: Grabbr
+directories:
+  buildResources: build
+files:
+  - "!src/*"
+  - "!test/*"
+  - "!electron.vite.config.{js,ts,mjs,cjs}"
+  - "!{dev-app-update.yml,CHANGELOG.md,README.md}"
+  - "!{.env,.env.*}"
+  - "!{tsconfig.json,tsconfig.node.json,tsconfig.web.json,tsconfig.test.json}"
+  - "!test-preload.ts"
+asarUnpack:
+  - resources/**
+win:
+  executableName: grabbr
+  target:
+    - nsis
+nsis:
+  artifactName: ${productName}-${version}-win-${arch}-setup.${ext}
+  shortcutName: ${productName}
+  uninstallDisplayName: ${productName}
+  createDesktopShortcut: always
+mac:
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
+    - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
+  notarize: false
+dmg:
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+linux:
+  executableName: grabbr
+  target:
+    - AppImage
+    - deb
+  maintainer: dhrvjgd <dhrvjgd@users.noreply.github.com>
+  category: Utility
+appImage:
+  artifactName: ${productName}-${version}-linux-${arch}.${ext}
+deb:
+  artifactName: ${productName}-${version}-linux-${arch}.${ext}
+npmRebuild: false
+publish:
+  provider: github
+  owner: dhrvjgd
+  repo: grabbr

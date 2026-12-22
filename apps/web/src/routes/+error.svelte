@@ -11,29 +11,30 @@
 </script>
 
 <svelte:head>
-  <title>{status} — Grabbr</title>
+  <title>Grabbr</title>
 </svelte:head>
 
-<section
-  class="mx-auto flex min-h-[calc(100dvh-10rem)] w-full max-w-6xl items-center px-6 py-12 sm:px-10"
->
-  <div class="max-w-md">
-    <p class="text-muted-foreground inline-flex items-center gap-2 font-mono text-xs">
-      <span class="bg-brand size-1.5 rounded-full"></span>
+<section class="mx-auto flex w-full max-w-7xl items-center px-5 py-20 sm:px-10 sm:py-28">
+  <div class="max-w-xl">
+    <p class="text-muted-foreground flex items-center gap-2.5 font-mono text-[11px] tracking-[0.25em] uppercase">
+      Error {status}
+    </p>
+
+    <p class="mt-5 font-mono text-[clamp(4.5rem,14vw,8.5rem)] leading-none font-bold tracking-[-0.03em]" aria-hidden="true">
       {status}
     </p>
 
-    <h1 class="mt-4 text-[clamp(2.2rem,5vw,3.5rem)] leading-[1.0] font-medium tracking-[-0.04em]">
-      {isNotFound ? "Page not found." : "Something went wrong."}
+    <h1 class="mt-4 font-mono text-2xl font-bold tracking-tight uppercase sm:text-3xl">
+      {isNotFound ? "Page not found" : "Something went wrong"}
     </h1>
 
-    <p class="text-muted-foreground mt-4 text-sm leading-relaxed">
+    <p class="text-muted-foreground mt-4 leading-relaxed">
       {isNotFound
-        ? "That link doesn't lead anywhere on this site."
+        ? "That link does not lead anywhere on this site."
         : (page.error?.message ?? "An unexpected error occurred.")}
     </p>
 
-    <div class="mt-8 flex items-center gap-3">
+    <div class="mt-9 flex flex-wrap items-center gap-3">
       <Button href={resolve("/")} variant="brand" size="lg">
         <Icon icon={ArrowLeft01Icon} data-icon="inline-start" />
         Back home

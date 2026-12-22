@@ -8,17 +8,17 @@ import { MediaTypeEnum } from "@grabbr/shared/preferences";
 import { Deferred, Effect, Fiber, Layer, Queue, Sink, Stream } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
-import { BinaryNotFoundError } from "../src/errors.ts";
-import { makeCoreAppLayer } from "../src/runtime.ts";
-import { BinaryResolver } from "../src/services/BinaryResolver.ts";
-import { BinarySetup } from "../src/services/BinarySetup.ts";
-import { BunChildProcessSpawnerLayer } from "../src/services/BunChildProcessSpawner.ts";
-import { DesktopBridge } from "../src/services/DesktopBridge.ts";
-import { type DownloadEvent, DownloadEvents } from "../src/services/DownloadEvents.ts";
-import { DownloadManager, friendlyDownloadError } from "../src/services/DownloadManager.ts";
-import { PreferencesRepository } from "../src/services/PreferencesRepository.ts";
-import { SystemEncoders } from "../src/services/SystemEncoders.ts";
-import { YtDlpService } from "../src/services/YtDlpService.ts";
+import { BinaryNotFoundError } from "../src/main/errors.ts";
+import { makeCoreAppLayer } from "../src/main/runtime.ts";
+import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
+import { BinarySetup } from "../src/main/services/BinarySetup.ts";
+import { DesktopBridge } from "../src/main/services/DesktopBridge.ts";
+import { type DownloadEvent, DownloadEvents } from "../src/main/services/DownloadEvents.ts";
+import { DownloadManager, friendlyDownloadError } from "../src/main/services/DownloadManager.ts";
+import { NodeChildProcessSpawnerLayer } from "../src/main/services/NodeChildProcessSpawner.ts";
+import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
+import { SystemEncoders } from "../src/main/services/SystemEncoders.ts";
+import { YtDlpService } from "../src/main/services/YtDlpService.ts";
 
 const makeTestDeps = (
   spawnHandler: ChildProcessSpawner.ChildProcessSpawner["Service"]["spawn"],
@@ -59,10 +59,32 @@ const makeTestDeps = (
     }),
   );
 
+  const binarySetupLayer = Layer.succeed(BinarySetup)(
+    BinarySetup.of({
+      getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
+      getFfmpegVersion: Effect.succeed("7.1"),
+      setupFfmpeg: Effect.void,
+      setupYtDlp: Effect.void,
+      removeManagedFfmpeg: Effect.succeed({
+        ffmpeg: true,
+        ytDlp: true,
+        ffmpegSource: "system",
+        systemFfmpegAvailable: true,
+      }),
+      removeDownloadedBinaries: Effect.succeed({
+        ffmpeg: false,
+        ytDlp: false,
+        managedBinariesSizeBytes: 0,
+      }),
+      subscribeProgress: Stream.empty,
+    }),
+  );
+
   return makeCoreAppLayer({
     dbPath: ":memory:",
     spawnerLayer,
     binaryResolverLayer,
+    binarySetupLayer,
     desktopBridgeLayer,
     systemEncodersLayer,
     checkOnline: options?.checkOnline ?? (() => Effect.succeed(true)),
@@ -685,11 +707,32 @@ describe("YtDlpService and DownloadManager", () => {
           ),
       }),
     );
+    const binarySetupLayer = Layer.succeed(BinarySetup)(
+      BinarySetup.of({
+        getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
+        getFfmpegVersion: Effect.succeed("7.1"),
+        setupFfmpeg: Effect.void,
+        setupYtDlp: Effect.void,
+        removeManagedFfmpeg: Effect.succeed({
+          ffmpeg: true,
+          ytDlp: true,
+          ffmpegSource: "system",
+          systemFfmpegAvailable: true,
+        }),
+        removeDownloadedBinaries: Effect.succeed({
+          ffmpeg: false,
+          ytDlp: false,
+          managedBinariesSizeBytes: 0,
+        }),
+        subscribeProgress: Stream.empty,
+      }),
+    );
     const layer = makeCoreAppLayer({
       checkOnline: () => Effect.succeed(true),
       dbPath: ":memory:",
       spawnerLayer,
       binaryResolverLayer: missingBinLayer,
+      binarySetupLayer,
       desktopBridgeLayer: Layer.succeed(DesktopBridge)(
         DesktopBridge.of({
           selectFolder: Effect.succeed(null),
@@ -842,6 +885,17 @@ describe("YtDlpService and DownloadManager", () => {
         setupYtDlp: Effect.sync(() => {
           installedManaged = true;
         }),
+        removeManagedFfmpeg: Effect.succeed({
+          ffmpeg: true,
+          ytDlp: true,
+          ffmpegSource: "system",
+          systemFfmpegAvailable: true,
+        }),
+        removeDownloadedBinaries: Effect.succeed({
+          ffmpeg: false,
+          ytDlp: false,
+          managedBinariesSizeBytes: 0,
+        }),
         subscribeProgress: Stream.empty,
       }),
     );
@@ -911,16 +965,37 @@ describe("YtDlpService and DownloadManager", () => {
       chmodSync(fakeFfmpeg, 0o755);
       chmodSync(fakeFfprobe, 0o755);
 
+      const binarySetupLayer = Layer.succeed(BinarySetup)(
+        BinarySetup.of({
+          getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
+          getFfmpegVersion: Effect.succeed("7.1"),
+          setupFfmpeg: Effect.void,
+          setupYtDlp: Effect.void,
+          removeManagedFfmpeg: Effect.succeed({
+            ffmpeg: true,
+            ytDlp: true,
+            ffmpegSource: "system",
+            systemFfmpegAvailable: true,
+          }),
+          removeDownloadedBinaries: Effect.succeed({
+            ffmpeg: false,
+            ytDlp: false,
+            managedBinariesSizeBytes: 0,
+          }),
+          subscribeProgress: Stream.empty,
+        }),
+      );
       const layer = makeCoreAppLayer({
         checkOnline: () => Effect.succeed(true),
         dbPath: ":memory:",
-        spawnerLayer: BunChildProcessSpawnerLayer,
+        spawnerLayer: NodeChildProcessSpawnerLayer,
         binaryResolverLayer: Layer.succeed(BinaryResolver)(
           BinaryResolver.of({
             paths: Effect.succeed({ ytDlp: fakeYtDlp, ffmpeg: fakeFfmpeg, ffprobe: fakeFfprobe }),
             resolveBinary: (name) => Effect.succeed(join(binDir, name)),
           }),
         ),
+        binarySetupLayer,
         desktopBridgeLayer: Layer.succeed(DesktopBridge)(
           DesktopBridge.of({
             selectFolder: Effect.succeed(null),

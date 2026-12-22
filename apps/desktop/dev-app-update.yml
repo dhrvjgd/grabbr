@@ -1,0 +1,4 @@
+provider: github
+owner: dhrvjgd
+repo: grabbr
+updaterCacheDirName: grabbr-updater
