@@ -9,19 +9,20 @@
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/85",
-        brand: "bg-brand font-bold text-brand-foreground hover:bg-brand/85",
+        brand: "bg-brand text-brand-foreground hover:bg-brand/85 font-bold",
         outline:
-          "border-input bg-transparent hover:border-foreground/50 hover:bg-secondary aria-expanded:bg-secondary aria-expanded:text-foreground",
+          "border-input hover:border-foreground/50 hover:bg-secondary aria-expanded:bg-secondary aria-expanded:text-foreground bg-transparent",
         secondary:
           "bg-secondary text-secondary-foreground aria-expanded:bg-secondary aria-expanded:text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_6%)]",
         ghost:
           "hover:bg-secondary hover:text-foreground aria-expanded:bg-secondary aria-expanded:text-foreground",
         destructive:
           "bg-destructive/10 hover:bg-destructive/20 dark:bg-destructive/20 text-destructive dark:hover:bg-destructive/30",
-        link: "text-primary underline-offset-4 normal-case hover:underline",
+        link: "text-primary normal-case underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-10 gap-2 px-4 text-xs has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3",
+        default:
+          "h-10 gap-2 px-4 text-xs has-data-[icon=inline-end]:pr-3 has-data-[icon=inline-start]:pl-3",
         xs: "h-7 gap-1 px-2.5 text-[10px] has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-9 gap-1.5 px-3.5 text-[11px] has-data-[icon=inline-end]:pr-2.5 has-data-[icon=inline-start]:pl-2.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-12 gap-2.5 px-6 text-[13px] has-data-[icon=inline-end]:pr-5 has-data-[icon=inline-start]:pl-5 [&_svg:not([class*='size-'])]:size-[18px]",

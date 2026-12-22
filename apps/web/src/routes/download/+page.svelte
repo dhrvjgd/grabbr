@@ -118,7 +118,11 @@
     <!-- Recommended build -->
     <div aria-label="Recommended download" class="lg:col-span-7">
       {#if !detection}
-        <div aria-busy="true" aria-label="Detecting your operating system" class="flex flex-col items-start">
+        <div
+          aria-busy="true"
+          aria-label="Detecting your operating system"
+          class="flex flex-col items-start"
+        >
           <Skeleton class="size-14 rounded-md" />
           <Skeleton class="mt-8 h-4 w-40" />
           <Skeleton class="mt-4 h-16 w-60 sm:w-80" />
@@ -132,7 +136,9 @@
         <p class="text-muted-foreground mt-8 font-mono text-[11px] tracking-[0.25em] uppercase">
           Mobile device detected
         </p>
-        <h1 class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase">
+        <h1
+          class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
+        >
           Desktop only.
         </h1>
         <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
@@ -155,7 +161,9 @@
       {:else if selectedBuild}
         <img src={grabbrIcon} alt="" width="56" height="56" class="size-14 rounded-md" />
 
-        <h1 class="mt-6 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase">
+        <h1
+          class="mt-6 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
+        >
           {selectedBuild.osLabel}
         </h1>
 
@@ -210,7 +218,9 @@
         <p class="text-muted-foreground mt-8 font-mono text-[11px] tracking-[0.25em] uppercase">
           Platform not detected
         </p>
-        <h1 class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase">
+        <h1
+          class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
+        >
           Choose your system.
         </h1>
         <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
@@ -260,7 +270,10 @@
                 {#if sizesLoaded}
                   {build.size}
                 {:else}
-                  <Skeleton class="inline-block h-3 w-8 rounded-sm align-[-2px]" aria-hidden="true" />
+                  <Skeleton
+                    class="inline-block h-3 w-8 rounded-sm align-[-2px]"
+                    aria-hidden="true"
+                  />
                 {/if}
               </span>
             </span>
@@ -278,7 +291,6 @@
           </a>
         {/each}
       </div>
-
     </div>
   </div>
 </section>

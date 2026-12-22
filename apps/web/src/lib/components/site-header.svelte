@@ -55,7 +55,10 @@
 
 <header class="border-border bg-background/85 sticky top-0 z-40 border-b backdrop-blur-md">
   <div class="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-5 sm:px-10">
-    <a href={resolve("/")} class="inline-flex items-center gap-2.5 transition-opacity hover:opacity-75">
+    <a
+      href={resolve("/")}
+      class="inline-flex items-center gap-2.5 transition-opacity hover:opacity-75"
+    >
       <img src={grabbrIcon} alt="" width="28" height="28" class="size-7 rounded-sm" />
       <span class="font-mono text-[15px] font-bold tracking-tight uppercase">
         Grabbr<span class="sr-only"> home</span>

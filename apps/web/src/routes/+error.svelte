@@ -16,11 +16,16 @@
 
 <section class="mx-auto flex w-full max-w-7xl items-center px-5 py-20 sm:px-10 sm:py-28">
   <div class="max-w-xl">
-    <p class="text-muted-foreground flex items-center gap-2.5 font-mono text-[11px] tracking-[0.25em] uppercase">
+    <p
+      class="text-muted-foreground flex items-center gap-2.5 font-mono text-[11px] tracking-[0.25em] uppercase"
+    >
       Error {status}
     </p>
 
-    <p class="mt-5 font-mono text-[clamp(4.5rem,14vw,8.5rem)] leading-none font-bold tracking-[-0.03em]" aria-hidden="true">
+    <p
+      class="mt-5 font-mono text-[clamp(4.5rem,14vw,8.5rem)] leading-none font-bold tracking-[-0.03em]"
+      aria-hidden="true"
+    >
       {status}
     </p>
 

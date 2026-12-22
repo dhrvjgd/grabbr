@@ -33,15 +33,21 @@
         <span class="bg-brand text-brand-foreground inline-block px-2 leading-none">Keep it</span>
       </h1>
       <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
-        Grabbr saves YouTube and Instagram links straight to your disk. Lossless audio, video up
-        to 8K, no accounts.
+        Grabbr saves YouTube and Instagram links straight to your disk. Lossless audio, video up to
+        8K, no accounts.
       </p>
       <div class="mt-7 flex flex-wrap items-center gap-3">
         <Button href={resolve("/download")} variant="brand" size="lg">
           <Icon icon={Download01Icon} data-icon="inline-start" />
           Download
         </Button>
-        <Button href={REPO_URL} target="_blank" rel="noopener noreferrer" variant="outline" size="lg">
+        <Button
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          variant="outline"
+          size="lg"
+        >
           <Icon icon={GithubIcon} data-icon="inline-start" />
           GitHub
         </Button>
@@ -67,4 +73,3 @@
     </div>
   </div>
 </section>
-
