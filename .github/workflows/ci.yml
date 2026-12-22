@@ -9,9 +9,7 @@ permissions:
   contents: read
 
 env:
-  # Pinned to match `devEngines` in the root package.json and README.
   BUN_VERSION: "1.5.0"
-  HUTCH_VERSION: "0.31.0"
 
 jobs:
   check:
@@ -30,20 +28,6 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Install Hutch CLI (POSIX)
-        if: runner.os != 'Windows'
-        run: |
-          curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh -s -- --version "$HUTCH_VERSION"
-          echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-
-      - name: Install Hutch CLI (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & ([scriptblock]::Create((irm https://hutch.blackboard.sh/hutch/install.ps1))) -NoModifyPath -Version $env:HUTCH_VERSION
-          $hutchBin = Join-Path $HOME ".hutch\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $hutchBin
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile
@@ -66,11 +50,6 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: apps/desktop
         run: bun run test:cross-platform
-
-      - name: Run UI Tests (Windows)
-        if: runner.os == 'Windows'
-        working-directory: apps/ui
-        run: bun run test
 
       - name: Run Web Tests (Windows)
         if: runner.os == 'Windows'

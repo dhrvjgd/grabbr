@@ -26,7 +26,7 @@ describe("detectPlatform", () => {
     expect(result.os).toBe("macos");
     expect(result.arch).toBe("arm64");
     expect(result.archConfirmed).toBe(true);
-    expect(result.build?.filename).toBe("macos-arm64-Grabbr.dmg");
+    expect(result.build?.filename).toBe("Grabbr-mac-arm64.dmg");
   });
 
   test("detects Apple Silicon macOS via Safari WebGL renderer", async () => {
@@ -40,7 +40,7 @@ describe("detectPlatform", () => {
     expect(result.os).toBe("macos");
     expect(result.arch).toBe("arm64");
     expect(result.archConfirmed).toBe(true);
-    expect(result.build?.filename).toBe("macos-arm64-Grabbr.dmg");
+    expect(result.build?.filename).toBe("Grabbr-mac-arm64.dmg");
   });
 
   test("detects Intel macOS via WebGL renderer", async () => {
@@ -54,7 +54,7 @@ describe("detectPlatform", () => {
     expect(result.os).toBe("macos");
     expect(result.arch).toBe("x64");
     expect(result.archConfirmed).toBe(true);
-    expect(result.build?.filename).toBe("macos-x64-Grabbr.dmg");
+    expect(result.build?.filename).toBe("Grabbr-mac-x64.dmg");
   });
 
   test("defaults unconfirmed macOS architecture to arm64 cleanly", async () => {
@@ -67,7 +67,7 @@ describe("detectPlatform", () => {
     expect(result.os).toBe("macos");
     expect(result.arch).toBe("arm64");
     expect(result.archConfirmed).toBe(false);
-    expect(result.build?.filename).toBe("macos-arm64-Grabbr.dmg");
+    expect(result.build?.filename).toBe("Grabbr-mac-arm64.dmg");
   });
 
   test("detects Windows x64", async () => {
@@ -78,7 +78,7 @@ describe("detectPlatform", () => {
 
     expect(result.os).toBe("windows");
     expect(result.arch).toBe("x64");
-    expect(result.build?.filename).toBe("win-x64-Grabbr-Setup.zip");
+    expect(result.build?.filename).toBe("Grabbr-win-x64-setup.exe");
   });
 
   test("detects Windows ARM64 via client hints instead of assuming x64", async () => {
@@ -98,7 +98,7 @@ describe("detectPlatform", () => {
     expect(result.arch).toBe("arm64");
     expect(result.archConfirmed).toBe(true);
     // No native Windows ARM64 build is published; findBuild falls back to x64.
-    expect(result.build?.filename).toBe("win-x64-Grabbr-Setup.zip");
+    expect(result.build?.filename).toBe("Grabbr-win-x64-setup.exe");
   });
 
   test("detects Linux x64 and Linux ARM64", async () => {
@@ -109,7 +109,7 @@ describe("detectPlatform", () => {
     expect(x64.os).toBe("linux");
     expect(x64.arch).toBe("x64");
     expect(x64.archConfirmed).toBe(true);
-    expect(x64.build?.filename).toBe("linux-x64-Grabbr-Setup.tar.gz");
+    expect(x64.build?.filename).toBe("Grabbr-linux-x86_64.AppImage");
 
     const arm64 = await detectPlatform({
       userAgent: "Mozilla/5.0 (X11; Linux aarch64) Chrome/131.0.0.0",
@@ -118,7 +118,7 @@ describe("detectPlatform", () => {
     expect(arm64.os).toBe("linux");
     expect(arm64.arch).toBe("arm64");
     expect(arm64.archConfirmed).toBe(true);
-    expect(arm64.build?.filename).toBe("linux-arm64-Grabbr-Setup.tar.gz");
+    expect(arm64.build?.filename).toBe("Grabbr-linux-arm64.AppImage");
   });
 
   test("detects iPadOS and mobile UAs as mobile", async () => {
@@ -151,38 +151,48 @@ describe("detectPlatform", () => {
   test("buildsFromReleaseAssets overrides filename, URL and size from real assets", () => {
     const builds = buildsFromReleaseAssets([
       {
-        name: "macos-arm64-Grabbr-9.9.9.dmg",
+        name: "Grabbr-9.9.9-mac-arm64.dmg",
         size: 36_000_000,
-        browser_download_url: "https://example.test/macos-arm64-Grabbr-9.9.9.dmg",
+        browser_download_url: "https://example.test/Grabbr-9.9.9-mac-arm64.dmg",
       },
       {
-        name: "linux-arm64-Grabbr-Setup-9.9.9.tar.gz",
+        name: "Grabbr-9.9.9-linux-arm64.AppImage",
         size: 512_000,
-        browser_download_url: "https://example.test/linux-arm64.tar.gz",
+        browser_download_url: "https://example.test/Grabbr-9.9.9-linux-arm64.AppImage",
+      },
+      {
+        name: "Grabbr-9.9.9-linux-arm64.deb",
+        size: 400_000,
+        browser_download_url: "https://example.test/Grabbr-9.9.9-linux-arm64.deb",
+      },
+      {
+        name: "Grabbr-9.9.9-win-x64-setup.exe.blockmap",
+        size: 100_000,
+        browser_download_url: "https://example.test/Grabbr-9.9.9-win-x64-setup.exe.blockmap",
       },
     ]);
 
     const mac = builds.find((b) => b.id === "macos-arm64");
-    expect(mac?.filename).toBe("macos-arm64-Grabbr-9.9.9.dmg");
-    expect(mac?.downloadUrl).toBe("https://example.test/macos-arm64-Grabbr-9.9.9.dmg");
+    expect(mac?.filename).toBe("Grabbr-9.9.9-mac-arm64.dmg");
+    expect(mac?.downloadUrl).toBe("https://example.test/Grabbr-9.9.9-mac-arm64.dmg");
     expect(mac?.size).toBe("36.0 MB");
 
     const linuxArm = builds.find((b) => b.id === "linux-arm64");
-    expect(linuxArm?.filename).toBe("linux-arm64-Grabbr-Setup-9.9.9.tar.gz");
+    expect(linuxArm?.filename).toBe("Grabbr-9.9.9-linux-arm64.AppImage");
     expect(linuxArm?.size).toBe("512 KB");
 
     const win = builds.find((b) => b.id === "windows-x64");
-    expect(win?.filename).toBe("win-x64-Grabbr-Setup.zip");
+    expect(win?.filename).toBe("Grabbr-win-x64-setup.exe");
     expect(formatAssetSize(1_500_000)).toBe("1.5 MB");
   });
 
   test("release catalog contains all 5 official builds with latest download URLs", () => {
     expect(PLATFORM_BUILDS.map((b) => b.filename)).toEqual([
-      "macos-arm64-Grabbr.dmg",
-      "macos-x64-Grabbr.dmg",
-      "win-x64-Grabbr-Setup.zip",
-      "linux-x64-Grabbr-Setup.tar.gz",
-      "linux-arm64-Grabbr-Setup.tar.gz",
+      "Grabbr-mac-arm64.dmg",
+      "Grabbr-mac-x64.dmg",
+      "Grabbr-win-x64-setup.exe",
+      "Grabbr-linux-x86_64.AppImage",
+      "Grabbr-linux-arm64.AppImage",
     ]);
   });
 
@@ -190,16 +200,16 @@ describe("detectPlatform", () => {
     const recommended = PLATFORM_BUILDS.find((build) => build.id === "macos-arm64")!;
     const available = buildsFromReleaseAssets([
       {
-        name: "macos-arm64-Grabbr-9.9.9.dmg",
+        name: "Grabbr-9.9.9-mac-arm64.dmg",
         size: 36_000_000,
-        browser_download_url: "https://example.test/macos-arm64-Grabbr-9.9.9.dmg",
+        browser_download_url: "https://example.test/Grabbr-9.9.9-mac-arm64.dmg",
       },
     ]);
 
     expect(preferAvailableBuild(recommended, available)).toEqual(
       expect.objectContaining({
         id: "macos-arm64",
-        downloadUrl: "https://example.test/macos-arm64-Grabbr-9.9.9.dmg",
+        downloadUrl: "https://example.test/Grabbr-9.9.9-mac-arm64.dmg",
       }),
     );
   });

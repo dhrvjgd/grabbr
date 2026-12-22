@@ -1,13 +1,13 @@
-import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { DownloadModeEnum, MediaTypeEnum } from "@grabbr/shared/preferences";
 import { Effect, Exit } from "effect";
 
-import { PreferencesRepository } from "../src/services/PreferencesRepository.ts";
+import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
 
 describe("PreferencesRepository", () => {
   const tempDirs: string[] = [];
@@ -68,11 +68,10 @@ describe("PreferencesRepository", () => {
     expect(reopened.base.filesystem.output).toBe("");
     expect(reopened.appVersion).toBe("0.3.0");
 
-    const verifyDb = new Database(dbPath);
-    const storedAfterReset = verifyDb
-      .query<{ key: string }, []>(`SELECT key FROM preferences ORDER BY key`)
-      .all()
-      .map((row) => row.key);
+    const verifyDb = new DatabaseSync(dbPath);
+    const storedAfterReset = (
+      verifyDb.prepare(`SELECT key FROM preferences ORDER BY key`).all() as Array<{ key: string }>
+    ).map((row) => row.key);
     verifyDb.close();
     // Reset deletes resettable rows instead of leaving parent JSON blobs behind.
     expect(storedAfterReset).toEqual(["appVersion"]);
@@ -80,10 +79,10 @@ describe("PreferencesRepository", () => {
 
   test("applies coarser parent rows before nested keys on startup", async () => {
     const dbPath = createTempDbPath();
-    const db = new Database(dbPath);
-    db.run(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    db.run(`INSERT INTO preferences (key, value) VALUES ('audio.preset', '"custom"')`);
-    db.run(
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    db.exec(`INSERT INTO preferences (key, value) VALUES ('audio.preset', '"custom"')`);
+    db.exec(
       `INSERT INTO preferences (key, value) VALUES ('audio', '{"preset":"best","custom":{"postProcessing":{"audioFormat":"wav","audioQuality":"0","embedThumbnail":true,"embedMetadata":true,"embedChapters":true,"postOverwrites":true}}}')`,
     );
     db.close();
@@ -99,11 +98,11 @@ describe("PreferencesRepository", () => {
 
   test("purges stale keys and corrupted rows on startup", async () => {
     const dbPath = createTempDbPath();
-    const db = new Database(dbPath);
-    db.run(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    db.run(`INSERT INTO preferences (key, value) VALUES ('stale.unknownKey', '"hello"')`);
-    db.run(`INSERT INTO preferences (key, value) VALUES ('type', '{not-valid-json')`);
-    db.run(`INSERT INTO preferences (key, value) VALUES ('downloadMode', '"select"')`);
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    db.exec(`INSERT INTO preferences (key, value) VALUES ('stale.unknownKey', '"hello"')`);
+    db.exec(`INSERT INTO preferences (key, value) VALUES ('type', '{not-valid-json')`);
+    db.exec(`INSERT INTO preferences (key, value) VALUES ('downloadMode', '"select"')`);
     db.close();
 
     const prefs = await Effect.runPromise(
@@ -115,11 +114,10 @@ describe("PreferencesRepository", () => {
     expect(prefs.type).toBe(MediaTypeEnum.AUDIO);
     expect(prefs.downloadMode).toBe(DownloadModeEnum.SELECT);
 
-    const verifyDb = new Database(dbPath);
-    const remainingKeys = verifyDb
-      .query<{ key: string }, []>(`SELECT key FROM preferences ORDER BY key`)
-      .all()
-      .map((row) => row.key);
+    const verifyDb = new DatabaseSync(dbPath);
+    const remainingKeys = (
+      verifyDb.prepare(`SELECT key FROM preferences ORDER BY key`).all() as Array<{ key: string }>
+    ).map((row) => row.key);
     verifyDb.close();
     expect(remainingKeys).toEqual(["downloadMode"]);
   });
@@ -194,9 +192,9 @@ describe("PreferencesRepository", () => {
     expect(reloaded.video.custom.videoFormat.formatSort.hdr).toBe("SDR");
     expect(reloaded.video.custom.videoFormat.formatSort.order?.[0]).toBe("res");
 
-    const seedLegacy = new Database(dbPath);
+    const seedLegacy = new DatabaseSync(dbPath);
     seedLegacy
-      .query(`INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`)
+      .prepare(`INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`)
       .run(
         "video.custom.videoFormat.formatSort",
         JSON.stringify({ enabled: true, vcodec: "h265" }),

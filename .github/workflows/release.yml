@@ -9,9 +9,7 @@ permissions:
   contents: write
 
 env:
-  # Pinned to match `devEngines` in the root package.json and README.
   BUN_VERSION: "1.5.0"
-  HUTCH_VERSION: "0.31.0"
 
 jobs:
   build:
@@ -21,7 +19,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-latest]
+        include:
+          - os: ubuntu-latest
+            build-script: build:linux
+          - os: ubuntu-24.04-arm
+            build-script: build:linux
+          - os: macos-26
+            build-script: build:mac
+          - os: macos-26-intel
+            build-script: build:mac
+          - os: windows-latest
+            build-script: build:win
 
     steps:
       - name: Check out Git repository
@@ -32,26 +40,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      - name: Install Hutch CLI (POSIX)
-        if: runner.os != 'Windows'
-        run: |
-          curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh -s -- --version "$HUTCH_VERSION"
-          echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-
-      - name: Install Hutch CLI (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & ([scriptblock]::Create((irm https://hutch.blackboard.sh/hutch/install.ps1))) -NoModifyPath -Version $env:HUTCH_VERSION
-          $hutchBin = Join-Path $HOME ".hutch\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $hutchBin
-
       - name: Install Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Prepare Electrobun devkit
-        working-directory: apps/desktop
-        run: hutch electrobun prepare
 
       - name: Typecheck
         run: bun run check-types
@@ -69,24 +59,26 @@ jobs:
         working-directory: apps/desktop
         run: bun run test:cross-platform
 
-      - name: Run UI Tests (Windows)
-        if: runner.os == 'Windows'
-        working-directory: apps/ui
-        run: bun run test
-
       - name: Run Web Tests (Windows)
         if: runner.os == 'Windows'
         working-directory: apps/web
         run: bun run test
 
       - name: Build
-        run: bun run build:desktop
+        working-directory: apps/desktop
+        run: bun run ${{ matrix.build-script }}
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: grabbr-${{ matrix.os }}
-          path: apps/desktop/artifacts/*
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.deb
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.blockmap
+            apps/desktop/dist/latest*.yml
           if-no-files-found: error
 
   release:

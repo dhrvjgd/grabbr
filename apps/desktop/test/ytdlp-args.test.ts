@@ -26,7 +26,7 @@ import {
   buildFormatSortValue,
   buildPostProcessorArgs,
   resolveConflictingFlags,
-} from "../src/lib/ytdlp-args.ts";
+} from "../src/main/lib/ytdlp-args.ts";
 
 describe("yt-dlp argument builder", () => {
   const url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -179,16 +179,16 @@ describe("yt-dlp argument builder", () => {
     );
   });
 
-  test("formats bundled bun path and paths.output when provided", () => {
+  test("formats bundled node path and paths.output when provided", () => {
     const prefs = withByPath(DefaultPreferences, "base.filesystem.paths", {
       output: "/tmp/alt-home",
     });
     const args = buildDownloadArgs(url, prefs, ffmpegPath, {
-      bunPath: "/opt/Grabbr/bin/bun",
+      nodePath: "/opt/Grabbr/grabbr",
     });
     const idx = args.indexOf("--js-runtimes");
     expect(idx).toBeGreaterThan(-1);
-    expect(args[idx + 1]).toBe("bun:/opt/Grabbr/bin/bun");
+    expect(args[idx + 1]).toBe("node:/opt/Grabbr/grabbr");
     expect(args[args.indexOf("--paths") + 1]).toBe("home:/tmp/alt-home");
   });
 
@@ -394,7 +394,7 @@ describe("yt-dlp argument builder", () => {
     );
 
     const args = buildDownloadArgs(url, customPrefs, ffmpegPath, {
-      bunPath: "/opt/Grabbr/bin/bun",
+      nodePath: "/opt/Grabbr/grabbr",
     });
     expect(args).toContain("--ffmpeg-location");
     expect(args).toContain("--js-runtimes");
@@ -417,10 +417,10 @@ describe("yt-dlp argument builder", () => {
       "-o /custom/%(title)s.%(ext)s --no-js-runtimes --ffmpeg-location /alt/ffmpeg",
     );
     const overrideArgs = buildDownloadArgs(url, overridePrefs, ffmpegPath, {
-      bunPath: "/opt/Grabbr/bin/bun",
+      nodePath: "/opt/Grabbr/grabbr",
     });
     expect(overrideArgs).not.toContain("--paths");
-    expect(overrideArgs).not.toContain("bun:/opt/Grabbr/bin/bun");
+    expect(overrideArgs).not.toContain("node:/opt/Grabbr/grabbr");
     expect(overrideArgs.filter((arg) => arg === "--ffmpeg-location")).toHaveLength(1);
     expect(overrideArgs[overrideArgs.indexOf("--ffmpeg-location") + 1]).toBe("/alt/ffmpeg");
 

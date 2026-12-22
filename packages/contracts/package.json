@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./channels": "./src/channels.ts",
     "./rpc": "./src/rpc.ts"
   },
   "scripts": {

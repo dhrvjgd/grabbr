@@ -22,7 +22,9 @@ coverage
 .next/
 out/
 build
+!/apps/desktop/build
 dist
+*.tsbuildinfo
 
 
 # Debug

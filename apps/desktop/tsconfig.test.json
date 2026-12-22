@@ -1,0 +1,16 @@
+{
+  "extends": "@grabbr/config/tsconfig.json",
+  "include": [
+    "test/**/*.ts",
+    "src/preload/index.d.ts",
+    "src/renderer/src/**/*.test.ts",
+    "src/renderer/test-preload.ts"
+  ],
+  "compilerOptions": {
+    "types": ["bun"],
+    "paths": {
+      "#lib": ["./src/renderer/src/lib"],
+      "#lib/*": ["./src/renderer/src/lib/*"]
+    }
+  }
+}

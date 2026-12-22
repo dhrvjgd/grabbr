@@ -69,7 +69,7 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
   supportedEncoders: [FFmpegEncoderEnum.CPU],
   appVersion: "x.x.x",
   base: {
-    general: { jsRuntimes: JsRuntimesEnum.BUN, customArgs: "" },
+    general: { jsRuntimes: JsRuntimesEnum.NODE, customArgs: "" },
     filesystem: {
       noOverwrites: true,
       noPart: false,

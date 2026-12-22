@@ -6,9 +6,9 @@ import { join } from "node:path";
 import type { BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
 import { Effect, Fiber, Layer, Stream } from "effect";
 
-import { BinaryResolver } from "../src/services/BinaryResolver.ts";
-import { BinarySetup, parseSha256Sums } from "../src/services/BinarySetup.ts";
-import { BunChildProcessSpawnerLayer } from "../src/services/BunChildProcessSpawner.ts";
+import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
+import { BinarySetup, parseSha256Sums } from "../src/main/services/BinarySetup.ts";
+import { NodeChildProcessSpawnerLayer } from "../src/main/services/NodeChildProcessSpawner.ts";
 
 const fakeBinary = (label: string, exitCode = 0) =>
   `#!/bin/sh\necho "${label} 1.0.0"\nexit ${exitCode}\n`;
@@ -31,7 +31,8 @@ const makeLayer = (
       readonly ffmpeg: { readonly release: string | null; readonly gitDate: string | null };
     };
   } = {},
-) => BinarySetup.makeLayer({ binDir, ...options }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
+) =>
+  BinarySetup.makeLayer({ binDir, ...options }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
 
 const serveBytes = (bytes: Uint8Array<ArrayBuffer>) => {
   const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
@@ -292,7 +293,7 @@ describe("BinarySetup", () => {
       binDir,
       ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
       ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
-    }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
+    }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
 
     await Effect.runPromise(
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(goodLayer)),
@@ -305,7 +306,7 @@ describe("BinarySetup", () => {
       binDir: badBinDir,
       ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
       ytDlpChecksumUrl: `http://localhost:${server.port}/SHA2-256SUMS`,
-    }).pipe(Layer.provide(BunChildProcessSpawnerLayer));
+    }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
 
     const exit = await Effect.runPromiseExit(
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(badLayer)),
@@ -318,7 +319,7 @@ describe("BinarySetup", () => {
     const workDir = makeTempDir();
     const userDataDir = join(workDir, "userData");
     const resourcesDir = join(workDir, "resources");
-    const resBinDir = join(resourcesDir, "app", "bin");
+    const resBinDir = join(resourcesDir, "app.asar.unpacked", "bin");
     writeFakeBinary(resBinDir, "ffmpeg", "ffmpeg");
     writeFakeBinary(resBinDir, "ffprobe", "ffprobe");
     writeFakeBinary(resBinDir, "yt-dlp", "yt-dlp");
@@ -327,7 +328,7 @@ describe("BinarySetup", () => {
     const setupLayer = BinarySetup.makeLayer({
       binDir: join(userDataDir, "bin"),
       checkResolverFallback: true,
-    }).pipe(Layer.provide(BunChildProcessSpawnerLayer), Layer.provide(resolverLayer));
+    }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
 
     const status = await Effect.runPromise(
       BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
@@ -371,5 +372,114 @@ describe("BinarySetup", () => {
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(layer)),
     );
     expect(downloadExit._tag).toBe("Failure");
+  });
+
+  test("reports system vs managed FFmpeg source and switches back to system", async () => {
+    const workDir = makeTempDir();
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const systemBinDir = join(workDir, "sysbin");
+    writeFakeBinary(systemBinDir, "ffmpeg", "ffmpeg version 7.1.0");
+    writeFakeBinary(systemBinDir, "ffprobe", "ffprobe version 7.1.0");
+
+    const originalPath = process.env["PATH"];
+    process.env["PATH"] = systemBinDir;
+    try {
+      const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir });
+      const layer = BinarySetup.makeLayer({
+        binDir,
+        checkResolverFallback: true,
+      }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
+
+      const initialStatus = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(initialStatus.ffmpeg).toBe(true);
+      expect(initialStatus.ffmpegSource).toBe("system");
+      expect(initialStatus.systemFfmpegAvailable).toBe(true);
+
+      writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
+      writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
+
+      const managedStatus = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(managedStatus.ffmpegSource).toBe("managed");
+      expect(managedStatus.ffmpegVersion).toBe("8.0.0");
+      expect(managedStatus.systemFfmpegAvailable).toBe(true);
+
+      const revertedStatus = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.removeManagedFfmpeg).pipe(Effect.provide(layer)),
+      );
+      expect(existsSync(join(binDir, "ffmpeg"))).toBe(false);
+      expect(existsSync(join(binDir, "ffprobe"))).toBe(false);
+      expect(revertedStatus.ffmpegSource).toBe("system");
+      expect(revertedStatus.ffmpegVersion).toBe("7.1.0");
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
+  });
+
+  test("refuses to remove managed FFmpeg when no system FFmpeg is on PATH", async () => {
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
+    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
+    writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
+
+    const originalPath = process.env["PATH"];
+    process.env["PATH"] = join(workDir, "empty-path");
+    try {
+      const layer = makeLayer(binDir);
+      const exit = await Effect.runPromiseExit(
+        BinarySetup.use((setup) => setup.removeManagedFfmpeg).pipe(Effect.provide(layer)),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(existsSync(join(binDir, "ffmpeg"))).toBe(true);
+      expect(existsSync(join(binDir, "ffprobe"))).toBe(true);
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
+  });
+
+  test("removeDownloadedBinaries deletes managed tools and reports updated status", async () => {
+    const workDir = makeTempDir();
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const systemBinDir = join(workDir, "sysbin");
+    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
+    writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
+    writeFakeBinary(binDir, "yt-dlp", "2026.01.01");
+    writeFakeBinary(systemBinDir, "ffmpeg", "ffmpeg version 7.1.0");
+    writeFakeBinary(systemBinDir, "ffprobe", "ffprobe version 7.1.0");
+
+    const originalPath = process.env["PATH"];
+    process.env["PATH"] = systemBinDir;
+    try {
+      const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir });
+      const layer = BinarySetup.makeLayer({
+        binDir,
+        checkResolverFallback: true,
+      }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
+
+      const before = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(before.ytDlpSource).toBe("managed");
+      expect(before.ffmpegSource).toBe("managed");
+      expect(before.managedBinariesSizeBytes).toBeGreaterThan(0);
+
+      const after = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.removeDownloadedBinaries).pipe(Effect.provide(layer)),
+      );
+      expect(existsSync(binDir)).toBe(false);
+      expect(existsSync(join(systemBinDir, "ffmpeg"))).toBe(true);
+      expect(after.ytDlp).toBe(false);
+      expect(after.ytDlpSource).toBeUndefined();
+      expect(after.ffmpeg).toBe(true);
+      expect(after.ffmpegSource).toBe("system");
+      expect(after.managedBinariesSizeBytes).toBe(0);
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
   });
 });
