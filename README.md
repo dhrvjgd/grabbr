@@ -76,8 +76,8 @@ Packaging commands live in `apps/desktop/package.json`: `build:unpack`, `build:l
 
 Pushing a tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml). It typechecks, runs the test suite on Linux and macOS plus the cross-platform subset on Windows, builds Electron installers for `ubuntu-latest`, `ubuntu-24.04-arm`, `macos-26`, `macos-26-intel`, and `windows-latest`, and uploads them with update manifests to a draft GitHub Release.
 
-Pull requests and pushes to `master` trigger [ci.yml](.github/workflows/ci.yml), which runs typechecks, lint, the full test suite on Linux, and the cross-platform subset on Windows.
+Pull requests and pushes to `main` trigger [ci.yml](.github/workflows/ci.yml), which runs typechecks, lint, the full test suite on Linux, and the cross-platform subset on Windows.
 
-Grabbr does not code-sign or notarize release artifacts, so macOS Gatekeeper and Windows SmartScreen warn on first launch. The website deploys through the manual `Deploy Web` workflow dispatch using `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets, or via `bunx wrangler deploy` from `apps/web`.
+Grabbr does not code-sign or notarize release artifacts, so macOS Gatekeeper and Windows SmartScreen warn on first launch. The website deploys automatically via Cloudflare on pushes to `main`, or manually via `bunx wrangler deploy` from `apps/web`.
 
 Setup fetches macOS `FFmpeg` and `ffprobe` from `evermeet.cx`, which publishes no checksum manifest. All other downloads must pass SHA-256 verification before installation.
