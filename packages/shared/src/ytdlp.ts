@@ -311,6 +311,39 @@ export const hasCliFlag = (
 export const hasCustomOutputFlag = (tokens: readonly string[]): boolean =>
   hasCliFlag(tokens, ["--paths", "--output"], ["-P", "-o"]);
 
+const JS_RUNTIME_FLAGS = ["--js-runtimes", "--no-js-runtimes"] as const;
+
+/**
+ * Reports whether parsed CLI tokens include `--js-runtimes` or `--no-js-runtimes`.
+ */
+export const hasJsRuntimeFlag = (tokens: readonly string[]): boolean =>
+  hasCliFlag(tokens, JS_RUNTIME_FLAGS);
+
+/**
+ * Removes `--js-runtimes` (and its value) and `--no-js-runtimes` from parsed CLI tokens.
+ */
+export const stripJsRuntimeFlags = (tokens: readonly string[]): string[] => {
+  const result: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token === "--") {
+      result.push(...tokens.slice(i));
+      break;
+    }
+    if (token === "--no-js-runtimes" || token.startsWith("--js-runtimes=")) {
+      continue;
+    }
+    if (token === "--js-runtimes") {
+      if (i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-")) {
+        i++;
+      }
+      continue;
+    }
+    result.push(token);
+  }
+  return result;
+};
+
 /**
  * Upgrades legacy `bv[height<=H]+ba/best` format selectors so single-stream
  * fallbacks (`b[height<=H]`) also honor the configured height ceiling.

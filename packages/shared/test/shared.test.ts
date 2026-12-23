@@ -29,10 +29,12 @@ import {
   FormatSortAudioCodecEnum,
   FormatSortFieldEnum,
   FormatSortHdrEnum,
+  hasJsRuntimeFlag,
   hasUnbalancedQuotes,
   normalizeFormatSortOrder,
   normalizeVideoFormatSelector,
   parseCustomYtDlpArgs,
+  stripJsRuntimeFlags,
   VideoCodecEnum,
 } from "../src/ytdlp";
 
@@ -294,6 +296,24 @@ describe("Preferences schema and immutable path helpers", () => {
     expect(hasUnbalancedQuotes('--limit-rate "5M')).toBe(true);
     expect(hasUnbalancedQuotes("--limit-rate '5M")).toBe(true);
     expect(hasUnbalancedQuotes('--sub-langs "en.*"')).toBe(false);
+    expect(hasJsRuntimeFlag(["--js-runtimes", "deno"])).toBe(true);
+    expect(hasJsRuntimeFlag(["--js-runtimes=bun"])).toBe(true);
+    expect(hasJsRuntimeFlag(["--no-js-runtimes"])).toBe(true);
+    expect(hasJsRuntimeFlag(["--limit-rate", "5M"])).toBe(false);
+    expect(
+      stripJsRuntimeFlags([
+        "--limit-rate",
+        "5M",
+        "--js-runtimes",
+        "deno",
+        "--js-runtimes=bun",
+        "--no-js-runtimes",
+        "--js-runtimes",
+        "--embed-subs",
+        "--",
+        "--no-js-runtimes",
+      ]),
+    ).toEqual(["--limit-rate", "5M", "--embed-subs", "--", "--no-js-runtimes"]);
   });
 });
 

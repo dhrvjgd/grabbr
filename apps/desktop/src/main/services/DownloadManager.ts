@@ -2,7 +2,12 @@ import { existsSync } from "node:fs";
 
 import type { Preferences } from "@grabbr/shared/preferences";
 import { decodeMediaUrl, normalizeMediaUrl } from "@grabbr/shared/url";
-import { hasCustomOutputFlag, JsRuntimesEnum, parseCustomYtDlpArgs } from "@grabbr/shared/ytdlp";
+import {
+  hasCustomOutputFlag,
+  JsRuntimesEnum,
+  parseCustomYtDlpArgs,
+  stripJsRuntimeFlags,
+} from "@grabbr/shared/ytdlp";
 import {
   Cause,
   Context,
@@ -18,7 +23,6 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BinaryNotFoundError } from "../errors.ts";
-import { findExecutable } from "../lib/which.ts";
 import { buildDownloadArgs } from "../lib/ytdlp-args.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
 import { DownloadEvents } from "./DownloadEvents.ts";
@@ -203,7 +207,6 @@ export class DownloadManager extends Context.Service<
           jsRuntime: string,
         ): { readonly nodePath?: string; readonly env?: Record<string, string> } => {
           if (jsRuntime !== JsRuntimesEnum.NODE) return {};
-          if (findExecutable("node")) return {};
           if (process.versions["electron"]) {
             return {
               nodePath: process.execPath,
@@ -249,7 +252,8 @@ export class DownloadManager extends Context.Service<
         ) {
           knownIds.add(id);
           jobSpecs.set(id, { url, prefs });
-          const customArgsActive = parseCustomYtDlpArgs(prefs.base.general.customArgs).length > 0;
+          const customArgsActive =
+            stripJsRuntimeFlags(parseCustomYtDlpArgs(prefs.base.general.customArgs)).length > 0;
           const nameRef = yield* Ref.make("");
           const filePathRef = yield* Ref.make("");
           const lastStderrRef = yield* Ref.make("");

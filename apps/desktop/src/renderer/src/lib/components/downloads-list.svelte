@@ -302,7 +302,7 @@
     display: flex;
     gap: 12px;
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 14px;
     padding: 10px 12px;
     background: rgb(0 0 0 / 0.025);
     backdrop-filter: blur(12px) saturate(1.25);

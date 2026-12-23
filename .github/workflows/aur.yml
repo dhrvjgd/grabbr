@@ -1,0 +1,144 @@
+name: Update AUR (grabbr-bin)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag to push to AUR (e.g. v0.5.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aur-grabbr-bin
+  cancel-in-progress: false
+
+jobs:
+  update-aur:
+    name: Update grabbr-bin on AUR
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$RELEASE_TAG}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "Skipping unsupported tag format: $TAG"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "pkgver=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check AUR credentials
+        id: aur
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing AUR_SSH_PRIVATE_KEY secret"
+              exit 1
+            fi
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not configured; skipping AUR update."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check out repository
+        if: steps.aur.outputs.configured == 'true'
+        uses: actions/checkout@v7
+
+      - name: Verify release assets and compute checksums
+        id: sums
+        if: steps.aur.outputs.configured == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PKGVER: ${{ steps.version.outputs.pkgver }}
+          REPO: ${{ github.repository }}
+        run: |
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          AMD64_DEB="Grabbr-${PKGVER}-linux-amd64.deb"
+          ARM64_DEB="Grabbr-${PKGVER}-linux-arm64.deb"
+
+          curl -fSL -o "$AMD64_DEB" "${BASE_URL}/${AMD64_DEB}"
+          curl -fSL -o "$ARM64_DEB" "${BASE_URL}/${ARM64_DEB}"
+
+          echo "x86_64=$(sha256sum "$AMD64_DEB" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "aarch64=$(sha256sum "$ARM64_DEB" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "license=$(sha256sum LICENSE | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AUR SSH key
+        if: steps.aur.outputs.configured == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/id_aur
+          chmod 600 ~/.ssh/id_aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          cat <<'EOF' >> ~/.ssh/config
+          Host aur.archlinux.org
+            IdentityFile ~/.ssh/id_aur
+            User aur
+            IdentitiesOnly yes
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Clone AUR repo and update PKGBUILD
+        if: steps.aur.outputs.configured == 'true'
+        env:
+          PKGVER: ${{ steps.version.outputs.pkgver }}
+          SHA_LICENSE: ${{ steps.sums.outputs.license }}
+          SHA_X86_64: ${{ steps.sums.outputs.x86_64 }}
+          SHA_AARCH64: ${{ steps.sums.outputs.aarch64 }}
+        run: |
+          git clone ssh://aur@aur.archlinux.org/grabbr-bin.git aur-repo
+          cp packaging/aur/grabbr-bin/PKGBUILD aur-repo/PKGBUILD
+          cp LICENSE aur-repo/LICENSE
+
+          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" aur-repo/PKGBUILD
+          sed -i "s/^pkgrel=.*/pkgrel=1/" aur-repo/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('${SHA_LICENSE}')/" aur-repo/PKGBUILD
+          sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${SHA_X86_64}')/" aur-repo/PKGBUILD
+          sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${SHA_AARCH64}')/" aur-repo/PKGBUILD
+
+      - name: Regenerate .SRCINFO with makepkg
+        if: steps.aur.outputs.configured == 'true'
+        run: |
+          docker run --rm \
+            -v "$PWD/aur-repo/PKGBUILD:/tmp/PKGBUILD:ro" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              useradd -m builder
+              install -o builder -g builder -m 644 /tmp/PKGBUILD /home/builder/PKGBUILD
+              su -s /bin/bash builder -c "cd /home/builder && makepkg --printsrcinfo"
+            ' > aur-repo/.SRCINFO
+
+      - name: Commit and push to AUR
+        if: steps.aur.outputs.configured == 'true'
+        env:
+          PKGVER: ${{ steps.version.outputs.pkgver }}
+          AUR_GIT_USERNAME: ${{ secrets.AUR_GIT_USERNAME || 'Dhruv Jangid' }}
+          AUR_GIT_EMAIL: ${{ secrets.AUR_GIT_EMAIL || 'dhrvjgd@users.noreply.github.com' }}
+        run: |
+          cd aur-repo
+          git config user.name "$AUR_GIT_USERNAME"
+          git config user.email "$AUR_GIT_EMAIL"
+          git add PKGBUILD .SRCINFO LICENSE
+          if git diff --cached --quiet; then
+            echo "AUR package is already up to date for ${PKGVER}"
+            exit 0
+          fi
+          git commit -m "chore: update to ${PKGVER}"
+          git push origin master

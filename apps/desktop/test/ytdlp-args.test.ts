@@ -414,15 +414,36 @@ describe("yt-dlp argument builder", () => {
     const overridePrefs = withByPath(
       customPrefs,
       "base.general.customArgs",
-      "-o /custom/%(title)s.%(ext)s --no-js-runtimes --ffmpeg-location /alt/ffmpeg",
+      "-o /custom/%(title)s.%(ext)s --no-js-runtimes --js-runtimes deno --js-runtimes=bun --ffmpeg-location /alt/ffmpeg",
     );
     const overrideArgs = buildDownloadArgs(url, overridePrefs, ffmpegPath, {
       nodePath: "/opt/Grabbr/grabbr",
     });
     expect(overrideArgs).not.toContain("--paths");
-    expect(overrideArgs).not.toContain("node:/opt/Grabbr/grabbr");
+    expect(overrideArgs).not.toContain("--no-js-runtimes");
+    expect(overrideArgs).not.toContain("deno");
+    expect(overrideArgs).not.toContain("--js-runtimes=bun");
+    expect(overrideArgs.filter((arg) => arg === "--js-runtimes")).toHaveLength(1);
+    expect(overrideArgs[overrideArgs.indexOf("--js-runtimes") + 1]).toBe(
+      "node:/opt/Grabbr/grabbr",
+    );
     expect(overrideArgs.filter((arg) => arg === "--ffmpeg-location")).toHaveLength(1);
     expect(overrideArgs[overrideArgs.indexOf("--ffmpeg-location") + 1]).toBe("/alt/ffmpeg");
+
+    const onlyJsRuntimePrefs = withByPath(
+      customPrefs,
+      "base.general.customArgs",
+      "--js-runtimes deno --no-js-runtimes",
+    );
+    const fallbackArgs = buildDownloadArgs(url, onlyJsRuntimePrefs, ffmpegPath, {
+      nodePath: "/opt/Grabbr/grabbr",
+    });
+    expect(fallbackArgs).toContain("--no-overwrites");
+    expect(fallbackArgs).not.toContain("deno");
+    expect(fallbackArgs).not.toContain("--no-js-runtimes");
+    expect(fallbackArgs[fallbackArgs.indexOf("--js-runtimes") + 1]).toBe(
+      "node:/opt/Grabbr/grabbr",
+    );
 
     const nvencCopy = buildPostProcessorArgs(
       {

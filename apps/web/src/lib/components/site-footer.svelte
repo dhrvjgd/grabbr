@@ -7,7 +7,7 @@
 
 <footer class="overflow-hidden">
   <div class="mx-auto w-full max-w-7xl px-5 pt-10 sm:px-10">
-    <div class="flex justify-center pb-10">
+    <div class="flex flex-col items-center gap-4 pb-10">
       <nav aria-label="Footer" class="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
         <a
           href={REPO_URL}
@@ -28,6 +28,12 @@
           <Icon icon={ArrowUpRight01Icon} class="size-3 opacity-60" />
         </a>
       </nav>
+      <p class="text-muted-foreground/75 max-w-xl text-center text-[11px] leading-relaxed">
+        Grabbr is not affiliated with, endorsed by, or sponsored by YouTube, Google LLC, Instagram,
+        or Meta Platforms, Inc. All product names and trademarks belong to their respective owners.
+        Users are responsible for complying with applicable laws and the terms of service of the
+        sites they access.
+      </p>
     </div>
   </div>
 

@@ -1,8 +1,10 @@
 <script lang="ts">
   import {
+    hasJsRuntimeFlag,
     hasUnbalancedQuotes,
     parseCustomYtDlpArgs,
     PlayerClientEnum,
+    stripJsRuntimeFlags,
   } from "@grabbr/shared/ytdlp";
   import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
@@ -82,7 +84,9 @@
   };
 
   const unclosedQuote = $derived(hasUnbalancedQuotes(customArgsDraft));
-  const customArgsActive = $derived(parseCustomYtDlpArgs(customArgsDraft).length > 0);
+  const parsedCustomArgs = $derived(parseCustomYtDlpArgs(customArgsDraft));
+  const jsRuntimeIgnored = $derived(hasJsRuntimeFlag(parsedCustomArgs));
+  const customArgsActive = $derived(stripJsRuntimeFlags(parsedCustomArgs).length > 0);
 
   onMount(() => {
     const flushPending = () => {
@@ -242,6 +246,13 @@
       }}></textarea>
     {#if unclosedQuote}
       <p class="text-destructive text-xs">Unclosed quote detected in custom arguments.</p>
+    {/if}
+    {#if jsRuntimeIgnored}
+      <p class="text-muted-foreground text-xs">
+        <span class="font-mono">--js-runtimes</span> and
+        <span class="font-mono">--no-js-runtimes</span> are ignored. Grabbr always uses its
+        bundled Node runtime.
+      </p>
     {/if}
   </div>
 </div>
