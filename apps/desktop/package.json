@@ -2,6 +2,7 @@
   "name": "@grabbr/desktop",
   "version": "0.5.0",
   "description": "Multimedia Downloader",
+  "homepage": "https://github.com/dhrvjgd/grabbr",
   "author": "dhrvjgd.tech",
   "main": "./out/main/index.js",
   "scripts": {
@@ -20,9 +21,9 @@
     "build": "bun run typecheck && electron-vite build",
     "postinstall": "install-electron && electron-builder install-app-deps",
     "build:unpack": "bun run build && electron-builder --dir",
-    "build:win": "bun run build && electron-builder --win",
-    "build:mac": "bun run build && electron-builder --mac",
-    "build:linux": "bun run build && electron-builder --linux"
+    "build:win": "bun run build && electron-builder --win --publish never",
+    "build:mac": "bun run build && electron-builder --mac --publish never",
+    "build:linux": "bun run build && electron-builder --linux --publish never"
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
