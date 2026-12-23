@@ -77,6 +77,7 @@ jobs:
             apps/desktop/dist/*.deb
             apps/desktop/dist/*.dmg
             apps/desktop/dist/*.exe
+            apps/desktop/dist/*.zip
             apps/desktop/dist/*.blockmap
             apps/desktop/dist/latest*.yml
           if-no-files-found: error
@@ -87,16 +88,26 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v7
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
       - name: Download Artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-artifacts
-          merge-multiple: true
+
+      - name: Merge & Verify Update Manifests
+        run: bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist
 
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
           draft: true
-          files: release-artifacts/*
+          files: release-dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
