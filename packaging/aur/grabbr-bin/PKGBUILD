@@ -1,0 +1,77 @@
+# Maintainer: Dhruv Jangid <dhrvjgd@users.noreply.github.com>
+pkgname=grabbr-bin
+pkgver=0.5.1
+pkgrel=1
+pkgdesc="Desktop YouTube and Instagram downloader built on Electron, yt-dlp, and FFmpeg"
+arch=('x86_64' 'aarch64')
+url="https://github.com/dhrvjgd/grabbr"
+license=('LicenseRef-grabbr' 'MIT')
+depends=(
+  'alsa-lib'
+  'at-spi2-core'
+  'cairo'
+  'dbus'
+  'expat'
+  'ffmpeg'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'hicolor-icon-theme'
+  'libcups'
+  'libgcc'
+  'libx11'
+  'libxcb'
+  'libxcomposite'
+  'libxdamage'
+  'libxext'
+  'libxfixes'
+  'libxkbcommon'
+  'libxrandr'
+  'mesa'
+  'nspr'
+  'nss'
+  'pango'
+  'systemd-libs'
+)
+optdepends=(
+  'libnotify: desktop notification support'
+  'libsecret: keyring/credential storage support'
+  'xdg-utils: open links and show downloaded files in folder'
+  'yt-dlp: use system yt-dlp instead of the built-in standalone download'
+)
+provides=('grabbr')
+conflicts=('grabbr')
+options=('!strip' '!debug')
+source=('LICENSE')
+source_x86_64=("${pkgname}-${pkgver}-x86_64.deb::${url}/releases/download/v${pkgver}/Grabbr-${pkgver}-linux-amd64.deb")
+source_aarch64=("${pkgname}-${pkgver}-aarch64.deb::${url}/releases/download/v${pkgver}/Grabbr-${pkgver}-linux-arm64.deb")
+noextract=(
+  "${pkgname}-${pkgver}-x86_64.deb"
+  "${pkgname}-${pkgver}-aarch64.deb"
+)
+sha256sums=('f165f0c16e8f141c66931208372906ea5decea7248bdf6a8aa88db38536ed050')
+sha256sums_x86_64=('67b1c22a3d4679936189fa0fdd16e0f3eb7f4d40be2897d4772e6ad0fe53d661')
+sha256sums_aarch64=('0535b67a66d1fa239824c6646879c84142628d3b356e0e4f4c3a36571caf1e30')
+
+package() {
+  local deb_file="${srcdir}/${pkgname}-${pkgver}-${CARCH}.deb"
+  bsdtar -xOf "${deb_file}" data.tar.xz | bsdtar -xf - -C "${pkgdir}"
+
+  # Remove Debian-specific files and disable electron-updater for pacman installs.
+  rm -rf "${pkgdir}/usr/share/doc"
+  rm -f "${pkgdir}/opt/Grabbr/resources/apparmor-profile" \
+        "${pkgdir}/opt/Grabbr/resources/package-type" \
+        "${pkgdir}/opt/Grabbr/resources/app-update.yml"
+
+  # Arch enables user namespaces by default; keep chrome-sandbox non-SUID.
+  chmod 0755 "${pkgdir}/opt/Grabbr/chrome-sandbox"
+
+  install -d "${pkgdir}/usr/bin"
+  ln -s /opt/Grabbr/grabbr "${pkgdir}/usr/bin/grabbr"
+
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${pkgdir}/opt/Grabbr/LICENSE.electron.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.electron.txt"
+  install -Dm644 "${pkgdir}/opt/Grabbr/LICENSES.chromium.html" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSES.chromium.html"
+}

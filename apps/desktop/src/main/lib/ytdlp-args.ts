@@ -21,6 +21,7 @@ import {
   normalizeVideoFormatSelector,
   parseCustomYtDlpArgs,
   QLTY_CHNG_AUDIO_FMTS,
+  stripJsRuntimeFlags,
   SUB_EMBED_VIDEO_FMTS,
   THUMB_EMBED_AUDIO_FMTS,
   THUMB_EMBED_VIDEO_FMTS,
@@ -680,7 +681,7 @@ export const buildDownloadArgs = (
   ffmpegPath: string,
   options?: { readonly nodePath?: string },
 ): string[] => {
-  const customArgs = parseCustomYtDlpArgs(preferences.base.general.customArgs);
+  const customArgs = stripJsRuntimeFlags(parseCustomYtDlpArgs(preferences.base.general.customArgs));
   const defaultArgs = [
     "--print",
     "before_dl:before_dl:%(title)s|%(thumbnail)s|%(duration)s|%(filesize,filesize_approx)s",
@@ -694,10 +695,10 @@ export const buildDownloadArgs = (
   ];
 
   if (customArgs.length > 0) {
-    const runtimeArgs: string[] = [];
-    if (options?.nodePath && !hasCliFlag(customArgs, ["--js-runtimes", "--no-js-runtimes"])) {
-      runtimeArgs.push("--js-runtimes", `node:${options.nodePath}`);
-    }
+    const runtimeArgs: string[] = [
+      "--js-runtimes",
+      options?.nodePath ? `node:${options.nodePath}` : JsRuntimesEnum.NODE,
+    ];
     if (preferences.base.filesystem.output && !hasCustomOutputFlag(customArgs)) {
       runtimeArgs.push("--paths", `home:${preferences.base.filesystem.output}`);
     }

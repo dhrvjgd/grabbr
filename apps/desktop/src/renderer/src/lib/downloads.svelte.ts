@@ -15,6 +15,7 @@ import {
   hasCustomOutputFlag,
   normalizeVideoFormatSelector,
   parseCustomYtDlpArgs,
+  stripJsRuntimeFlags,
 } from "@grabbr/shared/ytdlp";
 
 import { preferences } from "#lib/preferences.svelte";
@@ -62,7 +63,7 @@ export const sourceForUrl = (url: string): string => {
 };
 
 export const summaryForPreferences = (data: Preferences): string => {
-  if (parseCustomYtDlpArgs(data.base.general.customArgs).length > 0) {
+  if (stripJsRuntimeFlags(parseCustomYtDlpArgs(data.base.general.customArgs)).length > 0) {
     return "Custom Args";
   }
   if (data.type === MediaTypeEnum.AUDIO) {

@@ -1,9 +1,10 @@
 {
   "name": "@grabbr/desktop",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Multimedia Downloader",
   "homepage": "https://github.com/dhrvjgd/grabbr",
-  "author": "dhrvjgd.tech",
+  "author": "Dhruv Jangid",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "./out/main/index.js",
   "scripts": {
     "format": "bun fmt",

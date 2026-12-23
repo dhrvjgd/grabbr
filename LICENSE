@@ -1,0 +1,23 @@
+Copyright (c) 2026 Dhruv Jangid. All rights reserved.
+
+You may view this source code, fork this repository on GitHub, and modify your
+fork or local copy for personal, non-commercial use.
+
+You may NOT redistribute copies of this software (source code or compiled
+binaries, whether modified or unmodified), publish derivative packages, or
+mirror release artifacts without prior written permission from the copyright
+holder.
+
+Package manager exception: Arch User Repository (AUR) packages maintained or
+approved by the copyright holder (such as `grabbr-bin`) may download official
+release artifacts directly from this repository's GitHub Releases for local
+installation by the end user. This does not grant permission to mirror or
+re-host those artifacts.
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

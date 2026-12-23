@@ -109,7 +109,7 @@
 
   const handleMouseEnter = (): void => {
     hovered = true;
-    openCard();
+    clearCloseTimer();
   };
 
   const handleThemeTransition = (done: Promise<unknown>): void => {
@@ -145,6 +145,11 @@
 
   const scheduleHoverSelect = (key: PillSection): void => {
     clearHoverIntentTimer();
+    if (!cardOpen) {
+      activeSection = key;
+      openCard();
+      return;
+    }
     // Wait briefly so diagonal mouse movement into the card doesn't switch tabs mid-move.
     hoverIntentTimer = setTimeout(() => {
       hoverIntentTimer = undefined;

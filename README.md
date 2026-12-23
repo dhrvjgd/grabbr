@@ -81,3 +81,7 @@ Pull requests and pushes to `main` trigger [ci.yml](.github/workflows/ci.yml), w
 Grabbr does not code-sign or notarize release artifacts, so macOS Gatekeeper and Windows SmartScreen warn on first launch. The website deploys automatically via Cloudflare on pushes to `main`, or manually via `bunx wrangler deploy` from `apps/web`.
 
 Setup fetches macOS `FFmpeg` and `ffprobe` from `evermeet.cx`, which publishes no checksum manifest. All other downloads must pass SHA-256 verification before installation.
+
+## Disclaimer
+
+Grabbr is not affiliated with, endorsed by, or sponsored by YouTube, Google LLC, Instagram, or Meta Platforms, Inc. All product names and trademarks belong to their respective owners. Users are responsible for complying with applicable laws and the terms of service of the sites they access.

@@ -7,6 +7,7 @@ import { defineConfig } from "electron-vite";
 export default defineConfig({
   main: {
     build: {
+      minify: "oxc",
       externalizeDeps: {
         exclude: ["@grabbr/contracts", "@grabbr/shared", "effect"],
       },
