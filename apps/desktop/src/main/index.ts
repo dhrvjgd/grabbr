@@ -4,7 +4,14 @@ import { electronApp, is, optimizer } from "@electron-toolkit/utils";
 import { type AppEvents, eventChannel } from "@grabbr/contracts/rpc";
 import { validateExternalHttpUrl } from "@grabbr/shared/url";
 import { Cause, Effect, Exit, ManagedRuntime, Stream } from "effect";
-import { app, BrowserWindow, Menu, screen, shell } from "electron";
+import {
+  app,
+  autoUpdater as nativeAutoUpdater,
+  BrowserWindow,
+  Menu,
+  screen,
+  shell,
+} from "electron";
 
 import icon from "../../resources/icon.png?asset";
 import { registerIpcHandlers } from "./ipc.ts";
@@ -321,6 +328,11 @@ if (gotLock) {
     if (process.platform !== "darwin") {
       app.quit();
     }
+  });
+
+  nativeAutoUpdater.on("before-quit-for-update", () => {
+    readyToQuit = true;
+    void shutdown();
   });
 
   app.on("before-quit", (event) => {
