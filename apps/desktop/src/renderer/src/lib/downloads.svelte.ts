@@ -2,6 +2,7 @@ import type {
   DownloadCancelPayload,
   DownloadCompletePayload,
   DownloadErrorPayload,
+  DownloadExistsPayload,
   DownloadInitPayload,
   DownloadPausedPayload,
   DownloadProgressPayload,
@@ -21,7 +22,7 @@ import {
 import { preferences } from "#lib/preferences.svelte";
 import { rpc } from "#lib/rpc";
 
-export type DownloadStatus = "waiting" | "downloading" | "paused" | "done" | "failed";
+export type DownloadStatus = "waiting" | "downloading" | "paused" | "exists" | "done" | "failed";
 export type MediaType = "audio" | "video";
 
 export type DownloadItem = {
@@ -39,6 +40,7 @@ export type DownloadItem = {
   speed?: number;
   eta?: number;
   stage?: string;
+  stagePercent?: number;
   stageSince?: number;
   filePath?: string;
   error?: string;
@@ -154,7 +156,16 @@ export const loadPersistedDownloads = (): DownloadItem[] => {
               speed: undefined,
               eta: undefined,
             }
-          : item,
+          : item.status === "exists"
+            ? {
+                ...item,
+                status: "done" as const,
+                stage: undefined,
+                stageSince: undefined,
+                speed: undefined,
+                eta: undefined,
+              }
+            : item,
       );
   } catch {
     return [];
@@ -163,7 +174,20 @@ export const loadPersistedDownloads = (): DownloadItem[] => {
 
 class DownloadsState {
   items = $state<Array<DownloadItem>>([]);
+  private dismissedReplaceIds = $state<Array<string>>([]);
   private readonly recentlyPrunedTerminalIds = new Map<string, number>();
+
+  get pendingReplaceItem(): DownloadItem | undefined {
+    return this.items.find(
+      (item) => item.status === "exists" && !this.dismissedReplaceIds.includes(item.id),
+    );
+  }
+
+  dismissReplacePrompt(id: string): void {
+    if (!this.dismissedReplaceIds.includes(id)) {
+      this.dismissedReplaceIds.push(id);
+    }
+  }
 
   private rememberPrunedTerminal(item: DownloadItem): void {
     if (item.status !== "done" && item.status !== "failed") return;
@@ -335,13 +359,14 @@ class DownloadsState {
     if (existing.status === "waiting") existing.status = "downloading";
   }
 
-  applyStage({ id, stage }: DownloadStagePayload): void {
+  applyStage({ id, stage, percent }: DownloadStagePayload): void {
     const existing = this.find(id);
     if (!existing) return;
     const prevStage = existing.stage;
     existing.stage = stage || undefined;
+    existing.stagePercent = stage ? percent : undefined;
     if (stage) {
-      if (prevStage !== stage) existing.stageSince = Date.now();
+      if (!prevStage) existing.stageSince = Date.now();
       existing.speed = undefined;
       existing.eta = undefined;
     } else {
@@ -369,12 +394,50 @@ class DownloadsState {
     }
     existing.status = "done";
     existing.stage = undefined;
+    existing.stagePercent = undefined;
     existing.stageSince = undefined;
     existing.speed = undefined;
     existing.eta = undefined;
     if (payload.name) existing.title = payload.name;
     existing.filePath = payload.filePath;
+    this.dismissedReplaceIds = this.dismissedReplaceIds.filter((id) => id !== payload.id);
     this.persist();
+  }
+
+  applyExists(payload: DownloadExistsPayload): void {
+    const existing = this.find(payload.id);
+    if (!existing) {
+      this.items.push({
+        id: payload.id,
+        url: payload.url,
+        title: payload.name || payload.url,
+        status: "exists",
+        mediaType: "audio",
+        source: sourceForUrl(payload.url),
+        summary: "",
+        downloadedBytes: 0,
+        filePath: payload.filePath,
+        vertical: false,
+      });
+      this.persist();
+      return;
+    }
+    existing.status = "exists";
+    existing.stage = undefined;
+    existing.stagePercent = undefined;
+    existing.stageSince = undefined;
+    existing.speed = undefined;
+    existing.eta = undefined;
+    existing.error = undefined;
+    if (payload.url) existing.url = payload.url;
+    if (payload.name) existing.title = payload.name;
+    existing.filePath = payload.filePath;
+    this.dismissedReplaceIds = this.dismissedReplaceIds.filter((id) => id !== payload.id);
+    this.persist();
+  }
+
+  skipExisting(id: string): void {
+    this.remove(id);
   }
 
   applyError(payload: DownloadErrorPayload): void {
@@ -397,6 +460,7 @@ class DownloadsState {
     }
     existing.status = "failed";
     existing.stage = undefined;
+    existing.stagePercent = undefined;
     existing.stageSince = undefined;
     existing.speed = undefined;
     existing.eta = undefined;
@@ -406,6 +470,7 @@ class DownloadsState {
   }
 
   applyCancel({ id }: DownloadCancelPayload): void {
+    this.dismissedReplaceIds = this.dismissedReplaceIds.filter((itemId) => itemId !== id);
     this.items = this.items.filter((item) => item.id !== id);
     this.persist();
   }
@@ -423,11 +488,27 @@ class DownloadsState {
   }
 
   remove(id: string): void {
+    this.dismissedReplaceIds = this.dismissedReplaceIds.filter((itemId) => itemId !== id);
     this.items = this.items.filter((item) => item.id !== id);
     this.persist();
   }
 
-  applyRetry(oldId: string, newId: string, meta: { mediaType: MediaType; summary: string }): void {
+  applyRetry(
+    oldId: string,
+    newId: string,
+    meta: { mediaType: MediaType; summary: string; dedupeFilePath?: string },
+  ): void {
+    this.dismissedReplaceIds = this.dismissedReplaceIds.filter(
+      (itemId) => itemId !== oldId && itemId !== newId,
+    );
+    if (meta.dedupeFilePath) {
+      this.items = this.items.filter(
+        (item) =>
+          item.id === oldId ||
+          item.id === newId ||
+          !(item.status === "done" && item.filePath === meta.dedupeFilePath),
+      );
+    }
     const oldItem = this.find(oldId);
     const arrivedItem = this.find(newId);
 
@@ -457,6 +538,7 @@ class DownloadsState {
     target.speed = undefined;
     target.eta = undefined;
     target.stage = undefined;
+    target.stagePercent = undefined;
     target.stageSince = undefined;
     target.error = undefined;
     target.filePath = undefined;

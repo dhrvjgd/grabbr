@@ -109,25 +109,61 @@ describe("NodeChildProcessSpawner and BinaryResolver", () => {
       }
     }
 
-    const layer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir });
+    const layer = BinaryResolver.makeLayerNoDeps({
+      userDataDir,
+      resourcesDir,
+      ffmpegBinDir: join(rootDir, "empty-shared-ffmpeg"),
+    });
 
-    const resolved = await Effect.runPromise(
-      Effect.gen(function* () {
-        const resolver = yield* BinaryResolver;
-        return yield* resolver.paths;
-      }).pipe(Effect.provide(layer)),
-    );
+    const originalPath = process.env["PATH"];
+    process.env["PATH"] = join(rootDir, "empty-path");
+    try {
+      const resolved = await Effect.runPromise(
+        Effect.gen(function* () {
+          const resolver = yield* BinaryResolver;
+          return yield* resolver.paths;
+        }).pipe(Effect.provide(layer)),
+      );
 
-    expect(resolved.ytDlp).toBe(userYtDlp);
-    expect(resolved.ffmpeg).toBe(resFfmpeg);
-    expect(resolved.ffprobe).toBe(resFfprobe);
+      expect(resolved.ytDlp).toBe(userYtDlp);
+      expect(resolved.ffmpeg).toBe(resFfmpeg);
+      expect(resolved.ffprobe).toBe(resFfprobe);
 
-    const missingExit = await Effect.runPromiseExit(
-      BinaryResolver.use((r) => r.resolveBinary("definitely-not-installed-binary-xyz")).pipe(
-        Effect.provide(layer),
-      ),
-    );
-    expect(Exit.isFailure(missingExit)).toBe(true);
+      // Saved toolchain.json takes priority over PATH and resourcesDir for ffmpeg/ffprobe.
+      const customDir = join(rootDir, "custom-ffmpeg");
+      mkdirSync(customDir, { recursive: true });
+      const customFfmpeg = join(customDir, `ffmpeg${ext}`);
+      const customFfprobe = join(customDir, `ffprobe${ext}`);
+      writeFileSync(customFfmpeg, "custom-ffmpeg");
+      writeFileSync(customFfprobe, "custom-ffprobe");
+      if (process.platform !== "win32") {
+        chmodSync(customFfmpeg, 0o755);
+        chmodSync(customFfprobe, 0o755);
+      }
+      writeFileSync(
+        join(userDataDir, "toolchain.json"),
+        JSON.stringify({ ffmpegPath: customFfmpeg, ffprobePath: customFfprobe }),
+      );
+
+      const resolvedCustom = await Effect.runPromise(
+        Effect.gen(function* () {
+          const resolver = yield* BinaryResolver;
+          return yield* resolver.paths;
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(resolvedCustom.ffmpeg).toBe(customFfmpeg);
+      expect(resolvedCustom.ffprobe).toBe(customFfprobe);
+      expect(resolvedCustom.ytDlp).toBe(userYtDlp);
+
+      const missingExit = await Effect.runPromiseExit(
+        BinaryResolver.use((r) => r.resolveBinary("definitely-not-installed-binary-xyz")).pipe(
+          Effect.provide(layer),
+        ),
+      );
+      expect(Exit.isFailure(missingExit)).toBe(true);
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
   });
 
   if (process.platform !== "win32") {

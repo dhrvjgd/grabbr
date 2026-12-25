@@ -2,6 +2,7 @@ import type {
   DownloadCancelPayload,
   DownloadCompletePayload,
   DownloadErrorPayload,
+  DownloadExistsPayload,
   DownloadInitPayload,
   DownloadPausedPayload,
   DownloadProgressPayload,
@@ -19,6 +20,7 @@ export type DownloadEvent =
   | ({ readonly _tag: "DownloadPaused" } & DownloadPausedPayload)
   | ({ readonly _tag: "DownloadResumed" } & DownloadResumedPayload)
   | ({ readonly _tag: "DownloadComplete" } & DownloadCompletePayload)
+  | ({ readonly _tag: "DownloadExists" } & DownloadExistsPayload)
   | ({ readonly _tag: "DownloadError" } & DownloadErrorPayload)
   | ({ readonly _tag: "DownloadCancel" } & DownloadCancelPayload);
 

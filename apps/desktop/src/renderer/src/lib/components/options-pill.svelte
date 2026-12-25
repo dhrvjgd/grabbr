@@ -1,8 +1,6 @@
 <script lang="ts">
   import type { BinariesStatus } from "@grabbr/contracts/rpc";
   import {
-    ArrowUpDownIcon,
-    CpuIcon,
     FlimSlateIcon,
     MusicNote04Icon,
     Settings01Icon,
@@ -12,15 +10,13 @@
   import { onDestroy } from "svelte";
 
   import AudioTab from "#lib/components/options/audio-tab/index.svelte";
-  import EncodingTab from "#lib/components/options/encoding-tab/index.svelte";
   import ExperimentalTab from "#lib/components/options/experimental-tab.svelte";
   import GeneralTab from "#lib/components/options/general-tab.svelte";
-  import SortingTab from "#lib/components/options/sorting-tab/index.svelte";
   import UpdatesTab from "#lib/components/options/updates-tab.svelte";
   import VideoTab from "#lib/components/options/video-tab/index.svelte";
   import { ScrollArea } from "#lib/components/ui/scroll-area";
 
-  export type PillSection = "audio" | "video" | "sorting" | "encoding" | "advanced" | "general";
+  export type PillSection = "audio" | "video" | "advanced" | "general";
 
   let {
     activeSection = $bindable<PillSection>("audio"),
@@ -33,8 +29,6 @@
   const SECTIONS = [
     { key: "audio", label: "Audio", icon: MusicNote04Icon },
     { key: "video", label: "Video", icon: FlimSlateIcon },
-    { key: "sorting", label: "Sorting", icon: ArrowUpDownIcon },
-    { key: "encoding", label: "Encoding", icon: CpuIcon },
     { key: "advanced", label: "Advanced", icon: Wrench01Icon },
     { key: "general", label: "General", icon: Settings01Icon },
   ] as const;
@@ -202,10 +196,6 @@
             <AudioTab />
           {:else if activeSection === "video"}
             <VideoTab />
-          {:else if activeSection === "sorting"}
-            <SortingTab />
-          {:else if activeSection === "encoding"}
-            <EncodingTab />
           {:else if activeSection === "general"}
             <div class="space-y-4">
               <GeneralTab onThemeTransition={handleThemeTransition} />

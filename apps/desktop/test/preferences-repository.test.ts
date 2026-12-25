@@ -209,4 +209,47 @@ describe("PreferencesRepository", () => {
     expect(legacyLoaded.video.custom.videoFormat.formatSort.enabled).toBe(true);
     expect(legacyLoaded.video.custom.videoFormat.formatSort.vcodec).toBe("h265");
   });
+
+  test("migrates legacy Auto/old re-encode quality values once without overwriting later Lossless choice", async () => {
+    const dbPath = createTempDbPath();
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    db.exec(
+      `INSERT INTO preferences (key, value) VALUES ('video.custom.postProcessing.postProcessorArgs.cpu.crf', '23')`,
+    );
+    db.exec(
+      `INSERT INTO preferences (key, value) VALUES ('video.custom.postProcessing.postProcessorArgs.nvenc.cq', '0')`,
+    );
+    db.exec(
+      `INSERT INTO preferences (key, value) VALUES ('video.custom.postProcessing.postProcessorArgs.amf.qp', '-1')`,
+    );
+    db.exec(
+      `INSERT INTO preferences (key, value) VALUES ('video.custom.postProcessing.postProcessorArgs.qsv.globalQuality', '25')`,
+    );
+    db.close();
+
+    const afterFirstLoad = await Effect.runPromise(
+      Effect.gen(function* () {
+        const repo = yield* PreferencesRepository;
+        const prefs = yield* repo.getAll;
+        // User explicitly picks Lossless (0) after migration.
+        yield* repo.set("video.custom.postProcessing.postProcessorArgs.nvenc.cq", 0);
+        return prefs;
+      }).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+
+    const ppa = afterFirstLoad.video.custom.postProcessing.postProcessorArgs;
+    expect(ppa.cpu.crf).toBe(20);
+    expect(ppa.nvenc.cq).toBe(20);
+    expect(ppa.amf.qp).toBe(20);
+    expect(ppa.qsv.globalQuality).toBe(20);
+
+    // Reopening must keep the explicit Lossless (0) choice.
+    const afterSecondLoad = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(afterSecondLoad.video.custom.postProcessing.postProcessorArgs.nvenc.cq).toBe(0);
+  });
 });

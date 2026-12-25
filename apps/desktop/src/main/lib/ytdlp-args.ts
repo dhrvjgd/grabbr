@@ -1,11 +1,7 @@
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 
-import {
-  type FFmpegAPI,
-  FFmpegEncoderEnum,
-  FFmpegTargetEnum,
-  FFmpegVCodecCPUEnum,
-} from "@grabbr/shared/ffmpeg";
+import { type FFmpegAPI, FFmpegEncoderEnum, FFmpegTargetEnum } from "@grabbr/shared/ffmpeg";
 import type { Preferences } from "@grabbr/shared/preferences";
 import { isPlaylistUrl } from "@grabbr/shared/url";
 import {
@@ -512,47 +508,259 @@ export const buildFormatSortValue = (
   return parts.join(",");
 };
 
-export const buildPostProcessorArgs = (
+const derivePresetFromQuality = (encoder: FFmpegEncoderEnum, q: number): string => {
+  if (encoder === FFmpegEncoderEnum.CPU) {
+    if (q <= 17) return "slow";
+    if (q <= 22) return "medium";
+    return "fast";
+  }
+  if (encoder === FFmpegEncoderEnum.NVIDIA) {
+    if (q <= 17) return "p6";
+    if (q <= 22) return "p5";
+    return "p4";
+  }
+  if (encoder === FFmpegEncoderEnum.AMD) {
+    if (q <= 17) return "quality";
+    if (q <= 22) return "balanced";
+    return "speed";
+  }
+  // Intel QSV
+  if (q <= 17) return "slow";
+  if (q <= 22) return "medium";
+  return "fast";
+};
+
+const isHevcCodec = (codec: string): boolean => codec.includes("265") || codec.includes("hevc");
+
+export const formatReencodeLabel = (preferences: Preferences): string => {
+  const ppa = preferences.video.custom.postProcessing.postProcessorArgs;
+  const encoderLabel =
+    ppa.encoder === FFmpegEncoderEnum.NVIDIA
+      ? "NVENC"
+      : ppa.encoder === FFmpegEncoderEnum.AMD
+        ? "AMF"
+        : ppa.encoder === FFmpegEncoderEnum.INTEL
+          ? "QSV"
+          : "CPU";
+  const vcodec = ppa[ppa.encoder].videoCodec;
+  const codecLabel = isHevcCodec(vcodec) ? "H.265" : "H.264";
+  return `Re-encoding (${codecLabel} · ${encoderLabel})`;
+};
+
+const formatProgressFileArg = (filePath: string): string => {
+  const normalized = filePath.replace(/\\/g, "/");
+  return /\s/.test(normalized) ? `"${normalized.replace(/"/g, '\\"')}"` : normalized;
+};
+
+const HDR_TO_SDR_FILTER =
+  "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
+export const buildReencodeFfmpegArgs = (
   ppa: FFmpegAPI,
-  targetOverride?: FFmpegTargetEnum,
-): string => {
-  const args: string[] = [`-c:a ${ppa.audioCodec}`];
+  options: {
+    readonly inputPath: string;
+    readonly outputPath: string;
+    readonly containerFormat?: string;
+    readonly convertHdrToSdr?: boolean;
+    readonly hasAttachedPic?: boolean;
+    readonly progressFile?: string;
+  },
+): string[] => {
+  const isMp4OrMov = options.containerFormat === "mp4" || options.containerFormat === "mov";
+  const videoCodecArgs: string[] = [];
 
   switch (ppa.encoder) {
     case FFmpegEncoderEnum.CPU: {
-      const { videoCodec, preset, crf } = ppa[FFmpegEncoderEnum.CPU];
-      const defaultCrf = videoCodec === FFmpegVCodecCPUEnum.LIBX264 ? 23 : 28;
-      args.push(`-c:v ${videoCodec}`, `-preset ${preset}`);
-      if (crf !== defaultCrf) args.push(`-crf ${crf}`);
+      const { videoCodec, crf } = ppa[FFmpegEncoderEnum.CPU];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.CPU, crf);
+      if (crf === 0) {
+        videoCodecArgs.push(
+          "-c:v:0",
+          videoCodec,
+          "-preset",
+          preset,
+          ...(isHevcCodec(videoCodec) ? ["-x265-params", "lossless=1"] : ["-crf", "0"]),
+        );
+      } else {
+        videoCodecArgs.push("-c:v:0", videoCodec, "-preset", preset, "-crf", String(crf));
+      }
+      if (isMp4OrMov && isHevcCodec(videoCodec)) videoCodecArgs.push("-tag:v:0", "hvc1");
       break;
     }
 
     case FFmpegEncoderEnum.NVIDIA: {
-      const { videoCodec, preset, cq } = ppa[FFmpegEncoderEnum.NVIDIA];
-      args.push(`-c:v ${videoCodec}`, `-preset ${preset}`);
-      if (cq !== 0) args.push(`-cq ${cq}`);
+      const { videoCodec, cq } = ppa[FFmpegEncoderEnum.NVIDIA];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.NVIDIA, cq);
+      if (cq === 0) {
+        videoCodecArgs.push("-c:v:0", videoCodec, "-preset", preset, "-tune", "lossless");
+      } else {
+        videoCodecArgs.push(
+          "-c:v:0",
+          videoCodec,
+          "-preset",
+          preset,
+          "-rc",
+          "vbr",
+          "-cq",
+          String(cq),
+          "-b:v",
+          "0",
+        );
+      }
+      if (isMp4OrMov && isHevcCodec(videoCodec)) videoCodecArgs.push("-tag:v:0", "hvc1");
       break;
     }
 
     case FFmpegEncoderEnum.AMD: {
-      const { videoCodec, preset, qp } = ppa[FFmpegEncoderEnum.AMD];
-      args.push(`-c:v ${videoCodec}`, `-preset ${preset}`);
-      if (qp !== -1) args.push(`-qp_i ${qp}`, `-qp_p ${qp}`);
+      const { videoCodec, qp } = ppa[FFmpegEncoderEnum.AMD];
+      const effectiveQp = qp >= 0 ? qp : 20;
+      const qualityPreset = derivePresetFromQuality(FFmpegEncoderEnum.AMD, effectiveQp);
+      videoCodecArgs.push(
+        "-c:v:0",
+        videoCodec,
+        "-quality",
+        qualityPreset,
+        "-rc",
+        "cqp",
+        "-qp_i",
+        String(effectiveQp),
+        "-qp_p",
+        String(effectiveQp),
+      );
+      if (isMp4OrMov && isHevcCodec(videoCodec)) videoCodecArgs.push("-tag:v:0", "hvc1");
       break;
     }
 
     case FFmpegEncoderEnum.INTEL: {
-      const { videoCodec, preset, globalQuality } = ppa[FFmpegEncoderEnum.INTEL];
-      args.push(`-c:v ${videoCodec}`, `-preset ${preset}`);
-      if (globalQuality !== 25) args.push(`-global_quality ${globalQuality}`);
+      const { videoCodec, globalQuality } = ppa[FFmpegEncoderEnum.INTEL];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.INTEL, globalQuality);
+      videoCodecArgs.push(
+        "-c:v:0",
+        videoCodec,
+        "-preset",
+        preset,
+        "-global_quality",
+        String(globalQuality),
+      );
+      if (isMp4OrMov && isHevcCodec(videoCodec)) videoCodecArgs.push("-tag:v:0", "hvc1");
       break;
     }
+  }
+
+  const args = [
+    "-y",
+    "-i",
+    options.inputPath,
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a?",
+    "-map",
+    "0:s?",
+    ...(options.hasAttachedPic ? ["-map", "0:v:1"] : []),
+    "-map_metadata",
+    "0",
+    "-map_chapters",
+    "0",
+    ...(options.convertHdrToSdr ? ["-filter:v:0", HDR_TO_SDR_FILTER] : []),
+    ...videoCodecArgs,
+    ...(options.convertHdrToSdr
+      ? [
+          "-color_primaries",
+          "bt709",
+          "-color_trc",
+          "bt709",
+          "-colorspace",
+          "bt709",
+          "-color_range",
+          "tv",
+        ]
+      : []),
+    "-c:a",
+    ppa.audioCodec,
+    "-c:s",
+    "copy",
+    ...(options.hasAttachedPic ? ["-c:v:1", "copy", "-disposition:v:1", "attached_pic"] : []),
+    ...(options.progressFile ? ["-progress", options.progressFile, "-stats_period", "0.5"] : []),
+    options.outputPath,
+  ];
+  return args;
+};
+
+export const buildPostProcessorArgs = (
+  ppa: FFmpegAPI,
+  targetOverride?: FFmpegTargetEnum,
+  containerFormat?: string,
+  progressFile?: string,
+): string => {
+  const args: string[] = [`-c:a ${ppa.audioCodec}`];
+
+  const isMp4OrMov = containerFormat === "mp4" || containerFormat === "mov";
+
+  switch (ppa.encoder) {
+    case FFmpegEncoderEnum.CPU: {
+      const { videoCodec, crf } = ppa[FFmpegEncoderEnum.CPU];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.CPU, crf);
+      if (crf === 0) {
+        args.push(
+          `-c:v ${videoCodec}`,
+          `-preset ${preset}`,
+          ...(isHevcCodec(videoCodec) ? ["-x265-params lossless=1"] : ["-crf 0"]),
+        );
+      } else {
+        args.push(`-c:v ${videoCodec}`, `-preset ${preset}`, `-crf ${crf}`);
+      }
+      if (isMp4OrMov && isHevcCodec(videoCodec)) args.push("-tag:v hvc1");
+      break;
+    }
+
+    case FFmpegEncoderEnum.NVIDIA: {
+      const { videoCodec, cq } = ppa[FFmpegEncoderEnum.NVIDIA];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.NVIDIA, cq);
+      if (cq === 0) {
+        args.push(`-c:v ${videoCodec}`, `-preset ${preset}`, "-tune lossless");
+      } else {
+        args.push(`-c:v ${videoCodec}`, `-preset ${preset}`, "-rc vbr", `-cq ${cq}`, "-b:v 0");
+      }
+      if (isMp4OrMov && isHevcCodec(videoCodec)) args.push("-tag:v hvc1");
+      break;
+    }
+
+    case FFmpegEncoderEnum.AMD: {
+      const { videoCodec, qp } = ppa[FFmpegEncoderEnum.AMD];
+      const effectiveQp = qp >= 0 ? qp : 20;
+      const qualityPreset = derivePresetFromQuality(FFmpegEncoderEnum.AMD, effectiveQp);
+      args.push(
+        `-c:v ${videoCodec}`,
+        `-quality ${qualityPreset}`,
+        "-rc cqp",
+        `-qp_i ${effectiveQp}`,
+        `-qp_p ${effectiveQp}`,
+      );
+      if (isMp4OrMov && isHevcCodec(videoCodec)) args.push("-tag:v hvc1");
+      break;
+    }
+
+    case FFmpegEncoderEnum.INTEL: {
+      const { videoCodec, globalQuality } = ppa[FFmpegEncoderEnum.INTEL];
+      const preset = derivePresetFromQuality(FFmpegEncoderEnum.INTEL, globalQuality);
+      args.push(`-c:v ${videoCodec}`, `-preset ${preset}`, `-global_quality ${globalQuality}`);
+      if (isMp4OrMov && isHevcCodec(videoCodec)) args.push("-tag:v hvc1");
+      break;
+    }
+  }
+
+  if (progressFile) {
+    args.push(`-progress ${formatProgressFileArg(progressFile)}`, "-stats_period 0.5");
   }
 
   return `${targetOverride ?? ppa.target}${args.join(" ")}`;
 };
 
-export const buildVideoArgs = (video: VideoPreferences): string[] => {
+export const buildVideoArgs = (
+  video: VideoPreferences,
+  options?: { readonly progressFile?: string },
+): string[] => {
   const args: string[] = [];
 
   if (video.preset === "best") {
@@ -653,35 +861,101 @@ export const buildVideoArgs = (video: VideoPreferences): string[] => {
     args.push("--use-postprocessor", postProcessing.usePostprocessor);
   }
 
-  if (postProcessing.postProcessorArgs.enabled) {
+  if (
+    postProcessing.postProcessorArgs.enabled &&
+    postProcessing.postProcessorArgs.keepHdr !== false
+  ) {
     const ppa = postProcessing.postProcessorArgs;
+    const outputContainer = postProcessing.recodeVideo ?? videoFormat.mergeOutputFormat;
     if (ppa.target === FFmpegTargetEnum.FFMPEG || ppa.target === FFmpegTargetEnum.MERGER_FFMPEG) {
       if (!postProcessing.recodeVideo && !postProcessing.remuxVideo) {
         args.push("--recode-video", videoFormat.mergeOutputFormat);
       }
       args.push(
         "--postprocessor-args",
-        buildPostProcessorArgs(ppa, FFmpegTargetEnum.MERGER_FFMPEG),
+        buildPostProcessorArgs(
+          ppa,
+          FFmpegTargetEnum.MERGER_FFMPEG,
+          outputContainer,
+          options?.progressFile,
+        ),
       );
       args.push(
         "--postprocessor-args",
-        buildPostProcessorArgs(ppa, FFmpegTargetEnum.VIDEO_CONVERTOR_FFMPEG),
+        buildPostProcessorArgs(
+          ppa,
+          FFmpegTargetEnum.VIDEO_CONVERTOR_FFMPEG,
+          outputContainer,
+          options?.progressFile,
+        ),
       );
     } else {
-      args.push("--postprocessor-args", buildPostProcessorArgs(ppa));
+      args.push(
+        "--postprocessor-args",
+        buildPostProcessorArgs(ppa, undefined, outputContainer, options?.progressFile),
+      );
     }
   }
 
   return args;
 };
 
+/**
+ * Builds a unique yt-dlp `--output` template next to `existingFilePath`
+ * (e.g. `/dir/Video.mp4` → `/dir/Video (2).%(ext)s`) while escaping literal `%`.
+ */
+export const computeCopyOutputTemplate = (
+  existingFilePath: string,
+  fileExists: (candidate: string) => boolean = existsSync,
+): string => {
+  const dir = dirname(existingFilePath);
+  const ext = extname(existingFilePath);
+  const stem = basename(existingFilePath, ext).replace(/ \(\d+\)$/, "");
+  let n = 2;
+  while (fileExists(join(dir, `${stem} (${n})${ext}`))) {
+    n += 1;
+  }
+  const escapedStem = `${stem} (${n})`.replaceAll("%", "%%");
+  return join(dir, `${escapedStem}.%(ext)s`);
+};
+
+const replaceOutputFlag = (args: ReadonlyArray<string>, outputTemplate: string): string[] => {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "-o" || arg === "--output") {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--output=") || (arg.startsWith("-o") && arg.length > 2)) {
+      continue;
+    }
+    out.push(arg);
+  }
+  out.push("--output", outputTemplate);
+  return out;
+};
+
 export const buildDownloadArgs = (
   url: string,
   preferences: Preferences,
   ffmpegPath: string,
-  options?: { readonly nodePath?: string },
+  options?: {
+    readonly nodePath?: string;
+    readonly overwrite?: boolean;
+    readonly outputTemplate?: string;
+    readonly progressFile?: string;
+  },
 ): string[] => {
-  const customArgs = stripJsRuntimeFlags(parseCustomYtDlpArgs(preferences.base.general.customArgs));
+  const rawCustomArgs = stripJsRuntimeFlags(
+    parseCustomYtDlpArgs(preferences.base.general.customArgs),
+  );
+  const customArgs = options?.overwrite
+    ? rawCustomArgs.filter(
+        (arg) => arg !== "-w" && arg !== "--no-overwrites" && arg !== "--no-force-overwrites",
+      )
+    : rawCustomArgs;
+  const hasExplicitQuiet = hasCliFlag(customArgs, ["-q", "--quiet"]);
   const defaultArgs = [
     "--print",
     "before_dl:before_dl:%(title)s|%(thumbnail)s|%(duration)s|%(filesize,filesize_approx)s",
@@ -692,6 +966,7 @@ export const buildDownloadArgs = (
     "--progress",
     "--progress-template",
     "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+    ...(hasExplicitQuiet ? [] : ["--no-quiet"]),
   ];
 
   if (customArgs.length > 0) {
@@ -699,24 +974,43 @@ export const buildDownloadArgs = (
       "--js-runtimes",
       options?.nodePath ? `node:${options.nodePath}` : JsRuntimesEnum.NODE,
     ];
-    if (preferences.base.filesystem.output && !hasCustomOutputFlag(customArgs)) {
+    if (
+      !options?.outputTemplate &&
+      preferences.base.filesystem.output &&
+      !hasCustomOutputFlag(customArgs)
+    ) {
       runtimeArgs.push("--paths", `home:${preferences.base.filesystem.output}`);
     }
-    return [...defaultArgs, ...runtimeArgs, ...customArgs, url];
+    const baseCustomArgs = options?.outputTemplate
+      ? replaceOutputFlag(customArgs, options.outputTemplate)
+      : customArgs;
+    const overwriteArgs = options?.overwrite ? ["--force-overwrites"] : [];
+    return [...defaultArgs, ...runtimeArgs, ...baseCustomArgs, ...overwriteArgs, url];
   }
 
   const baseArgs = buildBaseArgs(preferences.base, options?.nodePath);
   const typeArgs =
     preferences.type === "audio"
       ? buildAudioArgs(preferences.audio)
-      : buildVideoArgs(preferences.video);
+      : buildVideoArgs(preferences.video, { progressFile: options?.progressFile });
 
   const combinedArgs = [...defaultArgs, ...baseArgs, ...typeArgs];
   // A playlist URL means the whole playlist, even when the
   // "no playlist" preference is on (it governs single-video links
   // that happen to carry a list parameter).
-  const effectiveArgs = isPlaylistUrl(url)
+  const playlistResolved = isPlaylistUrl(url)
     ? combinedArgs.filter((arg) => arg !== "--no-playlist")
     : combinedArgs;
+  const outputResolved = options?.outputTemplate
+    ? replaceOutputFlag(playlistResolved, options.outputTemplate)
+    : playlistResolved;
+  const effectiveArgs = options?.overwrite
+    ? [
+        ...outputResolved.filter(
+          (arg) => arg !== "--no-overwrites" && arg !== "--no-force-overwrites",
+        ),
+        "--force-overwrites",
+      ]
+    : outputResolved;
   return [...resolveConflictingFlags(effectiveArgs), url];
 };

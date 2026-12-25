@@ -3,6 +3,8 @@ import { Schema } from "effect";
 
 export const StartDownloadParamsSchema = Schema.Struct({
   url: Schema.String,
+  overwrite: Schema.optional(Schema.Boolean),
+  saveAsPath: Schema.optional(Schema.String),
 });
 export type StartDownloadParams = typeof StartDownloadParamsSchema.Type;
 
@@ -40,12 +42,27 @@ export const BinariesStatusSchema = Schema.Struct({
   ytDlpOutdated: Schema.optional(Schema.Boolean),
   ffmpegMinVersion: Schema.optional(Schema.String),
   ytDlpMinVersion: Schema.optional(Schema.String),
-  ffmpegSource: Schema.optional(Schema.Literals(["managed", "system"])),
+  ffmpegSource: Schema.optional(Schema.Literals(["managed", "system", "custom"])),
+  ffmpegPath: Schema.optional(Schema.String),
+  ffprobePath: Schema.optional(Schema.String),
   ytDlpSource: Schema.optional(Schema.Literals(["managed", "system"])),
-  systemFfmpegAvailable: Schema.optional(Schema.Boolean),
   managedBinariesSizeBytes: Schema.optional(Schema.Number),
 });
 export type BinariesStatus = typeof BinariesStatusSchema.Type;
+
+export const SetupFfmpegParamsSchema = Schema.Struct({
+  targetDir: Schema.optional(Schema.String),
+});
+export type SetupFfmpegParams = typeof SetupFfmpegParamsSchema.Type;
+
+export const PickFfmpegDirParamsSchema = Schema.Struct({
+  startingFolder: Schema.optional(Schema.String),
+});
+export type PickFfmpegDirParams = typeof PickFfmpegDirParamsSchema.Type;
+
+export type PickExistingFfmpegResult =
+  | { readonly cancelled: true }
+  | { readonly cancelled: false; readonly status: BinariesStatus; readonly error?: string };
 
 export const BinaryUpdateStateSchema = Schema.Struct({
   ytDlp: Schema.Literals(["idle", "checking", "updating"]),
@@ -99,6 +116,7 @@ export type DownloadProgressPayload = typeof DownloadProgressPayloadSchema.Type;
 export const DownloadStagePayloadSchema = Schema.Struct({
   id: Schema.String,
   stage: Schema.String,
+  percent: Schema.optional(Schema.Number),
 });
 export type DownloadStagePayload = typeof DownloadStagePayloadSchema.Type;
 
@@ -118,6 +136,14 @@ export const DownloadCompletePayloadSchema = Schema.Struct({
   filePath: Schema.String,
 });
 export type DownloadCompletePayload = typeof DownloadCompletePayloadSchema.Type;
+
+export const DownloadExistsPayloadSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  filePath: Schema.String,
+  url: Schema.String,
+});
+export type DownloadExistsPayload = typeof DownloadExistsPayloadSchema.Type;
 
 export const DownloadErrorPayloadSchema = Schema.Struct({
   id: Schema.String,
@@ -199,16 +225,20 @@ export interface AppRequests {
     response: string;
   };
   ffmpegUpdate: {
-    params: void;
+    params: SetupFfmpegParams | undefined;
     response: FfmpegUpdateResult;
   };
   ffmpegVersion: {
     params: void;
     response: string;
   };
-  useSystemFfmpeg: {
-    params: void;
-    response: BinariesStatus;
+  pickFfmpegInstallDir: {
+    params: PickFfmpegDirParams | undefined;
+    response: string | null;
+  };
+  pickExistingFfmpeg: {
+    params: PickFfmpegDirParams | undefined;
+    response: PickExistingFfmpegResult;
   };
   removeDownloadedBinaries: {
     params: void;
@@ -224,7 +254,7 @@ export interface AppRequests {
     response: BinariesStatus;
   };
   setupFfmpeg: {
-    params: void;
+    params: SetupFfmpegParams | undefined;
     response: void;
   };
   setupYtdlp: {
@@ -246,6 +276,7 @@ export interface AppEvents {
   downloadPaused: DownloadPausedPayload;
   downloadResumed: DownloadResumedPayload;
   downloadComplete: DownloadCompletePayload;
+  downloadExists: DownloadExistsPayload;
   downloadError: DownloadErrorPayload;
   downloadCancel: DownloadCancelPayload;
 }

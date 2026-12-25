@@ -5,6 +5,7 @@ import { validateExternalHttpUrl } from "@grabbr/shared/url";
 import { Context, Effect, Layer } from "effect";
 
 import { DesktopBridgeError } from "../errors.ts";
+import { findExistingStartFolder } from "../lib/ffmpeg-toolchain.ts";
 
 export class DesktopBridge extends Context.Service<
   DesktopBridge,
@@ -12,6 +13,12 @@ export class DesktopBridge extends Context.Service<
     readonly selectFolder: Effect.Effect<string | null, DesktopBridgeError>;
     readonly selectFile: (
       extensions?: ReadonlyArray<string>,
+    ) => Effect.Effect<string | null, DesktopBridgeError>;
+    readonly pickFfmpegInstallDir: (
+      startingFolder?: string,
+    ) => Effect.Effect<string | null, DesktopBridgeError>;
+    readonly pickExistingFfmpeg: (
+      startingFolder?: string,
     ) => Effect.Effect<string | null, DesktopBridgeError>;
     readonly showItemInFolder: (filePath: string) => Effect.Effect<void, DesktopBridgeError>;
     readonly openExternalUrl: (url: string) => Effect.Effect<void, DesktopBridgeError>;
@@ -79,6 +86,49 @@ export class DesktopBridge extends Context.Service<
                 return result.canceled ? null : (result.filePaths[0] ?? null);
               },
               catch: (cause) => new DesktopBridgeError({ operation: "selectFile", cause }),
+            }),
+
+          pickFfmpegInstallDir: (startingFolder) =>
+            Effect.tryPromise({
+              try: async () => {
+                const options: Electron.OpenDialogOptions = {
+                  title: "Choose FFmpeg download folder",
+                  defaultPath: findExistingStartFolder(startingFolder),
+                  properties: ["openDirectory", "createDirectory"],
+                };
+                const win = activeWindow();
+                const result = win
+                  ? await dialog.showOpenDialog(win, options)
+                  : await dialog.showOpenDialog(options);
+                return result.canceled ? null : (result.filePaths[0] ?? null);
+              },
+              catch: (cause) =>
+                new DesktopBridgeError({ operation: "pickFfmpegInstallDir", cause }),
+            }),
+
+          pickExistingFfmpeg: (startingFolder) =>
+            Effect.tryPromise({
+              try: async () => {
+                const options: Electron.OpenDialogOptions = {
+                  title: "Select ffmpeg executable",
+                  defaultPath: findExistingStartFolder(startingFolder),
+                  properties: ["openFile"],
+                  ...(process.platform === "win32"
+                    ? {
+                        filters: [
+                          { name: "FFmpeg executable", extensions: ["exe"] },
+                          { name: "All files", extensions: ["*"] },
+                        ],
+                      }
+                    : {}),
+                };
+                const win = activeWindow();
+                const result = win
+                  ? await dialog.showOpenDialog(win, options)
+                  : await dialog.showOpenDialog(options);
+                return result.canceled ? null : (result.filePaths[0] ?? null);
+              },
+              catch: (cause) => new DesktopBridgeError({ operation: "pickExistingFfmpeg", cause }),
             }),
 
           showItemInFolder: (filePath) =>

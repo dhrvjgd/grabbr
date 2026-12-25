@@ -69,7 +69,11 @@ export class PreferencesRepository extends Context.Service<
                 CREATE TABLE IF NOT EXISTS preferences (
                   key   TEXT PRIMARY KEY,
                   value TEXT NOT NULL
-                )
+                );
+                CREATE TABLE IF NOT EXISTS schema_meta (
+                  key   TEXT PRIMARY KEY,
+                  value TEXT NOT NULL
+                );
               `);
               return database;
             },
@@ -121,6 +125,49 @@ export class PreferencesRepository extends Context.Service<
 
             if (loaded.base.filesystem.cookies) {
               loaded = withByPath(loaded, "base.filesystem.cookies", "");
+            }
+
+            // One-time migration: map legacy "Auto" / old quality numbers onto the
+            // new Lossless (0) / High (16) / Balanced (20) / Compact (24) / Small (28) tiers
+            // so existing users with old `nvenc.cq = 0` ("Auto") don't silently trigger lossless.
+            const migrated = db
+              .prepare(`SELECT value FROM schema_meta WHERE key = 'reencode_quality_v1'`)
+              .get() as { value: string } | undefined;
+            if (!migrated) {
+              const snapLegacy = (
+                value: number,
+                legacyMap: Readonly<Record<number, number>>,
+              ): number => {
+                if (value in legacyMap) return legacyMap[value]!;
+                return value;
+              };
+              const ppa = loaded.video.custom.postProcessing.postProcessorArgs;
+              const nextCpuCrf = snapLegacy(ppa.cpu.crf, { 18: 16, 23: 20, 32: 28 });
+              const nextNvencCq = snapLegacy(ppa.nvenc.cq, { 0: 20, 19: 20, 32: 28 });
+              const nextAmfQp = snapLegacy(ppa.amf.qp, { [-1]: 20, 19: 20, 32: 28 });
+              const nextQsvQ = snapLegacy(ppa.qsv.globalQuality, {
+                25: 20,
+                19: 20,
+                23: 24,
+                32: 28,
+              });
+
+              const updates: Array<[PreferenceKey, number]> = [
+                ["video.custom.postProcessing.postProcessorArgs.cpu.crf", nextCpuCrf],
+                ["video.custom.postProcessing.postProcessorArgs.nvenc.cq", nextNvencCq],
+                ["video.custom.postProcessing.postProcessorArgs.amf.qp", nextAmfQp],
+                ["video.custom.postProcessing.postProcessorArgs.qsv.globalQuality", nextQsvQ],
+              ];
+              for (const [prefKey, nextVal] of updates) {
+                const prevVal = getByPath(loaded, prefKey);
+                if (prevVal !== nextVal) {
+                  loaded = withByPath(loaded, prefKey, nextVal);
+                  stmtSet.run(prefKey, JSON.stringify(nextVal));
+                }
+              }
+              db.prepare(
+                `INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('reencode_quality_v1', '1')`,
+              ).run();
             }
 
             return loaded;

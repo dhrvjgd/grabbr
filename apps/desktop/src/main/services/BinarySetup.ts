@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
 import {
@@ -29,6 +29,16 @@ import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effec
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BinarySetupError } from "../errors.ts";
+import {
+  cleanupLegacyFfmpegBinDir,
+  clearSavedToolchainConfig,
+  normalizeNativePath,
+  readSavedToolchainConfigSync,
+  resolveDefaultFfmpegBinDir,
+  resolveFfmpegSelection,
+  resolveInstallTargetDir,
+  saveToolchainConfig,
+} from "../lib/ffmpeg-toolchain.ts";
 import { findExecutable } from "../lib/which.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
 
@@ -36,7 +46,12 @@ const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 const CHECKSUM_TIMEOUT_MS = 15_000;
 
 export type BinarySetupConfig = {
+  /** Grabbr's app-local bin dir (`userData/bin`) used for yt-dlp and legacy FFmpeg cleanup. */
   readonly binDir: string;
+  /** Grabbr's `userData` directory where `toolchain.json` is stored (defaults to `dirname(binDir)`). */
+  readonly userDataDir?: string;
+  /** Default shared FFmpeg binary dir (defaults to `~/.local/bin` or `%LOCALAPPDATA%\\ffmpeg\\bin`). */
+  readonly ffmpegBinDir?: string;
   /** Overrides used by tests to point downloads at a local server. */
   readonly ytDlpUrl?: string;
   readonly ytDlpChecksumUrl?: string;
@@ -199,9 +214,14 @@ export class BinarySetup extends Context.Service<
   {
     readonly getStatus: Effect.Effect<BinariesStatus>;
     readonly getFfmpegVersion: Effect.Effect<string, BinarySetupError>;
-    readonly setupFfmpeg: Effect.Effect<void, BinarySetupError>;
+    readonly setupFfmpeg: (options?: {
+      readonly targetDir?: string;
+    }) => Effect.Effect<void, BinarySetupError>;
     readonly setupYtDlp: Effect.Effect<void, BinarySetupError>;
-    readonly removeManagedFfmpeg: Effect.Effect<BinariesStatus, BinarySetupError>;
+    readonly useExistingFfmpeg: (
+      selectedPath: string,
+    ) => Effect.Effect<BinariesStatus, BinarySetupError>;
+    readonly cleanupLegacyFfmpeg: Effect.Effect<void>;
     readonly removeDownloadedBinaries: Effect.Effect<BinariesStatus, BinarySetupError>;
     readonly subscribeProgress: Stream.Stream<BinarySetupProgressPayload>;
   }
@@ -226,9 +246,11 @@ export class BinarySetup extends Context.Service<
 
         const isWindows = process.platform === "win32";
         const { binDir } = config;
+        const userDataDir = config.userDataDir ?? dirname(binDir);
+        const defaultFfmpegBinDir = config.ffmpegBinDir ?? resolveDefaultFfmpegBinDir();
 
-        const ffmpegPath = join(binDir, exeName("ffmpeg"));
-        const ffprobePath = join(binDir, exeName("ffprobe"));
+        const defaultFfmpegPath = join(defaultFfmpegBinDir, exeName("ffmpeg"));
+        const defaultFfprobePath = join(defaultFfmpegBinDir, exeName("ffprobe"));
         const ytDlpPath = join(binDir, exeName("yt-dlp"));
 
         const emitProgress = (payload: BinarySetupProgressPayload): void => {
@@ -293,88 +315,108 @@ export class BinarySetup extends Context.Service<
         const extractYtDlpLabel = (stdout: string): string | undefined =>
           parseYtDlpVersion(stdout) ?? (stdout.split(/\r?\n/, 1)[0]?.trim() || undefined);
 
-        const resolveFfmpegPair = Effect.gen(function* () {
-          if (existsSync(ffmpegPath) && existsSync(ffprobePath)) {
-            return { ffmpeg: ffmpegPath, ffprobe: ffprobePath, source: "managed" as const };
+        const probeFfmpegPair = (ffmpegFile: string, ffprobeFile: string) =>
+          Effect.gen(function* () {
+            const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
+              [
+                probeWithOutput("ffmpeg", ffmpegFile, ["-version"]),
+                probe("ffprobe", ffprobeFile, ["-version"]),
+              ],
+              { concurrency: "unbounded" },
+            );
+            return { ffmpegProbe, ffprobeOk };
+          });
+
+        const resolveFfmpegCandidate = Effect.gen(function* () {
+          const saved = readSavedToolchainConfigSync(userDataDir);
+          if (saved) {
+            if (existsSync(saved.ffmpegPath) && existsSync(saved.ffprobePath)) {
+              const probed = yield* probeFfmpegPair(saved.ffmpegPath, saved.ffprobePath);
+              if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
+                return {
+                  ffmpeg: saved.ffmpegPath,
+                  ffprobe: saved.ffprobePath,
+                  source: "custom" as const,
+                  ffmpegStdout: probed.ffmpegProbe.stdout,
+                };
+              }
+            }
+            yield* Effect.promise(() => clearSavedToolchainConfig(userDataDir));
           }
+
+          const sysFfmpeg = findExecutable(exeName("ffmpeg")) ?? findExecutable("ffmpeg");
+          const sysFfprobe = findExecutable(exeName("ffprobe")) ?? findExecutable("ffprobe");
+          if (sysFfmpeg && sysFfprobe) {
+            const probed = yield* probeFfmpegPair(sysFfmpeg, sysFfprobe);
+            if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
+              return {
+                ffmpeg: sysFfmpeg,
+                ffprobe: sysFfprobe,
+                source: "system" as const,
+                ffmpegStdout: probed.ffmpegProbe.stdout,
+              };
+            }
+          }
+
+          if (existsSync(defaultFfmpegPath) && existsSync(defaultFfprobePath)) {
+            const probed = yield* probeFfmpegPair(defaultFfmpegPath, defaultFfprobePath);
+            if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
+              return {
+                ffmpeg: defaultFfmpegPath,
+                ffprobe: defaultFfprobePath,
+                source: "managed" as const,
+                ffmpegStdout: probed.ffmpegProbe.stdout,
+              };
+            }
+          }
+
           if (Option.isSome(maybeResolver)) {
             const resolved = yield* maybeResolver.value.resolveBinary("ffmpeg").pipe(Effect.option);
             const resolvedProbe = yield* maybeResolver.value
               .resolveBinary("ffprobe")
               .pipe(Effect.option);
             if (Option.isSome(resolved) && Option.isSome(resolvedProbe)) {
-              const source =
-                resolve(resolved.value) === resolve(ffmpegPath) &&
-                resolve(resolvedProbe.value) === resolve(ffprobePath)
-                  ? ("managed" as const)
-                  : ("system" as const);
-              return { ffmpeg: resolved.value, ffprobe: resolvedProbe.value, source };
+              const probed = yield* probeFfmpegPair(resolved.value, resolvedProbe.value);
+              if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
+                const source =
+                  resolve(resolved.value) === resolve(defaultFfmpegPath) &&
+                  resolve(resolvedProbe.value) === resolve(defaultFfprobePath)
+                    ? ("managed" as const)
+                    : ("system" as const);
+                return {
+                  ffmpeg: resolved.value,
+                  ffprobe: resolvedProbe.value,
+                  source,
+                  ffmpegStdout: probed.ffmpegProbe.stdout,
+                };
+              }
             }
           }
+
           return null;
         });
 
-        const checkSystemFfmpeg = Effect.gen(function* () {
-          const sysFfmpeg = findExecutable(exeName("ffmpeg")) ?? findExecutable("ffmpeg");
-          const sysFfprobe = findExecutable(exeName("ffprobe")) ?? findExecutable("ffprobe");
-          if (!sysFfmpeg || !sysFfprobe) {
-            return false;
-          }
-          if (
-            resolve(sysFfmpeg) === resolve(ffmpegPath) ||
-            resolve(sysFfprobe) === resolve(ffprobePath)
-          ) {
-            return false;
-          }
-          const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
-            [
-              probeWithOutput("ffmpeg", sysFfmpeg, ["-version"]),
-              probe("ffprobe", sysFfprobe, ["-version"]),
-            ],
-            { concurrency: "unbounded" },
-          );
-          if (!ffmpegProbe.ok || !ffprobeOk) {
-            return false;
-          }
-          return isFfmpegVersionSatisfied(ffmpegProbe.stdout, minVersions.ffmpeg);
-        });
-
         const checkFfmpegStatus = Effect.gen(function* () {
-          const pair = yield* resolveFfmpegPair;
+          const pair = yield* resolveFfmpegCandidate;
           if (!pair) {
             return {
               ready: false,
               outdated: false,
               version: undefined as string | undefined,
-              source: undefined as "managed" | "system" | undefined,
-              systemAvailable: false,
+              source: undefined as "managed" | "system" | "custom" | undefined,
+              ffmpegPath: undefined as string | undefined,
+              ffprobePath: undefined as string | undefined,
             };
           }
-          const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
-            [
-              probeWithOutput("ffmpeg", pair.ffmpeg, ["-version"]),
-              probe("ffprobe", pair.ffprobe, ["-version"]),
-            ],
-            { concurrency: "unbounded" },
-          );
-          if (!ffmpegProbe.ok || !ffprobeOk) {
-            return {
-              ready: false,
-              outdated: false,
-              version: undefined as string | undefined,
-              source: pair.source,
-              systemAvailable: false,
-            };
-          }
-          const version = extractFfmpegLabel(ffmpegProbe.stdout);
-          const satisfied = isFfmpegVersionSatisfied(ffmpegProbe.stdout, minVersions.ffmpeg);
-          const systemAvailable = pair.source === "system" ? satisfied : yield* checkSystemFfmpeg;
+          const version = extractFfmpegLabel(pair.ffmpegStdout);
+          const satisfied = isFfmpegVersionSatisfied(pair.ffmpegStdout, minVersions.ffmpeg);
           return {
             ready: satisfied,
             outdated: !satisfied,
             version,
             source: pair.source,
-            systemAvailable,
+            ffmpegPath: pair.ffmpeg,
+            ffprobePath: pair.ffprobe,
           };
         });
 
@@ -418,37 +460,51 @@ export class BinarySetup extends Context.Service<
           };
         });
 
-        const computeManagedSizeBytes = Effect.tryPromise({
-          try: async () => {
-            let total = 0;
-            for (const file of [ffmpegPath, ffprobePath, ytDlpPath]) {
-              try {
-                total += (await stat(file)).size;
-              } catch {
-                // Missing file contributes 0 bytes.
+        const computeManagedSizeBytes = (activeFfmpeg?: string, activeFfprobe?: string) =>
+          Effect.tryPromise({
+            try: async () => {
+              let total = 0;
+              const resolvedActiveFfmpeg = activeFfmpeg ? resolve(activeFfmpeg) : undefined;
+              const resolvedActiveFfprobe = activeFfprobe ? resolve(activeFfprobe) : undefined;
+              for (const file of [
+                ytDlpPath,
+                join(binDir, exeName("ffmpeg")),
+                join(binDir, exeName("ffprobe")),
+              ]) {
+                const resolvedFile = resolve(file);
+                if (
+                  resolvedFile === resolvedActiveFfmpeg ||
+                  resolvedFile === resolvedActiveFfprobe
+                ) {
+                  continue;
+                }
+                try {
+                  total += (await stat(file)).size;
+                } catch {
+                  // Missing file contributes 0 bytes.
+                }
               }
-            }
-            return total;
-          },
-          catch: () => 0,
-        }).pipe(Effect.orElseSucceed(() => 0));
+              return total;
+            },
+            catch: () => 0,
+          }).pipe(Effect.orElseSucceed(() => 0));
 
         const getFfmpegVersion = Effect.gen(function* () {
-          const pair = yield* resolveFfmpegPair;
+          const pair = yield* resolveFfmpegCandidate;
           if (!pair) {
             return yield* fail("ffmpeg", "FFmpeg binary not found");
           }
-          const result = yield* probeWithOutput("ffmpeg", pair.ffmpeg, ["-version"]);
-          if (!result.ok) {
-            return yield* fail("ffmpeg", "Failed to read FFmpeg version");
-          }
-          return extractFfmpegLabel(result.stdout) ?? "unknown";
+          return extractFfmpegLabel(pair.ffmpegStdout) ?? "unknown";
         });
 
         const getStatus = Effect.gen(function* () {
-          const [ffmpegState, ytDlpState, managedBinariesSizeBytes] = yield* Effect.all(
-            [checkFfmpegStatus, checkYtDlpStatus, computeManagedSizeBytes],
+          const [ffmpegState, ytDlpState] = yield* Effect.all(
+            [checkFfmpegStatus, checkYtDlpStatus],
             { concurrency: "unbounded" },
+          );
+          const managedBinariesSizeBytes = yield* computeManagedSizeBytes(
+            ffmpegState.ffmpegPath,
+            ffmpegState.ffprobePath,
           );
           const status: BinariesStatus = {
             ffmpeg: ffmpegState.ready,
@@ -460,8 +516,9 @@ export class BinarySetup extends Context.Service<
             ffmpegMinVersion: ffmpegMinLabel,
             ytDlpMinVersion: ytDlpMinLabel,
             ffmpegSource: ffmpegState.source,
+            ffmpegPath: ffmpegState.ffmpegPath,
+            ffprobePath: ffmpegState.ffprobePath,
             ytDlpSource: ytDlpState.source,
-            systemFfmpegAvailable: ffmpegState.systemAvailable,
             managedBinariesSizeBytes,
           };
           yield* Effect.logInfo("Binaries status", status);
@@ -567,10 +624,26 @@ export class BinarySetup extends Context.Service<
                 catch: (cause) => fail(binary, `Failed to make ${file} executable`, cause),
               });
 
-        const ensureBinDir = (binary: string) =>
+        const ensureDir = (binary: string, dir: string) =>
           Effect.tryPromise({
-            try: () => mkdir(binDir, { recursive: true }),
-            catch: (cause) => fail(binary, `Failed to create ${binDir}`, cause),
+            try: () => mkdir(dir, { recursive: true }),
+            catch: (cause) => fail(binary, `Failed to create ${dir}`, cause),
+          });
+
+        const ensureWritableDir = (binary: string, dir: string) =>
+          Effect.tryPromise({
+            try: async () => {
+              await mkdir(dir, { recursive: true });
+              const probeFile = join(dir, `.grabbr-write-test-${process.pid}-${Date.now()}`);
+              await writeFile(probeFile, "", "utf8");
+              await rm(probeFile, { force: true }).catch(() => undefined);
+            },
+            catch: (cause) =>
+              fail(
+                binary,
+                `Cannot write to folder ${dir}. Choose a writable folder and try again.`,
+                cause,
+              ),
           });
 
         const verifyChecksum = Effect.fn("BinarySetup.verifyChecksum")(function* (
@@ -625,7 +698,7 @@ export class BinarySetup extends Context.Service<
         });
 
         const setupYtDlpOnce = Effect.gen(function* () {
-          yield* ensureBinDir("yt-dlp");
+          yield* ensureDir("yt-dlp", binDir);
           const filename = ytDlpFilenameFor(process.platform, process.arch);
           if (!config.ytDlpUrl && !filename) {
             return yield* fail(
@@ -701,6 +774,7 @@ export class BinarySetup extends Context.Service<
         };
 
         const installArchiveBinaries = Effect.fn("BinarySetup.installArchiveBinaries")(function* (
+          installDir: string,
           url: string,
           checksumUrl: string | undefined,
           strictChecksum: boolean,
@@ -709,6 +783,8 @@ export class BinarySetup extends Context.Service<
           onDownloadProgress?: (downloadedBytes: number, totalBytes?: number) => void,
           onDownloadComplete?: () => void,
         ) {
+          const targetFfmpegPath = join(installDir, exeName("ffmpeg"));
+          const targetFfprobePath = join(installDir, exeName("ffprobe"));
           const isZip = url.endsWith(".zip") || url.includes("/zip");
           const suffix = isZip ? "zip" : url.endsWith(".tar.xz") ? "tar.xz" : "tar";
           const unique = crypto.randomUUID();
@@ -761,8 +837,8 @@ export class BinarySetup extends Context.Service<
                 binaries,
                 Effect.fnUntraced(function* ({ name, args }) {
                   const base = name.startsWith("ffprobe") ? "ffprobe" : "ffmpeg";
-                  const dest = base === "ffprobe" ? ffprobePath : ffmpegPath;
-                  const staging = join(binDir, `${base}.staging${isWindows ? ".exe" : ""}`);
+                  const dest = base === "ffprobe" ? targetFfprobePath : targetFfmpegPath;
+                  const staging = join(installDir, `${base}.staging${isWindows ? ".exe" : ""}`);
                   const src = yield* Effect.tryPromise({
                     try: () => findFile(extractDir, name),
                     catch: (cause) => fail("ffmpeg", `Failed searching ${name} in archive`, cause),
@@ -816,107 +892,194 @@ export class BinarySetup extends Context.Service<
           );
         });
 
-        const setupFfmpegOnce = Effect.gen(function* () {
-          yield* ensureBinDir("ffmpeg");
-          const os = process.platform as OS;
-          const archives = config.ffmpegUrl
-            ? [
-                {
-                  url: config.ffmpegUrl,
-                  checksumUrl: config.ffmpegChecksumUrl,
-                  binaries: [
-                    { name: exeName("ffmpeg"), args: ["-version"] },
-                    { name: exeName("ffprobe"), args: ["-version"] },
-                  ],
-                },
-              ]
-            : ffmpegArchivesFor(process.platform, process.arch);
+        const persistAndCleanupFfmpeg = (
+          installedFfmpeg: string,
+          installedFfprobe: string,
+          explicitTarget: boolean,
+        ) =>
+          Effect.tryPromise({
+            try: async () => {
+              const normalizedDefaultDir = normalizeNativePath(defaultFfmpegBinDir);
+              const normalizedInstalledDir = normalizeNativePath(dirname(installedFfmpeg));
+              if (explicitTarget || normalizedInstalledDir !== normalizedDefaultDir) {
+                await saveToolchainConfig(userDataDir, installedFfmpeg, installedFfprobe);
+              } else {
+                await clearSavedToolchainConfig(userDataDir);
+              }
+              await cleanupLegacyFfmpegBinDir(binDir, {
+                ffmpegPath: installedFfmpeg,
+                ffprobePath: installedFfprobe,
+              });
+            },
+            catch: (cause) => fail("ffmpeg", "Failed to save FFmpeg location", cause),
+          });
 
-          if (!archives) {
-            return yield* fail(
-              "ffmpeg",
-              `Unsupported platform for FFmpeg: ${process.platform}/${process.arch}`,
-            );
-          }
-
-          const archiveStats = archives.map(() => ({
-            downloaded: 0,
-            total: undefined as number | undefined,
-            known: false,
-          }));
-          let remainingDownloads = archives.length;
-
-          const aggregateTotals = () => {
-            const downloaded = archiveStats.reduce((sum, entry) => sum + entry.downloaded, 0);
-            const allKnown = archiveStats.every((entry) => entry.known);
-            const allHaveTotals =
-              allKnown && archiveStats.every((entry) => entry.total !== undefined);
-            const total = allHaveTotals
-              ? archiveStats.reduce((sum, entry) => sum + (entry.total ?? 0), 0)
+        const setupFfmpegOnce = (options?: { readonly targetDir?: string }) =>
+          Effect.gen(function* () {
+            const normalizedTarget = options?.targetDir?.trim()
+              ? normalizeNativePath(options.targetDir)
               : undefined;
-            return { downloaded, total };
-          };
+            const installDir = normalizedTarget
+              ? resolveInstallTargetDir(normalizedTarget)
+              : defaultFfmpegBinDir;
+            const targetFfmpegPath = join(installDir, exeName("ffmpeg"));
+            const targetFfprobePath = join(installDir, exeName("ffprobe"));
 
-          yield* Effect.forEach(
-            archives,
-            ({ url, checksumUrl, binaries }, index) =>
-              installArchiveBinaries(
-                url,
-                checksumUrl,
-                Boolean(checksumUrl),
-                binaries,
-                os,
-                (loaded, total) => {
-                  const stat = archiveStats[index]!;
-                  stat.downloaded = loaded;
-                  stat.total = total;
-                  stat.known = true;
-                  const agg = aggregateTotals();
-                  emitProgress({
-                    binary: "ffmpeg",
-                    phase: "downloading",
-                    downloadedBytes: agg.downloaded,
-                    totalBytes: agg.total,
-                  });
-                },
-                () => {
-                  remainingDownloads -= 1;
-                  if (remainingDownloads === 0) {
+            if (normalizedTarget && existsSync(targetFfmpegPath) && existsSync(targetFfprobePath)) {
+              const probed = yield* probeFfmpegPair(targetFfmpegPath, targetFfprobePath);
+              if (
+                probed.ffmpegProbe.ok &&
+                probed.ffprobeOk &&
+                isFfmpegVersionSatisfied(probed.ffmpegProbe.stdout, minVersions.ffmpeg)
+              ) {
+                yield* persistAndCleanupFfmpeg(targetFfmpegPath, targetFfprobePath, true);
+                return;
+              }
+            }
+
+            yield* ensureWritableDir("ffmpeg", installDir);
+            const os = process.platform as OS;
+            const archives = config.ffmpegUrl
+              ? [
+                  {
+                    url: config.ffmpegUrl,
+                    checksumUrl: config.ffmpegChecksumUrl,
+                    binaries: [
+                      { name: exeName("ffmpeg"), args: ["-version"] },
+                      { name: exeName("ffprobe"), args: ["-version"] },
+                    ],
+                  },
+                ]
+              : ffmpegArchivesFor(process.platform, process.arch);
+
+            if (!archives) {
+              return yield* fail(
+                "ffmpeg",
+                `Unsupported platform for FFmpeg: ${process.platform}/${process.arch}`,
+              );
+            }
+
+            const archiveStats = archives.map(() => ({
+              downloaded: 0,
+              total: undefined as number | undefined,
+              known: false,
+            }));
+            let remainingDownloads = archives.length;
+
+            const aggregateTotals = () => {
+              const downloaded = archiveStats.reduce((sum, entry) => sum + entry.downloaded, 0);
+              const allKnown = archiveStats.every((entry) => entry.known);
+              const allHaveTotals =
+                allKnown && archiveStats.every((entry) => entry.total !== undefined);
+              const total = allHaveTotals
+                ? archiveStats.reduce((sum, entry) => sum + (entry.total ?? 0), 0)
+                : undefined;
+              return { downloaded, total };
+            };
+
+            yield* Effect.forEach(
+              archives,
+              ({ url, checksumUrl, binaries }, index) =>
+                installArchiveBinaries(
+                  installDir,
+                  url,
+                  checksumUrl,
+                  Boolean(checksumUrl),
+                  binaries,
+                  os,
+                  (loaded, total) => {
+                    const stat = archiveStats[index]!;
+                    stat.downloaded = loaded;
+                    stat.total = total;
+                    stat.known = true;
                     const agg = aggregateTotals();
                     emitProgress({
                       binary: "ffmpeg",
-                      phase: "installing",
+                      phase: "downloading",
                       downloadedBytes: agg.downloaded,
                       totalBytes: agg.total,
                     });
-                  }
-                },
-              ),
-            { concurrency: "unbounded" },
+                  },
+                  () => {
+                    remainingDownloads -= 1;
+                    if (remainingDownloads === 0) {
+                      const agg = aggregateTotals();
+                      emitProgress({
+                        binary: "ffmpeg",
+                        phase: "installing",
+                        downloadedBytes: agg.downloaded,
+                        totalBytes: agg.total,
+                      });
+                    }
+                  },
+                ),
+              { concurrency: "unbounded" },
+            );
+
+            yield* persistAndCleanupFfmpeg(
+              targetFfmpegPath,
+              targetFfprobePath,
+              Boolean(normalizedTarget),
+            );
+          });
+
+        const useExistingFfmpegOnce = (selectedPath: string) =>
+          Effect.gen(function* () {
+            const selection = yield* Effect.tryPromise({
+              try: () => resolveFfmpegSelection(selectedPath),
+              catch: (cause) => fail("ffmpeg", "Failed to inspect selected FFmpeg path", cause),
+            });
+            if (!selection.ok) {
+              return yield* fail("ffmpeg", selection.message);
+            }
+
+            const ffmpegBin = exeName("ffmpeg");
+            const ffprobeBin = exeName("ffprobe");
+            const probed = yield* probeFfmpegPair(selection.ffmpegPath, selection.ffprobePath);
+            if (!probed.ffmpegProbe.ok) {
+              return yield* fail(
+                "ffmpeg",
+                `Selected ${ffmpegBin} failed to run (-version check failed).`,
+              );
+            }
+            if (!probed.ffprobeOk) {
+              return yield* fail(
+                "ffmpeg",
+                `Found ${ffprobeBin} beside ${ffmpegBin}, but it failed to run (-version check failed).`,
+              );
+            }
+            if (!isFfmpegVersionSatisfied(probed.ffmpegProbe.stdout, minVersions.ffmpeg)) {
+              const got = extractFfmpegLabel(probed.ffmpegProbe.stdout) ?? "unknown";
+              return yield* fail(
+                "ffmpeg",
+                `Selected FFmpeg (${got}) is older than required version ${ffmpegMinLabel}`,
+              );
+            }
+
+            yield* persistAndCleanupFfmpeg(selection.ffmpegPath, selection.ffprobePath, true);
+            return yield* getStatus;
+          });
+
+        const cleanupLegacyFfmpeg = Effect.gen(function* () {
+          const pair = yield* resolveFfmpegCandidate;
+          if (!pair || !isFfmpegVersionSatisfied(pair.ffmpegStdout, minVersions.ffmpeg)) return;
+          yield* Effect.promise(() =>
+            cleanupLegacyFfmpegBinDir(binDir, {
+              ffmpegPath: pair.ffmpeg,
+              ffprobePath: pair.ffprobe,
+            }),
           );
         });
 
-        const removeManagedFfmpegOnce = Effect.gen(function* () {
-          const hasSystem = yield* checkSystemFfmpeg;
-          if (!hasSystem) {
-            return yield* fail("ffmpeg", "No working system FFmpeg found on PATH");
-          }
-          yield* Effect.tryPromise({
-            try: () =>
-              Promise.all([rm(ffmpegPath, { force: true }), rm(ffprobePath, { force: true })]),
-            catch: (cause) => fail("ffmpeg", "Failed to remove managed FFmpeg binaries", cause),
-          });
-          return yield* getStatus;
-        });
-
         const removeDownloadedBinariesOnce = Effect.gen(function* () {
+          const pair = yield* resolveFfmpegCandidate;
           yield* Effect.tryPromise({
             try: async () => {
-              await Promise.all([
-                rm(ffmpegPath, { force: true }),
-                rm(ffprobePath, { force: true }),
-                rm(ytDlpPath, { force: true }),
-              ]);
+              await rm(ytDlpPath, { force: true });
+              await cleanupLegacyFfmpegBinDir(
+                binDir,
+                pair ? { ffmpegPath: pair.ffmpeg, ffprobePath: pair.ffprobe } : undefined,
+              );
               await rmdir(binDir).catch(() => undefined);
             },
             catch: (cause) => fail("binaries", "Failed to remove downloaded binaries", cause),
@@ -924,9 +1087,11 @@ export class BinarySetup extends Context.Service<
           return yield* getStatus;
         });
 
-        const setupFfmpeg = ffmpegSemaphore.withPermit(setupFfmpegOnce);
+        const setupFfmpeg = (options?: { readonly targetDir?: string }) =>
+          ffmpegSemaphore.withPermit(setupFfmpegOnce(options));
         const setupYtDlp = ytDlpSemaphore.withPermit(setupYtDlpOnce);
-        const removeManagedFfmpeg = ffmpegSemaphore.withPermit(removeManagedFfmpegOnce);
+        const useExistingFfmpeg = (selectedPath: string) =>
+          ffmpegSemaphore.withPermit(useExistingFfmpegOnce(selectedPath));
         const removeDownloadedBinaries = ffmpegSemaphore.withPermit(
           ytDlpSemaphore.withPermit(removeDownloadedBinariesOnce),
         );
@@ -937,7 +1102,8 @@ export class BinarySetup extends Context.Service<
           getFfmpegVersion,
           setupFfmpeg,
           setupYtDlp,
-          removeManagedFfmpeg,
+          useExistingFfmpeg,
+          cleanupLegacyFfmpeg,
           removeDownloadedBinaries,
           subscribeProgress,
         });
@@ -948,8 +1114,11 @@ export class BinarySetup extends Context.Service<
     Layer.unwrap(
       Effect.promise(async () => {
         const { app } = await import("electron");
+        const userDataDir = app.getPath("userData");
         return BinarySetup.makeLayer({
-          binDir: join(app.getPath("userData"), "bin"),
+          binDir: join(userDataDir, "bin"),
+          userDataDir,
+          ffmpegBinDir: resolveDefaultFfmpegBinDir(),
           checkResolverFallback: true,
         });
       }),

@@ -250,8 +250,8 @@
     {#if jsRuntimeIgnored}
       <p class="text-muted-foreground text-xs">
         <span class="font-mono">--js-runtimes</span> and
-        <span class="font-mono">--no-js-runtimes</span> are ignored. Grabbr always uses its
-        bundled Node runtime.
+        <span class="font-mono">--no-js-runtimes</span> are ignored. Grabbr always uses its bundled Node
+        runtime.
       </p>
     {/if}
   </div>

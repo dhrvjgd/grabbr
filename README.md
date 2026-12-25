@@ -4,21 +4,23 @@ Desktop YouTube and Instagram downloader built on Electron, `yt-dlp`, and `FFmpe
 
 ## Features
 
-- Audio and video queues run up to 3 concurrent downloads with progress, speed, ETA, thumbnails, retry, cancel, and pause/resume. Linux and macOS pause with `SIGSTOP`; Windows stops and resumes from the `.part` file.
+- Audio and video queues run up to 3 concurrent downloads. Each item shows progress, speed, ETA, and a thumbnail. You can retry, cancel, pause, or resume a download. Linux and macOS pause with `SIGSTOP`; Windows resumes from the `.part` file.
 - Drag a YouTube or Instagram link onto the window, or press Cmd/Ctrl+V outside the URL input, to start a download.
 - YouTube playlist links download the full playlist. Single-video links with a `list` parameter download only that video.
 - Grabbr checks connectivity before starting downloads and shows online/offline toast notifications.
 - Errors show plain messages by default. Custom Args mode shows raw `yt-dlp` output.
 - Restarting the app restores the queue and marks interrupted items as failed so Retry resumes from `.part` files.
+- If a download's output file already exists, choose `Skip`, `Keep Both`, or `Replace`. `Keep Both` uses the next available numbered filename. Skipped items do not add another history entry.
 - `Show in Folder` checks whether the file still exists first and shows an error toast if someone moved or deleted it.
 - Audio presets cover `Best` and `Custom` modes for `FLAC`, `ALAC`, `WAV`, `OPUS`, `M4A`, `MP3`, and `VORBIS`, with bitrate selection plus thumbnail, chapter, and metadata embedding.
 - Video presets cover `Best` and `Custom` modes from `144p` to `8K` in `MP4` or `MKV`, with thumbnail, chapter, and metadata embedding.
 - Stream sorting supports video codec (`AV1`, `VP9.2`, `VP9`, `H265`, `H264`), audio codec (`Opus`, `AAC`, `FLAC`, `MP3`), dynamic range (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`), max FPS, smaller file size, and custom priority order.
-- Optional FFmpeg re-encoding supports `CPU`, `NVIDIA`, `AMD`, and `Intel` with GPU detection, codec, preset, and quality controls.
+- In video `Custom` mode, Grabbr can re-encode a downloaded file and show conversion progress. Choose an encoder (`CPU`, `NVIDIA`, `AMD`, or `Intel`), video and audio codecs, and one of five quality levels: `Lossless`, `High`, `Balanced`, `Compact`, or `Small`. Encoder speed follows the quality choice. `Keep HDR` preserves HDR when present. Turn it off to convert HDR video to SDR. Grabbr leaves SDR video unchanged.
 - Advanced options include YouTube `player_client` selection, session-only `cookies.txt` held in memory rather than SQLite, and custom `yt-dlp` CLI arguments.
 - General settings include light, dark, and system themes, ask-each-time or fixed output folders, download history limits, and preference reset.
-- First-run setup downloads and verifies `FFmpeg`, `ffprobe`, and `yt-dlp` with live progress. Setting `MIN_BINARY_VERSIONS` blocks startup through the same dialog if installed binaries fall below the minimum.
-- `yt-dlp` checks for updates 5 seconds after load and every 24 hours when idle. Settings also supports manual `yt-dlp` and `FFmpeg` updates, locks downloads during updates, and locks updates during active downloads.
+- First-run setup downloads and verifies `FFmpeg`, `ffprobe`, and `yt-dlp` with live progress. Setting `MIN_BINARY_VERSIONS` blocks startup if installed binaries fall below the minimum.
+- Grabbr downloads FFmpeg and ffprobe to the shared folder used by PostKit: `~/.local/bin` on Linux and macOS, or `%LOCALAPPDATA%\ffmpeg\bin` on Windows. Settings can install them in another chosen location or use an existing FFmpeg executable with `ffprobe` beside it.
+- `yt-dlp` checks for updates 5 seconds after launch and every 24 hours when idle. Settings lets you update `yt-dlp` and `FFmpeg`. Grabbr blocks new downloads during an update and blocks updates while downloads are active.
 
 ## Tech stack
 

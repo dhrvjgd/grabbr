@@ -25,6 +25,8 @@ import {
   buildDownloadArgs,
   buildFormatSortValue,
   buildPostProcessorArgs,
+  buildReencodeFfmpegArgs,
+  computeCopyOutputTemplate,
   resolveConflictingFlags,
 } from "../src/main/lib/ytdlp-args.ts";
 
@@ -154,7 +156,9 @@ describe("yt-dlp argument builder", () => {
       },
       FFmpegTargetEnum.MERGER_FFMPEG,
     );
-    expect(amfArgs).toBe("Merger+ffmpeg:-c:a aac -c:v h264_amf -preset speed -qp_i 22 -qp_p 22");
+    expect(amfArgs).toBe(
+      "Merger+ffmpeg:-c:a aac -c:v h264_amf -quality balanced -rc cqp -qp_i 22 -qp_p 22",
+    );
   });
 
   test("adds youtube player_client extractor arg only for non-default spoof clients", () => {
@@ -424,9 +428,7 @@ describe("yt-dlp argument builder", () => {
     expect(overrideArgs).not.toContain("deno");
     expect(overrideArgs).not.toContain("--js-runtimes=bun");
     expect(overrideArgs.filter((arg) => arg === "--js-runtimes")).toHaveLength(1);
-    expect(overrideArgs[overrideArgs.indexOf("--js-runtimes") + 1]).toBe(
-      "node:/opt/Grabbr/grabbr",
-    );
+    expect(overrideArgs[overrideArgs.indexOf("--js-runtimes") + 1]).toBe("node:/opt/Grabbr/grabbr");
     expect(overrideArgs.filter((arg) => arg === "--ffmpeg-location")).toHaveLength(1);
     expect(overrideArgs[overrideArgs.indexOf("--ffmpeg-location") + 1]).toBe("/alt/ffmpeg");
 
@@ -441,9 +443,7 @@ describe("yt-dlp argument builder", () => {
     expect(fallbackArgs).toContain("--no-overwrites");
     expect(fallbackArgs).not.toContain("deno");
     expect(fallbackArgs).not.toContain("--no-js-runtimes");
-    expect(fallbackArgs[fallbackArgs.indexOf("--js-runtimes") + 1]).toBe(
-      "node:/opt/Grabbr/grabbr",
-    );
+    expect(fallbackArgs[fallbackArgs.indexOf("--js-runtimes") + 1]).toBe("node:/opt/Grabbr/grabbr");
 
     const nvencCopy = buildPostProcessorArgs(
       {
@@ -460,6 +460,152 @@ describe("yt-dlp argument builder", () => {
       },
       FFmpegTargetEnum.VIDEO_CONVERTOR_FFMPEG,
     );
-    expect(nvencCopy).toBe("VideoConvertor+ffmpeg:-c:a copy -c:v h264_nvenc -preset p5 -cq 24");
+    expect(nvencCopy).toBe(
+      "VideoConvertor+ffmpeg:-c:a copy -c:v h264_nvenc -preset p4 -rc vbr -cq 24 -b:v 0",
+    );
+
+    const hevcMp4 = buildPostProcessorArgs(
+      {
+        ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
+        encoder: FFmpegEncoderEnum.CPU,
+        [FFmpegEncoderEnum.CPU]: {
+          ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs[
+            FFmpegEncoderEnum.CPU
+          ],
+          videoCodec: FFmpegVCodecCPUEnum.LIBX265,
+          crf: 16,
+        },
+      },
+      FFmpegTargetEnum.MERGER_FFMPEG,
+      "mp4",
+    );
+    expect(hevcMp4).toBe("Merger+ffmpeg:-c:a aac -c:v libx265 -preset slow -crf 16 -tag:v hvc1");
+
+    const hevcLossless = buildPostProcessorArgs(
+      {
+        ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
+        encoder: FFmpegEncoderEnum.CPU,
+        [FFmpegEncoderEnum.CPU]: {
+          ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs[
+            FFmpegEncoderEnum.CPU
+          ],
+          videoCodec: FFmpegVCodecCPUEnum.LIBX265,
+          crf: 0,
+        },
+      },
+      FFmpegTargetEnum.MERGER_FFMPEG,
+      "mp4",
+    );
+    expect(hevcLossless).toBe(
+      "Merger+ffmpeg:-c:a aac -c:v libx265 -preset slow -x265-params lossless=1 -tag:v hvc1",
+    );
+
+    const nvencLossless = buildPostProcessorArgs(
+      {
+        ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
+        encoder: FFmpegEncoderEnum.NVIDIA,
+        [FFmpegEncoderEnum.NVIDIA]: {
+          ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs[
+            FFmpegEncoderEnum.NVIDIA
+          ],
+          cq: 0,
+        },
+      },
+      FFmpegTargetEnum.MERGER_FFMPEG,
+    );
+    expect(nvencLossless).toBe("Merger+ffmpeg:-c:a aac -c:v h264_nvenc -preset p6 -tune lossless");
+  });
+
+  test("adds --no-quiet unless suppressed in custom args and applies --force-overwrites on overwrite", () => {
+    const defaultArgs = buildDownloadArgs(url, DefaultPreferences, ffmpegPath);
+    expect(defaultArgs).toContain("--no-quiet");
+    expect(defaultArgs).toContain("--no-overwrites");
+    expect(defaultArgs).not.toContain("--force-overwrites");
+
+    const overwriteArgs = buildDownloadArgs(url, DefaultPreferences, ffmpegPath, {
+      overwrite: true,
+    });
+    expect(overwriteArgs).toContain("--force-overwrites");
+    expect(overwriteArgs).not.toContain("--no-overwrites");
+    expect(overwriteArgs).not.toContain("--no-force-overwrites");
+
+    const quietCustom = withByPath(
+      DefaultPreferences,
+      "base.general.customArgs",
+      "--quiet -w --no-force-overwrites",
+    );
+    const quietArgs = buildDownloadArgs(url, quietCustom, ffmpegPath, { overwrite: true });
+    expect(quietArgs).not.toContain("--no-quiet");
+    expect(quietArgs).not.toContain("-w");
+    expect(quietArgs).not.toContain("--no-force-overwrites");
+    expect(quietArgs).toContain("--force-overwrites");
+  });
+
+  test("computeCopyOutputTemplate picks the next free name and escapes % signs", () => {
+    const input = join("/tmp/dl", "100% Video.mp4");
+    const existing = new Set([input, join("/tmp/dl", "100% Video (2).mp4")]);
+    const template = computeCopyOutputTemplate(input, (p) => existing.has(p));
+    expect(template).toBe(join("/tmp/dl", "100%% Video (3).%(ext)s"));
+
+    const args = buildDownloadArgs(url, DefaultPreferences, ffmpegPath, {
+      outputTemplate: template,
+    });
+    expect(args.filter((a) => a === "--output")).toHaveLength(1);
+    expect(args[args.indexOf("--output") + 1]).toBe(template);
+    expect(args).not.toContain("--force-overwrites");
+  });
+
+  test("skips yt-dlp re-encode args when keepHdr is false and builds conditional HDR-to-SDR ffmpeg args", () => {
+    let prefs = withByPath(DefaultPreferences, "type", "video");
+    prefs = withByPath(prefs, "video.preset", "custom");
+    prefs = withByPath(prefs, "video.custom.postProcessing.postProcessorArgs.enabled", true);
+    prefs = withByPath(prefs, "video.custom.postProcessing.postProcessorArgs.keepHdr", false);
+
+    const ytArgs = buildDownloadArgs(url, prefs, ffmpegPath);
+    expect(ytArgs).not.toContain("--postprocessor-args");
+    expect(ytArgs).not.toContain("--recode-video");
+
+    const hdrArgs = buildReencodeFfmpegArgs(prefs.video.custom.postProcessing.postProcessorArgs, {
+      inputPath: "/tmp/in.mp4",
+      outputPath: "/tmp/out.mp4",
+      containerFormat: "mp4",
+      convertHdrToSdr: true,
+      hasAttachedPic: true,
+    });
+    expect(hdrArgs).toContain("-filter:v:0");
+    expect(hdrArgs).toContain("bt709");
+    expect(hdrArgs).toContain("attached_pic");
+    expect(hdrArgs).toContain("-c:v:1");
+
+    const sdrArgs = buildReencodeFfmpegArgs(prefs.video.custom.postProcessing.postProcessorArgs, {
+      inputPath: "/tmp/in.mp4",
+      outputPath: "/tmp/out.mp4",
+      containerFormat: "mp4",
+      convertHdrToSdr: false,
+    });
+    expect(sdrArgs).not.toContain("-filter:v:0");
+    expect(sdrArgs).not.toContain("bt709");
+    expect(sdrArgs).not.toContain("attached_pic");
+
+    // Lossless must stay lossless even when converting HDR to SDR (never emit `-rc vbr -cq 0`).
+    const nvencLosslessHdr = buildReencodeFfmpegArgs(
+      {
+        ...prefs.video.custom.postProcessing.postProcessorArgs,
+        encoder: FFmpegEncoderEnum.NVIDIA,
+        [FFmpegEncoderEnum.NVIDIA]: {
+          ...prefs.video.custom.postProcessing.postProcessorArgs[FFmpegEncoderEnum.NVIDIA],
+          cq: 0,
+        },
+      },
+      {
+        inputPath: "/tmp/in.mp4",
+        outputPath: "/tmp/out.mp4",
+        containerFormat: "mp4",
+        convertHdrToSdr: true,
+      },
+    );
+    expect(nvencLosslessHdr).toContain("-tune");
+    expect(nvencLosslessHdr).toContain("lossless");
+    expect(nvencLosslessHdr).not.toContain("-cq");
   });
 });

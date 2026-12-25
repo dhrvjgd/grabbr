@@ -2,9 +2,11 @@ import {
   type AppRequests,
   CancelDownloadParamsSchema,
   OpenExternalUrlParamsSchema,
+  PickFfmpegDirParamsSchema,
   requestChannel,
   SelectFileParamsSchema,
   SetPreferenceParamsSchema,
+  SetupFfmpegParamsSchema,
   ShowItemInFolderParamsSchema,
   StartDownloadParamsSchema,
 } from "@grabbr/contracts/rpc";
@@ -31,6 +33,8 @@ const decodeSelectFile = Schema.decodeUnknownEffect(SelectFileParamsSchema);
 const decodeShowItemInFolder = Schema.decodeUnknownEffect(ShowItemInFolderParamsSchema);
 const decodeOpenExternalUrl = Schema.decodeUnknownEffect(OpenExternalUrlParamsSchema);
 const decodeSetPreference = Schema.decodeUnknownEffect(SetPreferenceParamsSchema);
+const decodeSetupFfmpeg = Schema.decodeUnknownEffect(SetupFfmpegParamsSchema);
+const decodePickFfmpegDir = Schema.decodeUnknownEffect(PickFfmpegDirParamsSchema);
 
 type Handlers = {
   [K in keyof AppRequests]: AppRequests[K]["params"] extends void
@@ -74,9 +78,9 @@ export const registerIpcHandlers = <E>(
     startDownload: (rawParams) =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const { url } = yield* decodeStartDownload(rawParams);
+          const { url, overwrite, saveAsPath } = yield* decodeStartDownload(rawParams);
           const manager = yield* DownloadManager;
-          return yield* manager.startDownload(url);
+          return yield* manager.startDownload(url, { overwrite, saveAsPath });
         }),
       ),
 
@@ -113,39 +117,71 @@ export const registerIpcHandlers = <E>(
 
     ffmpegVersion: () => runtime.runPromise(BinarySetup.use((setup) => setup.getFfmpegVersion)),
 
-    useSystemFfmpeg: () =>
+    pickFfmpegInstallDir: (rawParams) =>
       runtime.runPromise(
         Effect.gen(function* () {
+          const { startingFolder } = yield* decodePickFfmpegDir(rawParams ?? {});
+          const bridge = yield* DesktopBridge;
+          return yield* bridge.pickFfmpegInstallDir(startingFolder);
+        }),
+      ),
+
+    pickExistingFfmpeg: (rawParams) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const { startingFolder } = yield* decodePickFfmpegDir(rawParams ?? {});
+          const bridge = yield* DesktopBridge;
+          const selectedPath = yield* bridge.pickExistingFfmpeg(startingFolder);
+          if (!selectedPath) {
+            return { cancelled: true as const };
+          }
+
           const updateState = yield* BinaryUpdateStateService;
           const downloads = yield* DownloadManager;
           const binarySetup = yield* BinarySetup;
 
           const current = yield* updateState.getState;
           if (current.ytDlp === "checking" || current.ytDlp === "updating") {
-            return yield* new BinarySetupError({
-              binary: "ffmpeg",
-              message: "Wait for the yt-dlp update to finish",
-            });
+            const status = yield* binarySetup.getStatus;
+            return {
+              cancelled: false as const,
+              status,
+              error: "Wait for the yt-dlp update to finish",
+            };
           }
           if (current.ffmpeg === "updating") {
-            return yield* new BinarySetupError({
-              binary: "ffmpeg",
-              message: "Wait for the FFmpeg update to finish",
-            });
+            const status = yield* binarySetup.getStatus;
+            return {
+              cancelled: false as const,
+              status,
+              error: "Wait for the FFmpeg update to finish",
+            };
           }
 
           const lock = yield* downloads.beginBinaryUpdate("ffmpeg");
           if (lock !== "started") {
-            return yield* new BinarySetupError({
-              binary: "ffmpeg",
-              message:
+            const status = yield* binarySetup.getStatus;
+            return {
+              cancelled: false as const,
+              status,
+              error:
                 lock === "downloads-active"
-                  ? "Cannot switch FFmpeg while downloads are in progress"
+                  ? "Cannot change FFmpeg while downloads are in progress"
                   : "Another binary update is already in progress",
-            });
+            };
           }
 
-          return yield* binarySetup.removeManagedFfmpeg.pipe(
+          return yield* binarySetup.useExistingFfmpeg(selectedPath).pipe(
+            Effect.map((status) => ({ cancelled: false as const, status })),
+            Effect.catch((err) =>
+              binarySetup.getStatus.pipe(
+                Effect.map((status) => ({
+                  cancelled: false as const,
+                  status,
+                  error: err.message,
+                })),
+              ),
+            ),
             Effect.ensuring(downloads.endBinaryUpdate),
           );
         }),
@@ -189,9 +225,10 @@ export const registerIpcHandlers = <E>(
         }),
       ),
 
-    ffmpegUpdate: () =>
+    ffmpegUpdate: (rawParams) =>
       runtime.runPromise(
         Effect.gen(function* () {
+          const { targetDir } = yield* decodeSetupFfmpeg(rawParams ?? {});
           const updateState = yield* BinaryUpdateStateService;
           const downloads = yield* DownloadManager;
           const binarySetup = yield* BinarySetup;
@@ -229,7 +266,7 @@ export const registerIpcHandlers = <E>(
 
           yield* updateState.setFfmpeg("updating");
           return yield* Effect.gen(function* () {
-            yield* binarySetup.setupFfmpeg;
+            yield* binarySetup.setupFfmpeg(targetDir ? { targetDir } : undefined);
             const version = yield* binarySetup.getFfmpegVersion;
             return { version };
           }).pipe(
@@ -248,7 +285,15 @@ export const registerIpcHandlers = <E>(
 
     getBinariesStatus: () => runtime.runPromise(BinarySetup.use((setup) => setup.getStatus)),
 
-    setupFfmpeg: () => runtime.runPromise(BinarySetup.use((setup) => setup.setupFfmpeg)),
+    setupFfmpeg: (rawParams) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const { targetDir } = yield* decodeSetupFfmpeg(rawParams ?? {});
+          yield* BinarySetup.use((setup) =>
+            setup.setupFfmpeg(targetDir ? { targetDir } : undefined),
+          );
+        }),
+      ),
 
     setupYtdlp: () => runtime.runPromise(BinarySetup.use((setup) => setup.setupYtDlp)),
 
