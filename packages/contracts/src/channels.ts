@@ -15,7 +15,8 @@ export const REQUEST_NAMES = [
   "ytdlpVersion",
   "ffmpegUpdate",
   "ffmpegVersion",
-  "useSystemFfmpeg",
+  "pickFfmpegInstallDir",
+  "pickExistingFfmpeg",
   "removeDownloadedBinaries",
   "getBinaryUpdateState",
   "getBinariesStatus",
@@ -36,6 +37,7 @@ export const EVENT_NAMES = [
   "downloadPaused",
   "downloadResumed",
   "downloadComplete",
+  "downloadExists",
   "downloadError",
   "downloadCancel",
 ] as const;

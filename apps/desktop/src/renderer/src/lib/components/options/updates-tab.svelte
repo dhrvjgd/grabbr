@@ -1,14 +1,17 @@
 <script lang="ts" module>
   let cachedYtdlpVersion: string | null = null;
   let cachedFfmpegVersion: string | null = null;
-  let cachedFfmpegSource: "managed" | "system" | null = null;
+  let cachedFfmpegSource: "managed" | "system" | "custom" | null = null;
+  let cachedFfmpegPath: string | null = null;
+  let cachedFfprobePath: string | null = null;
   let cachedYtDlpSource: "managed" | "system" | null = null;
-  let cachedSystemFfmpegAvailable = false;
   let cachedManagedSizeBytes = 0;
 </script>
 
 <script lang="ts">
   import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
+  import { Download, Folder01Icon } from "@hugeicons/core-free-icons";
+  import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
 
@@ -39,49 +42,51 @@
   const ytDlpChecking = $derived(updateState.ytDlp === "checking");
   const ytDlpUpdating = $derived(updateState.ytDlp === "updating");
   const ffmpegUpdating = $derived(updateState.ffmpeg === "updating");
-  let switchingToSystem = $state(false);
+  let pickingExistingFfmpeg = $state(false);
   let removingBinaries = $state(false);
   let confirmRemoveOpen = $state(false);
+  let lastPickedFolder = $state<string | undefined>(undefined);
   const anyBusy = $derived(
-    ytDlpChecking || ytDlpUpdating || ffmpegUpdating || switchingToSystem || removingBinaries,
+    ytDlpChecking || ytDlpUpdating || ffmpegUpdating || pickingExistingFfmpeg || removingBinaries,
   );
 
   let ytdlpVersion = $state(cachedYtdlpVersion ?? localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
   let ffmpegVersion = $state(
     cachedFfmpegVersion ?? localStorage.getItem(FFMPEG_VERSION_KEY) ?? "...",
   );
-  let ffmpegSource = $state<"managed" | "system" | null>(cachedFfmpegSource);
+  let ffmpegSource = $state<"managed" | "system" | "custom" | null>(cachedFfmpegSource);
+  let ffmpegPath = $state<string | null>(cachedFfmpegPath);
+  let ffprobePath = $state<string | null>(cachedFfprobePath);
   let ytDlpSource = $state<"managed" | "system" | null>(cachedYtDlpSource);
-  let systemFfmpegAvailable = $state(cachedSystemFfmpegAvailable);
   let managedSizeBytes = $state(cachedManagedSizeBytes);
   let ffmpegProgress = $state<BinarySetupProgressPayload | null>(null);
   let prevYtDlpState = $state(updateState.ytDlp);
 
-  const isUsingSystemFfmpeg = $derived(ffmpegSource === "system");
-  const hasManagedBinaries = $derived(
-    ffmpegSource === "managed" || ytDlpSource === "managed" || managedSizeBytes > 0,
-  );
+  const hasManagedBinaries = $derived(ytDlpSource === "managed" || managedSizeBytes > 0);
+
+  const ffmpegSourceLabel = $derived.by(() => {
+    if (ffmpegSource === "system") return "System PATH";
+    if (ffmpegSource === "custom") return "Custom";
+    if (ffmpegSource === "managed") return "Managed";
+    return null;
+  });
 
   const ytDlpDisabledReason = $derived.by(() => {
-    if (removingBinaries) return "Removing downloaded tools...";
+    if (removingBinaries) return "Removing downloaded yt-dlp...";
     if (ytDlpChecking) return "Checking for yt-dlp updates...";
     if (ytDlpUpdating) return "Updating yt-dlp...";
-    if (ffmpegUpdating || switchingToSystem) return "Wait for the FFmpeg change to finish.";
+    if (ffmpegUpdating || pickingExistingFfmpeg) return "Wait for the FFmpeg change to finish.";
     if (hasActiveDownloads) return "Finish or cancel active downloads to update yt-dlp.";
     return null;
   });
 
   const ffmpegDisabledReason = $derived.by(() => {
-    if (removingBinaries) return "Removing downloaded tools...";
-    if (switchingToSystem) return "Switching to system FFmpeg...";
-    if (ffmpegUpdating) return isUsingSystemFfmpeg ? "Downloading FFmpeg..." : "Updating FFmpeg...";
+    if (removingBinaries) return "Removing downloaded yt-dlp...";
+    if (pickingExistingFfmpeg) return "Checking selected FFmpeg...";
+    if (ffmpegUpdating) return "Downloading FFmpeg...";
     if (ytDlpChecking) return "Wait for the yt-dlp update check to finish.";
     if (ytDlpUpdating) return "Wait for the yt-dlp update to finish.";
-    if (hasActiveDownloads) {
-      return isUsingSystemFfmpeg
-        ? "Finish or cancel active downloads to download FFmpeg."
-        : "Finish or cancel active downloads to update FFmpeg.";
-    }
+    if (hasActiveDownloads) return "Finish or cancel active downloads to change FFmpeg location.";
     return null;
   });
 
@@ -109,10 +114,12 @@
     }
     cachedFfmpegSource = status.ffmpegSource ?? null;
     ffmpegSource = cachedFfmpegSource;
+    cachedFfmpegPath = status.ffmpegPath ?? null;
+    ffmpegPath = cachedFfmpegPath;
+    cachedFfprobePath = status.ffprobePath ?? null;
+    ffprobePath = cachedFfprobePath;
     cachedYtDlpSource = status.ytDlpSource ?? null;
     ytDlpSource = cachedYtDlpSource;
-    cachedSystemFfmpegAvailable = Boolean(status.systemFfmpegAvailable);
-    systemFfmpegAvailable = cachedSystemFfmpegAvailable;
     cachedManagedSizeBytes = status.managedBinariesSizeBytes ?? 0;
     managedSizeBytes = cachedManagedSizeBytes;
   };
@@ -121,8 +128,9 @@
     cachedYtdlpVersion = null;
     cachedFfmpegVersion = null;
     cachedFfmpegSource = null;
+    cachedFfmpegPath = null;
+    cachedFfprobePath = null;
     cachedYtDlpSource = null;
-    cachedSystemFfmpegAvailable = false;
     cachedManagedSizeBytes = 0;
     localStorage.removeItem(YTDLP_VERSION_KEY);
     localStorage.removeItem(FFMPEG_VERSION_KEY);
@@ -154,7 +162,12 @@
       })
       .catch(() => undefined);
 
-    if (cachedYtdlpVersion === null || cachedFfmpegSource === null || cachedYtDlpSource === null) {
+    if (
+      cachedYtdlpVersion === null ||
+      cachedFfmpegSource === null ||
+      cachedFfmpegPath === null ||
+      cachedYtDlpSource === null
+    ) {
       void refreshBinariesStatus();
     }
 
@@ -201,21 +214,36 @@
     }
   };
 
-  const updateFfmpeg = async () => {
+  const downloadFfmpegToFolder = async () => {
     if (anyBusy || hasActiveDownloads) return;
     confirmRemoveOpen = false;
-    const wasSystem = isUsingSystemFfmpeg;
+
+    let targetDir: string | null = null;
+    try {
+      targetDir = await rpc.request.pickFfmpegInstallDir(
+        lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
+      );
+    } catch (error) {
+      console.error(error);
+      toast.error(error instanceof Error ? error.message : "Something went wrong", {
+        id: "ffmpeg-update",
+        richColors: true,
+      });
+      return;
+    }
+
+    if (!targetDir) return;
+    lastPickedFolder = targetDir;
+
     ffmpegProgress = null;
     setFfmpegUpdateState("updating");
     try {
-      const { version } = await rpc.request.ffmpegUpdate();
+      const { version } = await rpc.request.ffmpegUpdate({ targetDir });
       cachedFfmpegVersion = version;
       ffmpegVersion = version;
       localStorage.setItem(FFMPEG_VERSION_KEY, version);
       await refreshBinariesStatus();
-      toast.success(wasSystem ? `FFmpeg ${version} downloaded` : `FFmpeg updated to ${version}`, {
-        id: "ffmpeg-update",
-      });
+      toast.success(`FFmpeg ready (${version})`, { id: "ffmpeg-update" });
     } catch (error) {
       console.error(error);
       toast.error(error instanceof Error ? error.message : "Something went wrong", {
@@ -230,19 +258,26 @@
     }
   };
 
-  const switchToSystemFfmpeg = async () => {
-    if (anyBusy || hasActiveDownloads || !systemFfmpegAvailable) return;
+  const useExistingFfmpeg = async () => {
+    if (anyBusy || hasActiveDownloads) return;
     confirmRemoveOpen = false;
-    switchingToSystem = true;
+    pickingExistingFfmpeg = true;
     try {
-      const status = await rpc.request.useSystemFfmpeg();
-      applyBinariesStatus(status);
-      toast.success(
-        status.ffmpegVersion
-          ? `Switched to system FFmpeg (${status.ffmpegVersion})`
-          : "Switched to system FFmpeg",
-        { id: "ffmpeg-update" },
+      const result = await rpc.request.pickExistingFfmpeg(
+        lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
       );
+      if (result.cancelled) return;
+      applyBinariesStatus(result.status);
+      if (result.error) {
+        toast.error(result.error, { id: "ffmpeg-update", richColors: true });
+      } else {
+        toast.success(
+          result.status.ffmpegVersion
+            ? `Using FFmpeg (${result.status.ffmpegVersion})`
+            : "FFmpeg location updated",
+          { id: "ffmpeg-update" },
+        );
+      }
     } catch (error) {
       console.error(error);
       toast.error(error instanceof Error ? error.message : "Something went wrong", {
@@ -250,7 +285,17 @@
         richColors: true,
       });
     } finally {
-      switchingToSystem = false;
+      pickingExistingFfmpeg = false;
+    }
+  };
+
+  const revealFfmpeg = async (filePath: string) => {
+    try {
+      await rpc.request.showItemInFolder({ filePath });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not reveal file", {
+        richColors: true,
+      });
     }
   };
 
@@ -262,10 +307,10 @@
       confirmRemoveOpen = false;
       resetCaches();
       applyBinariesStatus(status);
-      if (!status.ffmpeg || !status.ytDlp) {
-        toast.success("Downloaded tools removed", { id: "binaries-remove" });
+      if (!status.ytDlp) {
+        toast.success("Downloaded yt-dlp removed", { id: "binaries-remove" });
       } else {
-        toast.success("Downloaded tools removed. Using system copies.", { id: "binaries-remove" });
+        toast.success("Downloaded yt-dlp removed. Using system copy.", { id: "binaries-remove" });
       }
       onBinariesRemoved?.(status);
     } catch (error) {
@@ -308,62 +353,90 @@
     </Button>
   </div>
 
-  <div class="space-y-2 border-t pt-4">
-    <div class="font-medium">FFmpeg</div>
+  <div class="space-y-2.5 border-t pt-4">
+    <div class="font-medium">FFmpeg location</div>
     <ul class="text-muted-foreground ml-5 list-disc space-y-0.5 text-xs">
       <li>Merges and converts audio/video (includes ffprobe)</li>
       <li>Version: <span class="text-foreground font-mono">{ffmpegVersion}</span></li>
-      {#if ffmpegSource === "system"}
-        <li>Source: <span class="text-foreground">System</span></li>
-      {:else if ffmpegSource === "managed"}
-        <li>Source: <span class="text-foreground">Grabbr</span></li>
+      {#if ffmpegSourceLabel}
+        <li>Source: <span class="text-foreground">{ffmpegSourceLabel}</span></li>
       {/if}
     </ul>
+    {#if ffmpegPath}
+      <div
+        class="border-border bg-background/60 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
+      >
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="min-w-0">
+            <p class="text-muted-foreground text-[10px]">ffmpeg</p>
+            <p class="text-foreground truncate font-mono text-[11px]" title={ffmpegPath}>
+              {ffmpegPath}
+            </p>
+          </div>
+          {#if ffprobePath}
+            <div class="min-w-0">
+              <p class="text-muted-foreground text-[10px]">ffprobe</p>
+              <p class="text-foreground truncate font-mono text-[11px]" title={ffprobePath}>
+                {ffprobePath}
+              </p>
+            </div>
+          {/if}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="shrink-0 text-xs"
+          onclick={() => void revealFfmpeg(ffmpegPath!)}
+        >
+          Show
+        </Button>
+      </div>
+    {/if}
     {#if ffmpegUpdating && ffmpegProgressText}
       <p class="text-muted-foreground text-xs">{ffmpegProgressText}</p>
     {:else if ffmpegDisabledReason}
       <p class="text-muted-foreground text-xs">{ffmpegDisabledReason}</p>
-    {:else if isUsingSystemFfmpeg}
-      <p class="text-muted-foreground text-xs">
-        Using system FFmpeg. Download Grabbr's copy for in-app updates.
-      </p>
     {/if}
     <div class="mt-1 flex flex-wrap items-center gap-2">
-      <Button variant="outline" onclick={updateFfmpeg} disabled={anyBusy || hasActiveDownloads}>
+      <Button size="sm" onclick={downloadFfmpegToFolder} disabled={anyBusy || hasActiveDownloads}>
         {#if ffmpegUpdating}
           <Spinner data-icon="inline-start" />
-          {isUsingSystemFfmpeg ? "Downloading..." : "Updating..."}
-        {:else if isUsingSystemFfmpeg}
-          Download Grabbr Copy
+          Downloading...
         {:else}
-          Update
+          <HugeiconsIcon icon={Download} data-icon="inline-start" />
+          Download to new folder…
         {/if}
       </Button>
-      {#if ffmpegSource === "managed" && systemFfmpegAvailable}
-        <Button
-          variant="ghost"
-          onclick={switchToSystemFfmpeg}
-          disabled={anyBusy || hasActiveDownloads}
-        >
-          {#if switchingToSystem}
-            <Spinner data-icon="inline-start" />
-            Switching...
-          {:else}
-            Use System
-          {/if}
-        </Button>
-      {/if}
+      <Button
+        variant="outline"
+        size="sm"
+        onclick={useExistingFfmpeg}
+        disabled={anyBusy || hasActiveDownloads}
+      >
+        {#if pickingExistingFfmpeg}
+          <Spinner data-icon="inline-start" />
+          Checking…
+        {:else}
+          <HugeiconsIcon icon={Folder01Icon} data-icon="inline-start" />
+          Use existing…
+        {/if}
+      </Button>
     </div>
+    <p class="text-muted-foreground text-[11px] leading-relaxed">
+      Downloading creates an <span class="font-mono">ffmpeg</span> folder inside the location you
+      choose. For existing installs, select the <span class="font-mono">ffmpeg</span> executable
+      (with <span class="font-mono">ffprobe</span> in the same folder).
+    </p>
   </div>
 
   {#if hasManagedBinaries}
     <div class="space-y-2 border-t pt-4">
       <div class="space-y-0.5">
-        <div class="font-medium">Remove Downloaded Tools</div>
+        <div class="font-medium">Remove Downloaded yt-dlp</div>
         <p class="text-muted-foreground text-xs leading-relaxed">
-          Deletes Grabbr's local copies of yt-dlp and FFmpeg{managedSizeBytes > 0
+          Deletes Grabbr's local copy of yt-dlp{managedSizeBytes > 0
             ? ` (${formatBytes(managedSizeBytes)})`
-            : ""}. System copies on PATH aren't touched.
+            : ""}. Shared FFmpeg and system copies aren't touched.
         </p>
       </div>
       {#if confirmRemoveOpen}
@@ -400,7 +473,7 @@
           }}
           disabled={anyBusy || hasActiveDownloads}
         >
-          Remove Tools
+          Remove yt-dlp
         </Button>
       {/if}
     </div>

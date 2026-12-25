@@ -14,7 +14,11 @@ import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
 import { BinarySetup } from "../src/main/services/BinarySetup.ts";
 import { DesktopBridge } from "../src/main/services/DesktopBridge.ts";
 import { type DownloadEvent, DownloadEvents } from "../src/main/services/DownloadEvents.ts";
-import { DownloadManager, friendlyDownloadError } from "../src/main/services/DownloadManager.ts";
+import {
+  DownloadManager,
+  friendlyDownloadError,
+  parseFfmpegProgressBlock,
+} from "../src/main/services/DownloadManager.ts";
 import { NodeChildProcessSpawnerLayer } from "../src/main/services/NodeChildProcessSpawner.ts";
 import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
 import { SystemEncoders } from "../src/main/services/SystemEncoders.ts";
@@ -44,6 +48,8 @@ const makeTestDeps = (
     DesktopBridge.of({
       selectFolder: Effect.succeed(null),
       selectFile: () => Effect.succeed(null),
+      pickFfmpegInstallDir: () => Effect.succeed(null),
+      pickExistingFfmpeg: () => Effect.succeed(null),
       showItemInFolder: () => Effect.void,
       openExternalUrl: () => Effect.void,
       applyUpdate: Effect.void,
@@ -63,14 +69,11 @@ const makeTestDeps = (
     BinarySetup.of({
       getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
       getFfmpegVersion: Effect.succeed("7.1"),
-      setupFfmpeg: Effect.void,
+      setupFfmpeg: () => Effect.void,
       setupYtDlp: Effect.void,
-      removeManagedFfmpeg: Effect.succeed({
-        ffmpeg: true,
-        ytDlp: true,
-        ffmpegSource: "system",
-        systemFfmpegAvailable: true,
-      }),
+      useExistingFfmpeg: () =>
+        Effect.succeed({ ffmpeg: true, ytDlp: true, ffmpegSource: "custom" }),
+      cleanupLegacyFfmpeg: Effect.void,
       removeDownloadedBinaries: Effect.succeed({
         ffmpeg: false,
         ytDlp: false,
@@ -711,14 +714,11 @@ describe("YtDlpService and DownloadManager", () => {
       BinarySetup.of({
         getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
         getFfmpegVersion: Effect.succeed("7.1"),
-        setupFfmpeg: Effect.void,
+        setupFfmpeg: () => Effect.void,
         setupYtDlp: Effect.void,
-        removeManagedFfmpeg: Effect.succeed({
-          ffmpeg: true,
-          ytDlp: true,
-          ffmpegSource: "system",
-          systemFfmpegAvailable: true,
-        }),
+        useExistingFfmpeg: () =>
+          Effect.succeed({ ffmpeg: true, ytDlp: true, ffmpegSource: "custom" }),
+        cleanupLegacyFfmpeg: Effect.void,
         removeDownloadedBinaries: Effect.succeed({
           ffmpeg: false,
           ytDlp: false,
@@ -737,6 +737,8 @@ describe("YtDlpService and DownloadManager", () => {
         DesktopBridge.of({
           selectFolder: Effect.succeed(null),
           selectFile: () => Effect.succeed(null),
+          pickFfmpegInstallDir: () => Effect.succeed(null),
+          pickExistingFfmpeg: () => Effect.succeed(null),
           showItemInFolder: () => Effect.void,
           openExternalUrl: () => Effect.void,
           applyUpdate: Effect.void,
@@ -881,16 +883,13 @@ describe("YtDlpService and DownloadManager", () => {
       BinarySetup.of({
         getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
         getFfmpegVersion: Effect.succeed("7.1"),
-        setupFfmpeg: Effect.void,
+        setupFfmpeg: () => Effect.void,
         setupYtDlp: Effect.sync(() => {
           installedManaged = true;
         }),
-        removeManagedFfmpeg: Effect.succeed({
-          ffmpeg: true,
-          ytDlp: true,
-          ffmpegSource: "system",
-          systemFfmpegAvailable: true,
-        }),
+        useExistingFfmpeg: () =>
+          Effect.succeed({ ffmpeg: true, ytDlp: true, ffmpegSource: "custom" }),
+        cleanupLegacyFfmpeg: Effect.void,
         removeDownloadedBinaries: Effect.succeed({
           ffmpeg: false,
           ytDlp: false,
@@ -919,6 +918,8 @@ describe("YtDlpService and DownloadManager", () => {
         DesktopBridge.of({
           selectFolder: Effect.succeed(null),
           selectFile: () => Effect.succeed(null),
+          pickFfmpegInstallDir: () => Effect.succeed(null),
+          pickExistingFfmpeg: () => Effect.succeed(null),
           showItemInFolder: () => Effect.void,
           openExternalUrl: () => Effect.void,
           applyUpdate: Effect.void,
@@ -969,14 +970,11 @@ describe("YtDlpService and DownloadManager", () => {
         BinarySetup.of({
           getStatus: Effect.succeed({ ffmpeg: true, ytDlp: true }),
           getFfmpegVersion: Effect.succeed("7.1"),
-          setupFfmpeg: Effect.void,
+          setupFfmpeg: () => Effect.void,
           setupYtDlp: Effect.void,
-          removeManagedFfmpeg: Effect.succeed({
-            ffmpeg: true,
-            ytDlp: true,
-            ffmpegSource: "system",
-            systemFfmpegAvailable: true,
-          }),
+          useExistingFfmpeg: () =>
+            Effect.succeed({ ffmpeg: true, ytDlp: true, ffmpegSource: "custom" }),
+          cleanupLegacyFfmpeg: Effect.void,
           removeDownloadedBinaries: Effect.succeed({
             ffmpeg: false,
             ytDlp: false,
@@ -1000,6 +998,8 @@ describe("YtDlpService and DownloadManager", () => {
           DesktopBridge.of({
             selectFolder: Effect.succeed(null),
             selectFile: () => Effect.succeed(null),
+            pickFfmpegInstallDir: () => Effect.succeed(null),
+            pickExistingFfmpeg: () => Effect.succeed(null),
             showItemInFolder: () => Effect.void,
             openExternalUrl: () => Effect.void,
             applyUpdate: Effect.void,
@@ -1496,5 +1496,166 @@ describe("YtDlpService and DownloadManager", () => {
 
     expect(results.fetchFailed).toEqual({ status: "skipped-error" });
     expect(results.skippedActive).toEqual({ status: "skipped-active" });
+  });
+
+  test("emits DownloadExists when yt-dlp skips an existing final file and overwrites when requested", async () => {
+    const capturedArgs: string[][] = [];
+    const layer = makeTestDeps((cmd) => {
+      if (cmd._tag !== "StandardCommand") {
+        throw new Error("Expected StandardCommand");
+      }
+      const args = cmd.args.map((arg) => (typeof arg === "string" ? arg : String(arg)));
+      capturedArgs.push(args);
+      const isOverwrite = args.includes("--force-overwrites");
+      const lines = isOverwrite
+        ? [
+            "before_dl:Existing Video|NA|12|1000",
+            "[download] Destination: /tmp/downloads/Existing_Video.mp4",
+            "progress:1000|1000|500|0",
+            "after_move:/tmp/downloads/Existing_Video.mp4",
+          ]
+        : [
+            "before_dl:Existing Video|NA|12|1000",
+            "[download] /tmp/downloads/Existing_Video.mp4 has already been downloaded",
+            "progress:NA|1000|NA|NA",
+            "after_move:/tmp/downloads/Existing_Video.mp4",
+          ];
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4003),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(encode(`${lines.join("\n")}\n`)),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const downloadEvents = yield* DownloadEvents;
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+
+        const collected: DownloadEvent[] = [];
+        const watcher = yield* downloadEvents.subscribe.pipe(
+          Stream.tap((e) => Effect.sync(() => collected.push(e))),
+          Stream.takeWhile((e) => e._tag !== "DownloadComplete"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+
+        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        yield* Effect.sleep("20 millis");
+        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ", {
+          overwrite: true,
+        });
+        yield* Fiber.join(watcher);
+        return collected;
+      }).pipe(Effect.provide(layer)),
+    );
+
+    const existsEvent = events.find((e) => e._tag === "DownloadExists");
+    expect(existsEvent).toBeDefined();
+    expect(existsEvent?._tag === "DownloadExists" ? existsEvent.filePath : "").toBe(
+      "/tmp/downloads/Existing_Video.mp4",
+    );
+    expect(capturedArgs[0]).not.toContain("--force-overwrites");
+    expect(capturedArgs[1]).toContain("--force-overwrites");
+  });
+
+  test("emits DownloadComplete when only an intermediate stream was already downloaded", async () => {
+    const layer = makeTestDeps(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4004),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            encode(
+              [
+                "before_dl:Merged Video|NA|12|2000",
+                "[download] /tmp/downloads/Merged_Video.f137.mp4 has already been downloaded",
+                "[download] Destination: /tmp/downloads/Merged_Video.f251.webm",
+                "progress:500|500|500|0",
+                '[Merger] Merging formats into "/tmp/downloads/Merged_Video.mp4"',
+                "after_move:/tmp/downloads/Merged_Video.mp4",
+              ].join("\n") + "\n",
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
+    );
+
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const downloadEvents = yield* DownloadEvents;
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+
+        const collected: DownloadEvent[] = [];
+        const watcher = yield* downloadEvents.subscribe.pipe(
+          Stream.tap((e) => Effect.sync(() => collected.push(e))),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        yield* Fiber.join(watcher);
+        return collected;
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(events.some((e) => e._tag === "DownloadExists")).toBe(false);
+    expect(events.some((e) => e._tag === "DownloadComplete")).toBe(true);
+  });
+
+  test("parseFfmpegProgressBlock parses live percent, fps, speed, and ETA from the latest block", () => {
+    const sample = [
+      "frame=24",
+      "fps=12.00",
+      "out_time_us=1000000",
+      "speed=0.5x",
+      "progress=continue",
+      "frame=120",
+      "fps=30.40",
+      "out_time_us=5000000",
+      "speed=1.25x",
+      "progress=continue",
+    ].join("\n");
+
+    const parsed = parseFfmpegProgressBlock(sample, 10);
+    expect(parsed).toEqual({
+      percent: 50,
+      fps: 30.4,
+      speed: 1.25,
+      etaSeconds: 4,
+      ended: false,
+    });
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
-  import { Download, Tick02Icon } from "@hugeicons/core-free-icons";
+  import { Download, Folder01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
@@ -34,6 +34,9 @@
   let ytDlpVersion = $state<string | undefined>(undefined);
   let ffmpegMinVersion = $state<string | undefined>(undefined);
   let ytDlpMinVersion = $state<string | undefined>(undefined);
+  let ffmpegPath = $state<string | undefined>(undefined);
+  let lastPickedFolder = $state<string | undefined>(undefined);
+  let pickingExistingFfmpeg = $state(false);
   let ffmpegError = $state("");
   let ytDlpError = $state("");
   let ffmpegProgress = $state<BinaryProgress>({ downloadedBytes: 0 });
@@ -41,6 +44,12 @@
 
   const bothReady = $derived(ffmpegState === "installed" && ytDlpState === "installed");
   const hasOutdated = $derived(ffmpegState === "outdated" || ytDlpState === "outdated");
+  const ffmpegBusy = $derived(
+    ffmpegState === "checking" ||
+      ffmpegState === "downloading" ||
+      ffmpegState === "installing" ||
+      pickingExistingFfmpeg,
+  );
 
   const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : "Something went wrong";
@@ -63,6 +72,7 @@
     ytDlpVersion = status.ytDlpVersion;
     ffmpegMinVersion = status.ffmpegMinVersion;
     ytDlpMinVersion = status.ytDlpMinVersion;
+    ffmpegPath = status.ffmpegPath;
     ffmpegState = status.ffmpeg ? "installed" : status.ffmpegOutdated ? "outdated" : "missing";
     ytDlpState = status.ytDlp ? "installed" : status.ytDlpOutdated ? "outdated" : "missing";
   };
@@ -107,16 +117,60 @@
   });
 
   const setupFfmpeg = async () => {
-    ffmpegState = "downloading";
+    if (ffmpegBusy) return;
     ffmpegError = "";
-    ffmpegProgress = { downloadedBytes: 0 };
+
+    let targetDir: string | null = null;
     try {
-      await rpc.request.setupFfmpeg();
-      ffmpegState = "installed";
-      toast.success("FFmpeg installed");
+      targetDir = await rpc.request.pickFfmpegInstallDir(
+        lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
+      );
     } catch (error) {
       ffmpegState = "error";
       ffmpegError = errorMessage(error);
+      return;
+    }
+    if (!targetDir) return;
+    lastPickedFolder = targetDir;
+
+    ffmpegState = "downloading";
+    ffmpegProgress = { downloadedBytes: 0 };
+    try {
+      await rpc.request.setupFfmpeg({ targetDir });
+      const status = await rpc.request.getBinariesStatus();
+      applyStatus(status);
+      if (status.ffmpeg) {
+        toast.success("FFmpeg installed");
+      }
+    } catch (error) {
+      ffmpegState = "error";
+      ffmpegError = errorMessage(error);
+    }
+  };
+
+  const useExistingFfmpeg = async () => {
+    if (ffmpegBusy) return;
+    pickingExistingFfmpeg = true;
+    ffmpegError = "";
+    try {
+      const result = await rpc.request.pickExistingFfmpeg(
+        lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
+      );
+      if (result.cancelled) return;
+      applyStatus(result.status);
+      if (result.error) {
+        ffmpegError = result.error;
+        if (!result.status.ffmpeg) {
+          ffmpegState = "error";
+        }
+      } else if (result.status.ffmpeg) {
+        toast.success("FFmpeg configured");
+      }
+    } catch (error) {
+      ffmpegState = "error";
+      ffmpegError = errorMessage(error);
+    } finally {
+      pickingExistingFfmpeg = false;
     }
   };
 
@@ -242,25 +296,115 @@
           {#if hasOutdated}
             This version of Grabbr requires newer FFmpeg or yt-dlp binaries before you can continue.
           {:else}
-            Grabbr needs two free tools installed before you can download anything. Each is
-            downloaded once and stored locally on this device.
+            Grabbr needs FFmpeg and yt-dlp before you can download anything. Download FFmpeg to any
+            folder you choose (so other apps like PostKit can reuse it), or point to an existing
+            copy.
           {/if}
         </DialogDescription>
       </DialogHeader>
 
       <div class="space-y-4">
-        {@render binaryRow(
-          "FFmpeg",
-          "Merges and converts audio/video. Includes ffprobe.",
-          ffmpegState,
-          ffmpegVersion,
-          ffmpegMinVersion,
-          ffmpegProgress,
-          ffmpegError,
-          "Setup FFmpeg",
-          "Update FFmpeg",
-          setupFfmpeg,
-        )}
+        <div class="space-y-2.5">
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1">
+              <div class="font-medium">FFmpeg</div>
+              <p class="text-muted-foreground text-xs">
+                Merges and converts audio/video. Includes ffprobe.
+              </p>
+              {#if ffmpegState === "checking"}
+                <p class="text-muted-foreground mt-1 inline-flex items-center gap-1.5 text-xs">
+                  <Spinner class="size-3.5" /> Checking…
+                </p>
+              {:else if ffmpegState === "downloading"}
+                {const pct = $derived(progressPercent(ffmpegProgress))}
+                <p class="text-muted-foreground mt-1 text-xs">
+                  {downloadProgressText(ffmpegProgress)}
+                </p>
+                <div class="setup-progress">
+                  {#if pct !== undefined}
+                    <div style="width:{pct}%"></div>
+                  {:else}
+                    <div class="setup-progress-indeterminate"></div>
+                  {/if}
+                </div>
+              {:else if ffmpegState === "installing"}
+                <p class="text-muted-foreground mt-1 text-xs">Installing…</p>
+              {:else if ffmpegState === "installed"}
+                <p class="text-muted-foreground mt-1 inline-flex items-center gap-1.5 text-xs">
+                  <HugeiconsIcon icon={Tick02Icon} class="size-3.5" /> Installed
+                </p>
+                {#if ffmpegPath}
+                  <p
+                    class="text-muted-foreground mt-1 truncate font-mono text-[11px]"
+                    title={ffmpegPath}
+                  >
+                    {ffmpegPath}
+                  </p>
+                {/if}
+              {:else if ffmpegState === "outdated"}
+                <p class="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                  Update required{ffmpegVersion ? ` (have ${ffmpegVersion}` : ""}{ffmpegMinVersion
+                    ? `${ffmpegVersion ? ", " : " ("}need ${ffmpegMinVersion}+)`
+                    : ffmpegVersion
+                      ? ")"
+                      : ""}
+                </p>
+              {:else if ffmpegState === "error"}
+                <p class="text-destructive mt-1 text-xs break-words">{ffmpegError}</p>
+              {:else}
+                <p class="text-muted-foreground mt-1 text-xs">Not installed</p>
+              {/if}
+            </div>
+            {#if ffmpegState === "installed"}
+              <Button size="sm" class="min-w-[134px]" disabled>
+                <HugeiconsIcon icon={Tick02Icon} /> Installed
+              </Button>
+            {/if}
+          </div>
+
+          {#if ffmpegState !== "installed"}
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Button
+                size="sm"
+                class="w-full"
+                onclick={() => void setupFfmpeg()}
+                disabled={ffmpegBusy}
+              >
+                {#if ffmpegState === "downloading"}
+                  <Spinner /> Downloading...
+                {:else if ffmpegState === "installing"}
+                  <Spinner /> Installing...
+                {:else}
+                  <HugeiconsIcon icon={Download} />
+                  {ffmpegState === "error"
+                    ? "Retry download"
+                    : ffmpegState === "outdated"
+                      ? "Update FFmpeg"
+                      : "Download FFmpeg"}
+                {/if}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="w-full"
+                onclick={() => void useExistingFfmpeg()}
+                disabled={ffmpegBusy}
+              >
+                {#if pickingExistingFfmpeg}
+                  <Spinner /> Checking…
+                {:else}
+                  <HugeiconsIcon icon={Folder01Icon} />
+                  Use existing…
+                {/if}
+              </Button>
+            </div>
+            <p class="text-muted-foreground text-[11px] leading-relaxed">
+              Download creates an <span class="font-mono">ffmpeg</span> folder in the location you
+              choose. For existing installs, select the <span class="font-mono">ffmpeg</span>
+              executable (with <span class="font-mono">ffprobe</span> in the same folder).
+            </p>
+          {/if}
+        </div>
 
         {@render binaryRow(
           "yt-dlp",

@@ -8,6 +8,7 @@ export const registerDownloadListeners = (): (() => void) => {
     rpc.on("downloadProgress", (payload) => downloads.applyProgress(payload)),
     rpc.on("downloadStage", (payload) => downloads.applyStage(payload)),
     rpc.on("downloadComplete", (payload) => downloads.applyComplete(payload)),
+    rpc.on("downloadExists", (payload) => downloads.applyExists(payload)),
     rpc.on("downloadError", (payload) => downloads.applyError(payload)),
     rpc.on("downloadCancel", (payload) => downloads.applyCancel(payload)),
     rpc.on("downloadPaused", (payload) => downloads.applyPaused(payload)),

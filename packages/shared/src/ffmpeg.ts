@@ -179,6 +179,7 @@ export const FFmpegPresetQSVSchema = Schema.Literals([
 
 export const FFmpegAPISchema = Schema.Struct({
   enabled: Schema.Boolean,
+  keepHdr: Schema.optional(Schema.Boolean),
   target: FFmpegTargetSchema,
   audioCodec: FFmpegACodecSchema,
   encoder: FFmpegEncoderSchema,

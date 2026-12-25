@@ -230,6 +230,78 @@ describe("session persistence", () => {
     downloads.remove("gone");
     expect(loadPersistedDownloads()).toEqual([]);
   });
+
+  it("handles existing download prompt dismiss, skip, and replace deduplication", () => {
+    downloads.add({
+      id: "orig-1",
+      url: "https://www.youtube.com/watch?v=abc123",
+      title: "Sample Video",
+      status: "done",
+      mediaType: "video",
+      source: "YouTube",
+      summary: "Best",
+      downloadedBytes: 0,
+      filePath: "/tmp/dl/Sample_Video.mp4",
+      vertical: false,
+    });
+    downloads.add({
+      id: "dup-1",
+      url: "https://www.youtube.com/watch?v=abc123",
+      title: "Sample",
+      status: "downloading",
+      mediaType: "video",
+      source: "YouTube",
+      summary: "Best",
+      downloadedBytes: 0,
+      vertical: false,
+    });
+
+    downloads.applyExists({
+      id: "dup-1",
+      name: "Sample Video",
+      filePath: "/tmp/dl/Sample_Video.mp4",
+      url: "https://www.youtube.com/watch?v=abc123",
+    });
+
+    expect(downloads.items[1]?.status).toBe("exists");
+    expect(downloads.pendingReplaceItem?.id).toBe("dup-1");
+
+    downloads.dismissReplacePrompt("dup-1");
+    expect(downloads.pendingReplaceItem).toBeUndefined();
+    expect(downloads.items[1]?.status).toBe("exists");
+
+    // Skipping removes the duplicate without adding extra history.
+    downloads.skipExisting("dup-1");
+    expect(downloads.items.map((item) => item.id)).toEqual(["orig-1"]);
+
+    // Replacing deduplicates the older done entry for the same filePath.
+    downloads.add({
+      id: "dup-2",
+      url: "https://www.youtube.com/watch?v=abc123",
+      title: "Sample",
+      status: "downloading",
+      mediaType: "video",
+      source: "YouTube",
+      summary: "720p MP4",
+      downloadedBytes: 0,
+      vertical: false,
+    });
+    downloads.applyExists({
+      id: "dup-2",
+      name: "Sample Video",
+      filePath: "/tmp/dl/Sample_Video.mp4",
+      url: "https://www.youtube.com/watch?v=abc123",
+    });
+    downloads.applyRetry("dup-2", "dup-3", {
+      mediaType: "video",
+      summary: "720p MP4",
+      dedupeFilePath: "/tmp/dl/Sample_Video.mp4",
+    });
+    expect(downloads.pendingReplaceItem).toBeUndefined();
+    expect(downloads.items).toHaveLength(1);
+    expect(downloads.items[0]?.id).toBe("dup-3");
+    expect(downloads.items[0]?.status).toBe("downloading");
+  });
 });
 
 describe("ensureOutputDirectory", () => {

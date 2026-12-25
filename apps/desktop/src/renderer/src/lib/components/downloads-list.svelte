@@ -6,6 +6,14 @@
 
   import { Button } from "#lib/components/ui/button";
   import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+  } from "#lib/components/ui/dialog";
+  import {
     type DownloadItem,
     downloads,
     ensureOutputDirectory,
@@ -29,7 +37,7 @@
 
   const progressPercent = (item: DownloadItem): number | undefined =>
     item.stage
-      ? undefined
+      ? item.stagePercent
       : item.totalBytes && item.totalBytes > 0
         ? Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100))
         : undefined;
@@ -47,10 +55,17 @@
         return ["Waiting", "starts when a slot frees", item.summary].filter(Boolean).join(" · ");
       case "downloading":
         if (item.stage) {
-          const elapsed = item.stageSince
-            ? formatDuration(Math.max(0, Math.floor((tick - item.stageSince) / 1000)))
-            : "";
-          return ["Downloaded ✓", item.stage, elapsed ? `${elapsed} elapsed` : "", item.summary]
+          const elapsed =
+            item.stagePercent === undefined && item.stageSince
+              ? formatDuration(Math.max(0, Math.floor((tick - item.stageSince) / 1000)))
+              : "";
+          const showSummary = !item.stage.startsWith("Re-encoding");
+          return [
+            "Downloaded ✓",
+            item.stage,
+            elapsed ? `${elapsed} elapsed` : "",
+            showSummary ? item.summary : "",
+          ]
             .filter(Boolean)
             .join(" · ");
         }
@@ -67,6 +82,8 @@
         return ["Paused", sizeProgress(item), item.summary].filter(Boolean).join(" · ");
       case "failed":
         return ["Failed", item.error ?? "Something went wrong"].filter(Boolean).join(" · ");
+      case "exists":
+        return ["Already exists", item.filePath || item.title].filter(Boolean).join(" · ");
       case "done":
         return item.filePath || item.title;
     }
@@ -101,7 +118,7 @@
     }
   };
 
-  const retry = (item: DownloadItem) =>
+  const retry = (item: DownloadItem, mode: "default" | "replace" | "copy" = "default") =>
     runAction(async () => {
       if (isAnyBinaryUpdating()) return;
       if (!item.url) return;
@@ -111,9 +128,19 @@
       brokenThumbs.delete(item.id);
       const mediaType = preferences.data.type;
       const summary = summaryForPreferences(preferences.data);
-      const newId = await rpc.request.startDownload({ url: item.url });
-      downloads.applyRetry(item.id, newId, { mediaType, summary });
+      const newId = await rpc.request.startDownload({
+        url: item.url,
+        ...(mode === "replace" ? { overwrite: true } : {}),
+        ...(mode === "copy" && item.filePath ? { saveAsPath: item.filePath } : {}),
+      });
+      downloads.applyRetry(item.id, newId, {
+        mediaType,
+        summary,
+        ...(mode === "replace" && item.filePath ? { dedupeFilePath: item.filePath } : {}),
+      });
     });
+
+  const pendingReplace = $derived(downloads.pendingReplaceItem);
 </script>
 
 {#if downloads.items.length === 0}
@@ -197,6 +224,43 @@
                   onclick={() => runAction(() => rpc.request.cancelDownload({ id: item.id }))}
                 >
                   Cancel
+                </Button>
+              {:else if item.status === "exists"}
+                <Button
+                  size="sm"
+                  class="h-[26px] px-2.5 text-[11.5px]"
+                  disabled={!item.url || isAnyBinaryUpdating()}
+                  onclick={() => retry(item, "replace")}
+                >
+                  Replace
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-[26px] px-2.5 text-[11.5px]"
+                  disabled={!item.url || !item.filePath || isAnyBinaryUpdating()}
+                  onclick={() => retry(item, "copy")}
+                >
+                  Keep Both
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-[26px] px-2.5 text-[11.5px]"
+                  onclick={() => downloads.skipExisting(item.id)}
+                >
+                  Skip
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-[26px] px-2.5 text-[11.5px]"
+                  disabled={!item.filePath}
+                  onclick={() =>
+                    item.filePath &&
+                    runAction(() => rpc.request.showItemInFolder({ filePath: item.filePath! }))}
+                >
+                  Show in Folder
                 </Button>
               {:else if item.status === "done"}
                 <Button
@@ -292,6 +356,52 @@
       </Button>
     </div>
   </div>
+{/if}
+
+{#if pendingReplace}
+  <Dialog
+    open={true}
+    onOpenChange={(next) => {
+      if (!next) {
+        downloads.dismissReplacePrompt(pendingReplace.id);
+      }
+    }}
+  >
+    <DialogContent class="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>File already exists</DialogTitle>
+        <DialogDescription class="text-xs leading-relaxed">
+          <span class="text-foreground font-medium">{pendingReplace.title}</span> already exists in this
+          folder. Replace it using your current preferences?
+        </DialogDescription>
+      </DialogHeader>
+      {#if pendingReplace.filePath}
+        <p
+          class="border-border bg-muted/40 text-muted-foreground rounded-lg border px-3 py-2 font-mono text-[11px] break-all"
+        >
+          {pendingReplace.filePath}
+        </p>
+      {/if}
+      <DialogFooter>
+        <Button variant="outline" onclick={() => downloads.skipExisting(pendingReplace.id)}>
+          Skip
+        </Button>
+        <Button
+          variant="outline"
+          disabled={!pendingReplace.url || !pendingReplace.filePath || isAnyBinaryUpdating()}
+          onclick={() => retry(pendingReplace, "copy")}
+        >
+          Keep Both
+        </Button>
+        <Button
+          disabled={!pendingReplace.url || isAnyBinaryUpdating()}
+          onclick={() => retry(pendingReplace, "replace")}
+        >
+          Replace
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 {/if}
 
 <style>

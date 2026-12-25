@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +33,8 @@ const writeFakeBinary = (dir: string, name: string, label: string, exitCode = 0)
 const makeLayer = (
   binDir: string,
   options: {
+    userDataDir?: string;
+    ffmpegBinDir?: string;
     ytDlpUrl?: string;
     ffmpegUrl?: string;
     minVersions?: {
@@ -32,7 +43,11 @@ const makeLayer = (
     };
   } = {},
 ) =>
-  BinarySetup.makeLayer({ binDir, ...options }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
+  BinarySetup.makeLayer({
+    binDir,
+    ffmpegBinDir: options.ffmpegBinDir ?? binDir,
+    ...options,
+  }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
 
 const serveBytes = (bytes: Uint8Array<ArrayBuffer>) => {
   const server = Bun.serve({ port: 0, fetch: () => new Response(bytes) });
@@ -49,6 +64,28 @@ describe("BinarySetup", () => {
     return dir;
   };
 
+  const makePathWithTar = (workDir: string): string => {
+    const dir = join(workDir, "path-with-tar");
+    mkdirSync(dir, { recursive: true });
+    for (const tool of ["tar", "xz"]) {
+      const bin = Bun.which(tool);
+      if (bin) {
+        symlinkSync(bin, join(dir, tool));
+      }
+    }
+    return dir;
+  };
+
+  const withIsolatedPath = async <T>(pathValue: string, fn: () => Promise<T>): Promise<T> => {
+    const originalPath = process.env["PATH"];
+    process.env["PATH"] = pathValue;
+    try {
+      return await fn();
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
+  };
+
   afterEach(() => {
     for (const server of servers.splice(0)) {
       server.stop(true);
@@ -59,59 +96,68 @@ describe("BinarySetup", () => {
   });
 
   test("reports both binaries missing in an empty directory", async () => {
-    const binDir = join(makeTempDir(), "bin");
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
     const layer = makeLayer(binDir);
 
-    const status = await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        return yield* setup.getStatus;
-      }).pipe(Effect.provide(layer)),
-    );
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const status = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          return yield* setup.getStatus;
+        }).pipe(Effect.provide(layer)),
+      );
 
-    expect(status).toMatchObject({ ffmpeg: false, ytDlp: false });
+      expect(status).toMatchObject({ ffmpeg: false, ytDlp: false });
+    });
   });
 
   test("detects working binaries and rejects broken ones", async () => {
-    const binDir = join(makeTempDir(), "bin");
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
     writeFakeBinary(binDir, "ffmpeg", "ffmpeg");
     writeFakeBinary(binDir, "ffprobe", "ffprobe");
     writeFakeBinary(binDir, "yt-dlp", "yt-dlp");
 
     const layer = makeLayer(binDir);
-    const status = await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        return yield* setup.getStatus;
-      }).pipe(Effect.provide(layer)),
-    );
-    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const status = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          return yield* setup.getStatus;
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
 
-    writeFakeBinary(binDir, "yt-dlp", "yt-dlp", 1);
-    const brokenStatus = await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        return yield* setup.getStatus;
-      }).pipe(Effect.provide(layer)),
-    );
-    expect(brokenStatus).toMatchObject({ ffmpeg: true, ytDlp: false });
+      writeFakeBinary(binDir, "yt-dlp", "yt-dlp", 1);
+      const brokenStatus = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          return yield* setup.getStatus;
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(brokenStatus).toMatchObject({ ffmpeg: true, ytDlp: false });
+    });
   });
 
   test("setupYtDlp downloads, installs and verifies yt-dlp", async () => {
-    const binDir = join(makeTempDir(), "bin");
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
     const { server, url } = serveBytes(new TextEncoder().encode(fakeBinary("yt-dlp")));
     servers.push(server);
 
     const layer = makeLayer(binDir, { ytDlpUrl: url });
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        yield* setup.setupYtDlp;
-        const status = yield* setup.getStatus;
-        expect(status.ytDlp).toBe(true);
-        expect(status.ffmpeg).toBe(false);
-      }).pipe(Effect.provide(layer)),
-    );
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* setup.setupYtDlp;
+          const status = yield* setup.getStatus;
+          expect(status.ytDlp).toBe(true);
+          expect(status.ffmpeg).toBe(false);
+        }).pipe(Effect.provide(layer)),
+      );
+    });
 
     expect(existsSync(join(binDir, "yt-dlp"))).toBe(true);
   });
@@ -146,20 +192,149 @@ describe("BinarySetup", () => {
     const { server, url } = serveBytes(await Bun.file(archive).bytes());
     servers.push(server);
 
-    const binDir = join(workDir, "bin");
-    const layer = makeLayer(binDir, { ffmpegUrl: url });
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        yield* setup.setupFfmpeg;
-        const status = yield* setup.getStatus;
-        expect(status.ffmpeg).toBe(true);
-        expect(status.ytDlp).toBe(false);
-      }).pipe(Effect.provide(layer)),
-    );
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    const layer = makeLayer(binDir, { userDataDir, ffmpegBinDir: sharedDir, ffmpegUrl: url });
+    await withIsolatedPath(makePathWithTar(workDir), async () => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* setup.setupFfmpeg();
+          const status = yield* setup.getStatus;
+          expect(status.ffmpeg).toBe(true);
+          expect(status.ffmpegSource).toBe("managed");
+          expect(status.ffmpegPath).toBe(join(sharedDir, "ffmpeg"));
+          expect(status.ytDlp).toBe(false);
+        }).pipe(Effect.provide(layer)),
+      );
+    });
 
-    expect(existsSync(join(binDir, "ffmpeg"))).toBe(true);
-    expect(existsSync(join(binDir, "ffprobe"))).toBe(true);
+    expect(existsSync(join(sharedDir, "ffmpeg"))).toBe(true);
+    expect(existsSync(join(sharedDir, "ffprobe"))).toBe(true);
+    expect(existsSync(join(binDir, "ffmpeg"))).toBe(false);
+  });
+
+  test("setupFfmpeg with targetDir creates ffmpeg subdir, saves toolchain.json, and cleans legacy ffmpeg without touching yt-dlp", async () => {
+    const workDir = makeTempDir();
+    const srcDir = join(workDir, "src");
+    writeFakeBinary(srcDir, "ffmpeg", "ffmpeg version 9.1");
+    writeFakeBinary(srcDir, "ffprobe", "ffprobe version 9.1");
+    const archive = join(workDir, "ffmpeg.tar.xz");
+    const tarResult = Bun.spawnSync(["tar", "-cJf", archive, "-C", srcDir, "ffmpeg", "ffprobe"]);
+    expect(tarResult.exitCode).toBe(0);
+
+    const { server, url } = serveBytes(await Bun.file(archive).bytes());
+    servers.push(server);
+
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    const pickedParent = join(workDir, "tools");
+
+    // Seed legacy per-app binaries in userData/bin.
+    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 7.0");
+    writeFakeBinary(binDir, "ffprobe", "ffprobe version 7.0");
+    writeFakeBinary(binDir, "yt-dlp", "2026.01.01");
+
+    const layer = makeLayer(binDir, { userDataDir, ffmpegBinDir: sharedDir, ffmpegUrl: url });
+    await withIsolatedPath(makePathWithTar(workDir), async () => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* setup.setupFfmpeg({ targetDir: pickedParent });
+          const status = yield* setup.getStatus;
+          expect(status.ffmpeg).toBe(true);
+          expect(status.ffmpegSource).toBe("custom");
+          expect(status.ffmpegPath).toBe(join(pickedParent, "ffmpeg", "ffmpeg"));
+          expect(status.ffprobePath).toBe(join(pickedParent, "ffmpeg", "ffprobe"));
+          expect(status.ffmpegVersion).toBe("9.1");
+          expect(status.ytDlp).toBe(true);
+        }).pipe(Effect.provide(layer)),
+      );
+    });
+
+    const saved = JSON.parse(readFileSync(join(userDataDir, "toolchain.json"), "utf8")) as {
+      ffmpegPath: string;
+      ffprobePath: string;
+    };
+    expect(saved.ffmpegPath).toBe(join(pickedParent, "ffmpeg", "ffmpeg"));
+    expect(saved.ffprobePath).toBe(join(pickedParent, "ffmpeg", "ffprobe"));
+    expect(existsSync(join(binDir, "ffmpeg"))).toBe(false);
+    expect(existsSync(join(binDir, "ffprobe"))).toBe(false);
+    expect(existsSync(join(binDir, "yt-dlp"))).toBe(true);
+  });
+
+  test("setupFfmpeg with targetDir already named ffmpeg reuses existing valid binaries without downloading", async () => {
+    const workDir = makeTempDir();
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    const existingDir = join(workDir, "ffmpeg");
+    writeFakeBinary(existingDir, "ffmpeg", "ffmpeg version 9.1");
+    writeFakeBinary(existingDir, "ffprobe", "ffprobe version 9.1");
+
+    const deadUrl = "http://127.0.0.1:1/should-not-download.tar.xz";
+    const layer = makeLayer(binDir, { userDataDir, ffmpegBinDir: sharedDir, ffmpegUrl: deadUrl });
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* setup.setupFfmpeg({ targetDir: existingDir });
+          const status = yield* setup.getStatus;
+          expect(status.ffmpeg).toBe(true);
+          expect(status.ffmpegSource).toBe("custom");
+          expect(status.ffmpegPath).toBe(join(existingDir, "ffmpeg"));
+          expect(status.ffprobePath).toBe(join(existingDir, "ffprobe"));
+        }).pipe(Effect.provide(layer)),
+      );
+    });
+  });
+
+  test("useExistingFfmpeg validates sibling ffprobe, saves toolchain.json, and prunes stale config", async () => {
+    const workDir = makeTempDir();
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    const customDir = join(workDir, "existing-ffmpeg");
+    const missingProbeDir = join(workDir, "missing-probe");
+
+    const customFfmpeg = writeFakeBinary(customDir, "ffmpeg", "ffmpeg version 8.2.0");
+    const customFfprobe = writeFakeBinary(customDir, "ffprobe", "ffprobe version 8.2.0");
+    const lonelyFfmpeg = writeFakeBinary(missingProbeDir, "ffmpeg", "ffmpeg version 8.2.0");
+    writeFakeBinary(sharedDir, "ffmpeg", "ffmpeg version 7.5.0");
+    writeFakeBinary(sharedDir, "ffprobe", "ffprobe version 7.5.0");
+
+    const layer = makeLayer(binDir, { userDataDir, ffmpegBinDir: sharedDir });
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const badExit = await Effect.runPromiseExit(
+        BinarySetup.use((setup) => setup.useExistingFfmpeg(lonelyFfmpeg)).pipe(
+          Effect.provide(layer),
+        ),
+      );
+      expect(badExit._tag).toBe("Failure");
+
+      const status = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.useExistingFfmpeg(customFfmpeg)).pipe(
+          Effect.provide(layer),
+        ),
+      );
+      expect(status.ffmpeg).toBe(true);
+      expect(status.ffmpegSource).toBe("custom");
+      expect(status.ffmpegPath).toBe(customFfmpeg);
+      expect(status.ffprobePath).toBe(customFfprobe);
+      expect(status.ffmpegVersion).toBe("8.2.0");
+
+      // Delete custom binaries and confirm stale toolchain.json is pruned on next status check.
+      rmSync(customDir, { recursive: true, force: true });
+      const fallbackStatus = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(existsSync(join(userDataDir, "toolchain.json"))).toBe(false);
+      expect(fallbackStatus.ffmpeg).toBe(true);
+      expect(fallbackStatus.ffmpegSource).toBe("managed");
+      expect(fallbackStatus.ffmpegPath).toBe(join(sharedDir, "ffmpeg"));
+    });
   });
 
   test("emits downloading progress followed by installing phase during setup", async () => {
@@ -240,20 +415,24 @@ describe("BinarySetup", () => {
     servers.push(server);
 
     const binDir = join(workDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
     const layer = makeLayer(binDir, {
+      ffmpegBinDir: sharedDir,
       ffmpegUrl: `http://localhost:${server.port}/ffmpeg`,
       ytDlpUrl: `http://localhost:${server.port}/yt-dlp`,
     });
 
-    const status = await Effect.runPromise(
-      Effect.gen(function* () {
-        const setup = yield* BinarySetup;
-        yield* Effect.all([setup.setupFfmpeg, setup.setupYtDlp], { concurrency: "unbounded" });
-        return yield* setup.getStatus;
-      }).pipe(Effect.provide(layer)),
-    );
+    await withIsolatedPath(makePathWithTar(workDir), async () => {
+      const status = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* Effect.all([setup.setupFfmpeg(), setup.setupYtDlp], { concurrency: "unbounded" });
+          return yield* setup.getStatus;
+        }).pipe(Effect.provide(layer)),
+      );
 
-    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+      expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+    });
   });
 
   test("parseSha256Sums parses checksum manifests and ignores comments", () => {
@@ -319,25 +498,35 @@ describe("BinarySetup", () => {
     const workDir = makeTempDir();
     const userDataDir = join(workDir, "userData");
     const resourcesDir = join(workDir, "resources");
+    const sharedDir = join(workDir, "empty-shared-ffmpeg");
     const resBinDir = join(resourcesDir, "app.asar.unpacked", "bin");
     writeFakeBinary(resBinDir, "ffmpeg", "ffmpeg");
     writeFakeBinary(resBinDir, "ffprobe", "ffprobe");
     writeFakeBinary(resBinDir, "yt-dlp", "yt-dlp");
 
-    const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir, resourcesDir });
+    const resolverLayer = BinaryResolver.makeLayerNoDeps({
+      userDataDir,
+      resourcesDir,
+      ffmpegBinDir: sharedDir,
+    });
     const setupLayer = BinarySetup.makeLayer({
       binDir: join(userDataDir, "bin"),
+      userDataDir,
+      ffmpegBinDir: sharedDir,
       checkResolverFallback: true,
     }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
 
-    const status = await Effect.runPromise(
-      BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
-    );
-    expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const status = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
+      );
+      expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+    });
   });
 
   test("marks outdated binaries and rejects outdated downloads when minVersions are set", async () => {
-    const binDir = join(makeTempDir(), "bin");
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
     writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 7.0.1");
     writeFakeBinary(binDir, "ffprobe", "ffprobe version 7.0.1");
     writeFakeBinary(binDir, "yt-dlp", "2025.01.01");
@@ -353,111 +542,49 @@ describe("BinarySetup", () => {
       },
     });
 
-    const status = await Effect.runPromise(
-      BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
-    );
-    expect(status.ffmpeg).toBe(false);
-    expect(status.ffmpegOutdated).toBe(true);
-    expect(status.ytDlp).toBe(false);
-    expect(status.ytDlpOutdated).toBe(true);
-    expect(status.ffmpegMinVersion).toBe("7.1");
-    expect(status.ytDlpMinVersion).toBe("2026.01.01");
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const status = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(status.ffmpeg).toBe(false);
+      expect(status.ffmpegOutdated).toBe(true);
+      expect(status.ytDlp).toBe(false);
+      expect(status.ytDlpOutdated).toBe(true);
+      expect(status.ffmpegMinVersion).toBe("7.1");
+      expect(status.ytDlpMinVersion).toBe("2026.01.01");
 
-    const version = await Effect.runPromise(
-      BinarySetup.use((setup) => setup.getFfmpegVersion).pipe(Effect.provide(layer)),
-    );
-    expect(version).toBe("7.0.1");
+      const version = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getFfmpegVersion).pipe(Effect.provide(layer)),
+      );
+      expect(version).toBe("7.0.1");
 
-    const downloadExit = await Effect.runPromiseExit(
-      BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(layer)),
-    );
-    expect(downloadExit._tag).toBe("Failure");
+      const downloadExit = await Effect.runPromiseExit(
+        BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(layer)),
+      );
+      expect(downloadExit._tag).toBe("Failure");
+    });
   });
 
-  test("reports system vs managed FFmpeg source and switches back to system", async () => {
+  test("removeDownloadedBinaries removes yt-dlp and never deletes shared or custom FFmpeg", async () => {
     const workDir = makeTempDir();
     const userDataDir = join(workDir, "userData");
     const binDir = join(userDataDir, "bin");
-    const systemBinDir = join(workDir, "sysbin");
-    writeFakeBinary(systemBinDir, "ffmpeg", "ffmpeg version 7.1.0");
-    writeFakeBinary(systemBinDir, "ffprobe", "ffprobe version 7.1.0");
-
-    const originalPath = process.env["PATH"];
-    process.env["PATH"] = systemBinDir;
-    try {
-      const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir });
-      const layer = BinarySetup.makeLayer({
-        binDir,
-        checkResolverFallback: true,
-      }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
-
-      const initialStatus = await Effect.runPromise(
-        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
-      );
-      expect(initialStatus.ffmpeg).toBe(true);
-      expect(initialStatus.ffmpegSource).toBe("system");
-      expect(initialStatus.systemFfmpegAvailable).toBe(true);
-
-      writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
-      writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
-
-      const managedStatus = await Effect.runPromise(
-        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
-      );
-      expect(managedStatus.ffmpegSource).toBe("managed");
-      expect(managedStatus.ffmpegVersion).toBe("8.0.0");
-      expect(managedStatus.systemFfmpegAvailable).toBe(true);
-
-      const revertedStatus = await Effect.runPromise(
-        BinarySetup.use((setup) => setup.removeManagedFfmpeg).pipe(Effect.provide(layer)),
-      );
-      expect(existsSync(join(binDir, "ffmpeg"))).toBe(false);
-      expect(existsSync(join(binDir, "ffprobe"))).toBe(false);
-      expect(revertedStatus.ffmpegSource).toBe("system");
-      expect(revertedStatus.ffmpegVersion).toBe("7.1.0");
-    } finally {
-      process.env["PATH"] = originalPath;
-    }
-  });
-
-  test("refuses to remove managed FFmpeg when no system FFmpeg is on PATH", async () => {
-    const workDir = makeTempDir();
-    const binDir = join(workDir, "bin");
-    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
-    writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
-
-    const originalPath = process.env["PATH"];
-    process.env["PATH"] = join(workDir, "empty-path");
-    try {
-      const layer = makeLayer(binDir);
-      const exit = await Effect.runPromiseExit(
-        BinarySetup.use((setup) => setup.removeManagedFfmpeg).pipe(Effect.provide(layer)),
-      );
-      expect(exit._tag).toBe("Failure");
-      expect(existsSync(join(binDir, "ffmpeg"))).toBe(true);
-      expect(existsSync(join(binDir, "ffprobe"))).toBe(true);
-    } finally {
-      process.env["PATH"] = originalPath;
-    }
-  });
-
-  test("removeDownloadedBinaries deletes managed tools and reports updated status", async () => {
-    const workDir = makeTempDir();
-    const userDataDir = join(workDir, "userData");
-    const binDir = join(userDataDir, "bin");
-    const systemBinDir = join(workDir, "sysbin");
-    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 8.0.0");
-    writeFakeBinary(binDir, "ffprobe", "ffprobe version 8.0.0");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    writeFakeBinary(sharedDir, "ffmpeg", "ffmpeg version 8.0.0");
+    writeFakeBinary(sharedDir, "ffprobe", "ffprobe version 8.0.0");
     writeFakeBinary(binDir, "yt-dlp", "2026.01.01");
-    writeFakeBinary(systemBinDir, "ffmpeg", "ffmpeg version 7.1.0");
-    writeFakeBinary(systemBinDir, "ffprobe", "ffprobe version 7.1.0");
+    writeFakeBinary(binDir, "ffmpeg", "ffmpeg version 7.0.0");
+    writeFakeBinary(binDir, "ffprobe", "ffprobe version 7.0.0");
 
-    const originalPath = process.env["PATH"];
-    process.env["PATH"] = systemBinDir;
-    try {
-      const resolverLayer = BinaryResolver.makeLayerNoDeps({ userDataDir });
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const resolverLayer = BinaryResolver.makeLayerNoDeps({
+        userDataDir,
+        ffmpegBinDir: sharedDir,
+      });
       const layer = BinarySetup.makeLayer({
         binDir,
+        userDataDir,
+        ffmpegBinDir: sharedDir,
         checkResolverFallback: true,
       }).pipe(Layer.provide(NodeChildProcessSpawnerLayer), Layer.provide(resolverLayer));
 
@@ -472,14 +599,13 @@ describe("BinarySetup", () => {
         BinarySetup.use((setup) => setup.removeDownloadedBinaries).pipe(Effect.provide(layer)),
       );
       expect(existsSync(binDir)).toBe(false);
-      expect(existsSync(join(systemBinDir, "ffmpeg"))).toBe(true);
+      expect(existsSync(join(sharedDir, "ffmpeg"))).toBe(true);
+      expect(existsSync(join(sharedDir, "ffprobe"))).toBe(true);
       expect(after.ytDlp).toBe(false);
       expect(after.ytDlpSource).toBeUndefined();
       expect(after.ffmpeg).toBe(true);
-      expect(after.ffmpegSource).toBe("system");
+      expect(after.ffmpegSource).toBe("managed");
       expect(after.managedBinariesSizeBytes).toBe(0);
-    } finally {
-      process.env["PATH"] = originalPath;
-    }
+    });
   });
 });

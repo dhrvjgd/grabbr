@@ -1,9 +1,13 @@
-import { accessSync, constants, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { Context, Effect, Layer } from "effect";
 
 import { BinaryNotFoundError } from "../errors.ts";
+import {
+  isExecutableFileSync,
+  readSavedToolchainConfigSync,
+  resolveDefaultFfmpegBinDir,
+} from "../lib/ffmpeg-toolchain.ts";
 import { findExecutable } from "../lib/which.ts";
 
 export type BinaryPaths = {
@@ -15,6 +19,7 @@ export type BinaryPaths = {
 export type BinaryResolverConfig = {
   readonly userDataDir: string;
   readonly resourcesDir?: string;
+  readonly ffmpegBinDir?: string;
 };
 
 export class BinaryResolver extends Context.Service<
@@ -30,11 +35,11 @@ export class BinaryResolver extends Context.Service<
       Effect.sync(() => {
         const isWindows = process.platform === "win32";
         const exeName = (base: string) => (isWindows ? `${base}.exe` : base);
+        const defaultFfmpegDir = config.ffmpegBinDir ?? resolveDefaultFfmpegBinDir();
 
         // Deliberately no `process.cwd()/bin` candidate so the launch directory
         // can never shadow trusted binary locations.
-        const candidateDirectories = [
-          join(config.userDataDir, "bin"),
+        const bundledDirectories = [
           ...(config.resourcesDir
             ? [
                 join(config.resourcesDir, "app.asar.unpacked", "bin"),
@@ -44,16 +49,7 @@ export class BinaryResolver extends Context.Service<
           resolve(dirname(process.execPath), "bin"),
         ];
 
-        const isUsableBinary = (candidate: string): boolean => {
-          if (!existsSync(candidate)) return false;
-          if (isWindows) return true;
-          try {
-            accessSync(candidate, constants.X_OK);
-            return true;
-          } catch {
-            return false;
-          }
-        };
+        const ytDlpDirectories = [join(config.userDataDir, "bin"), ...bundledDirectories];
 
         const resolveBinary = Effect.fn("BinaryResolver.resolveBinary")(function* (
           baseName: string,
@@ -61,10 +57,48 @@ export class BinaryResolver extends Context.Service<
           const filename = exeName(baseName);
           const searched: string[] = [];
 
-          for (const dir of candidateDirectories) {
+          if (baseName === "ffmpeg" || baseName === "ffprobe") {
+            const saved = readSavedToolchainConfigSync(config.userDataDir);
+            if (saved) {
+              searched.push(saved.ffmpegPath, saved.ffprobePath);
+              if (
+                isExecutableFileSync(saved.ffmpegPath) &&
+                isExecutableFileSync(saved.ffprobePath)
+              ) {
+                return baseName === "ffmpeg" ? saved.ffmpegPath : saved.ffprobePath;
+              }
+            }
+
+            const onPath = findExecutable(filename) ?? findExecutable(baseName);
+            searched.push(`PATH:${filename}`);
+            if (onPath) {
+              return onPath;
+            }
+
+            const sharedCandidate = join(defaultFfmpegDir, filename);
+            searched.push(sharedCandidate);
+            if (isExecutableFileSync(sharedCandidate)) {
+              return sharedCandidate;
+            }
+
+            for (const dir of bundledDirectories) {
+              const candidate = join(dir, filename);
+              searched.push(candidate);
+              if (isExecutableFileSync(candidate)) {
+                return candidate;
+              }
+            }
+
+            return yield* new BinaryNotFoundError({
+              binary: filename,
+              searchedPaths: searched,
+            });
+          }
+
+          for (const dir of ytDlpDirectories) {
             const candidate = join(dir, filename);
             searched.push(candidate);
-            if (isUsableBinary(candidate)) {
+            if (isExecutableFileSync(candidate)) {
               return candidate;
             }
           }

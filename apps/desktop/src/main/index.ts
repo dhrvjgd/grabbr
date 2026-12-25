@@ -74,7 +74,7 @@ const forwardDownloadEvent = (event: DownloadEvent): void => {
       });
       break;
     case "DownloadStage":
-      sendEvent("downloadStage", { id: event.id, stage: event.stage });
+      sendEvent("downloadStage", { id: event.id, stage: event.stage, percent: event.percent });
       break;
     case "DownloadPaused":
       sendEvent("downloadPaused", { id: event.id });
@@ -87,6 +87,14 @@ const forwardDownloadEvent = (event: DownloadEvent): void => {
         id: event.id,
         name: event.name,
         filePath: event.filePath,
+      });
+      break;
+    case "DownloadExists":
+      sendEvent("downloadExists", {
+        id: event.id,
+        name: event.name,
+        filePath: event.filePath,
+        url: event.url,
       });
       break;
     case "DownloadError":
@@ -282,6 +290,9 @@ if (gotLock) {
 
     runtime = appRuntime;
     unregisterIpc = registerIpcHandlers(appRuntime);
+
+    // Prune stale per-app FFmpeg copies in userData/bin once a valid shared/system/custom copy is active.
+    appRuntime.runFork(BinarySetup.use((setup) => setup.cleanupLegacyFfmpeg).pipe(Effect.ignore));
 
     appRuntime.runFork(
       DownloadEvents.use((events) =>

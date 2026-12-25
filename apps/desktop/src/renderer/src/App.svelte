@@ -263,67 +263,71 @@
           </div>
         </div>
       {/if}
-      <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-28">
-        <div class="flex items-center gap-2">
-          <div class="min-w-0 flex-1">
-            <InputUrl bind:url onSubmit={addDownload} disabled={isAnyBinaryUpdating()} />
-          </div>
-          <ToggleGroup
-            type="single"
-            spacing={1}
-            class="h-8 rounded-[12px] border border-black/10 bg-white/80 p-0.5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75"
-            value={preferences.data.type}
-            onValueChange={(value) => {
-              if (!value) return;
-              activeSection = value as PillSection;
-              void preferences.update("type", value as MediaTypeEnum);
-            }}
-          >
-            <Tooltip>
-              <TooltipTrigger>
-                {#snippet child({ props })}
-                  <ToggleGroupItem
-                    {...props}
-                    value={MediaTypeEnum.AUDIO}
-                    aria-label="Audio"
-                    class="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:bg-foreground/90 data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 dark:aria-pressed:bg-foreground dark:aria-pressed:text-background dark:data-[state=on]:bg-foreground dark:data-[state=on]:text-background h-full min-w-7 rounded-[9px] border-0 px-2 hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <HugeiconsIcon icon={MusicNote04Icon} />
-                  </ToggleGroupItem>
-                {/snippet}
-              </TooltipTrigger>
-              <TooltipContent>Audio</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger>
-                {#snippet child({ props })}
-                  <ToggleGroupItem
-                    {...props}
-                    value={MediaTypeEnum.VIDEO}
-                    aria-label="Video"
-                    class="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:bg-foreground/90 data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 dark:aria-pressed:bg-foreground dark:aria-pressed:text-background dark:data-[state=on]:bg-foreground dark:data-[state=on]:text-background h-full min-w-7 rounded-[9px] border-0 px-2 hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <HugeiconsIcon icon={FlimSlateIcon} />
-                  </ToggleGroupItem>
-                {/snippet}
-              </TooltipTrigger>
-              <TooltipContent>Video</TooltipContent>
-            </Tooltip>
-          </ToggleGroup>
-          <Button
-            disabled={isAnyBinaryUpdating() || !isValidUrl(url.trim())}
-            onclick={() => addDownload()}
-            class="bg-foreground text-background hover:bg-foreground/90 h-8 rounded-[12px] px-3 pt-px text-[13px] leading-none shadow-sm"
-          >
-            Download
-          </Button>
-        </div>
-        {#if isAnyBinaryUpdating()}
-          <p class="text-muted-foreground text-xs">
-            Downloads are paused while {updatingBinaryLabel()} updates.
-          </p>
-        {/if}
+      <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-36">
         <DownloadsList />
+      </div>
+      <div class="pointer-events-none absolute inset-x-0 bottom-[88px] z-30 flex justify-center">
+        <div class="pointer-events-auto flex w-full max-w-[700px] flex-col gap-1.5 px-4">
+          {#if isAnyBinaryUpdating()}
+            <p class="text-muted-foreground text-xs">
+              Downloads are paused while {updatingBinaryLabel()} updates.
+            </p>
+          {/if}
+          <div class="flex items-center gap-2">
+            <div class="min-w-0 flex-1">
+              <InputUrl bind:url onSubmit={addDownload} disabled={isAnyBinaryUpdating()} />
+            </div>
+            <ToggleGroup
+              type="single"
+              spacing={1}
+              class="h-8 rounded-[12px] border border-black/10 bg-white/80 p-0.5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75"
+              value={preferences.data.type}
+              onValueChange={(value) => {
+                if (!value) return;
+                activeSection = value as PillSection;
+                void preferences.update("type", value as MediaTypeEnum);
+              }}
+            >
+              <Tooltip>
+                <TooltipTrigger>
+                  {#snippet child({ props })}
+                    <ToggleGroupItem
+                      {...props}
+                      value={MediaTypeEnum.AUDIO}
+                      aria-label="Audio"
+                      class="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:bg-foreground/90 data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 dark:aria-pressed:bg-foreground dark:aria-pressed:text-background dark:data-[state=on]:bg-foreground dark:data-[state=on]:text-background h-full min-w-7 rounded-[9px] border-0 px-2 hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <HugeiconsIcon icon={MusicNote04Icon} />
+                    </ToggleGroupItem>
+                  {/snippet}
+                </TooltipTrigger>
+                <TooltipContent>Audio</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger>
+                  {#snippet child({ props })}
+                    <ToggleGroupItem
+                      {...props}
+                      value={MediaTypeEnum.VIDEO}
+                      aria-label="Video"
+                      class="aria-pressed:bg-foreground aria-pressed:text-background aria-pressed:hover:bg-foreground/90 data-[state=on]:bg-foreground data-[state=on]:text-background data-[state=on]:hover:bg-foreground/90 dark:aria-pressed:bg-foreground dark:aria-pressed:text-background dark:data-[state=on]:bg-foreground dark:data-[state=on]:text-background h-full min-w-7 rounded-[9px] border-0 px-2 hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <HugeiconsIcon icon={FlimSlateIcon} />
+                    </ToggleGroupItem>
+                  {/snippet}
+                </TooltipTrigger>
+                <TooltipContent>Video</TooltipContent>
+              </Tooltip>
+            </ToggleGroup>
+            <Button
+              disabled={isAnyBinaryUpdating() || !isValidUrl(url.trim())}
+              onclick={() => addDownload()}
+              class="bg-foreground text-background hover:bg-foreground/90 h-8 rounded-[12px] px-3 pt-px text-[13px] leading-none shadow-sm"
+            >
+              Download
+            </Button>
+          </div>
+        </div>
       </div>
       <OptionsPill
         bind:activeSection
