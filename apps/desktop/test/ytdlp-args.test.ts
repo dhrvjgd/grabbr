@@ -542,9 +542,10 @@ describe("yt-dlp argument builder", () => {
   });
 
   test("computeCopyOutputTemplate picks the next free name and escapes % signs", () => {
-    const existing = new Set(["/tmp/dl/100% Video.mp4", "/tmp/dl/100% Video (2).mp4"]);
-    const template = computeCopyOutputTemplate("/tmp/dl/100% Video.mp4", (p) => existing.has(p));
-    expect(template).toBe("/tmp/dl/100%% Video (3).%(ext)s");
+    const input = join("/tmp/dl", "100% Video.mp4");
+    const existing = new Set([input, join("/tmp/dl", "100% Video (2).mp4")]);
+    const template = computeCopyOutputTemplate(input, (p) => existing.has(p));
+    expect(template).toBe(join("/tmp/dl", "100%% Video (3).%(ext)s"));
 
     const args = buildDownloadArgs(url, DefaultPreferences, ffmpegPath, {
       outputTemplate: template,
