@@ -6,9 +6,9 @@
 
   const QUALITIES = [
     { value: "bv+ba/best", name: "Best" },
-    { value: "bv[height<=4320]+ba/b[height<=4320]/best", name: "8K" },
-    { value: "bv[height<=2160]+ba/b[height<=2160]/best", name: "4K" },
-    { value: "bv[height<=1440]+ba/b[height<=1440]/best", name: "2K" },
+    { value: "bv[height<=4320]+ba/b[height<=4320]/best", name: "4320p" },
+    { value: "bv[height<=2160]+ba/b[height<=2160]/best", name: "2160p" },
+    { value: "bv[height<=1440]+ba/b[height<=1440]/best", name: "1440p" },
     { value: "bv[height<=1080]+ba/b[height<=1080]/best", name: "1080p" },
     { value: "bv[height<=720]+ba/b[height<=720]/best", name: "720p" },
     { value: "bv[height<=480]+ba/b[height<=480]/best", name: "480p" },
@@ -20,16 +20,15 @@
   const format = $derived(
     normalizeVideoFormatSelector(preferences.data.video.custom.videoFormat.format),
   );
-  const isBest = $derived(preferences.data.video.preset === "best");
 </script>
 
 <div class="space-y-1.5">
-  <div class={["font-medium", isBest && "opacity-50"]}>Quality</div>
+  <div class="font-medium">Quality</div>
   <ToggleGroup
     type="single"
+    size="sm"
     spacing={1}
     class="max-w-full flex-wrap"
-    disabled={isBest}
     value={format}
     onValueChange={(value) => {
       if (!value) return;

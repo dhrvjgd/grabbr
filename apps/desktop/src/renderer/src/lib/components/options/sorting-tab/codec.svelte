@@ -23,9 +23,7 @@
     { value: FormatSortAudioCodecEnum.MP3, name: "MP3" },
   ] as const;
 
-  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
   const formatSort = $derived(preferences.data.video.custom.videoFormat.formatSort);
-  const active = $derived(isVideoCustom);
   const vcodecEnabled = $derived(formatSort.vcodecEnabled ?? formatSort.enabled);
   const videoCodecValue = $derived(vcodecEnabled ? formatSort.vcodec : AUTO);
   const audioCodecValue = $derived(formatSort.acodec ?? AUTO);
@@ -36,10 +34,12 @@
       await preferences.update("video.custom.videoFormat.formatSort.vcodecEnabled", false);
       return;
     }
-    if (formatSort.vcodecEnabled !== true) {
-      await preferences.update("video.custom.videoFormat.formatSort.vcodecEnabled", true);
-    }
-    await preferences.update("video.custom.videoFormat.formatSort.vcodec", value as VideoCodecEnum);
+    await preferences.updateMany([
+      ...(formatSort.vcodecEnabled !== true
+        ? [{ key: "video.custom.videoFormat.formatSort.vcodecEnabled" as const, value: true }]
+        : []),
+      { key: "video.custom.videoFormat.formatSort.vcodec", value: value as VideoCodecEnum },
+    ]);
   };
 
   const handleAudioCodecChange = async (value: string): Promise<void> => {
@@ -53,13 +53,12 @@
 
 <div class="space-y-3">
   <div class="space-y-1.5">
-    <div class={["text-sm font-medium", !active && "opacity-50"]}>Video Codec</div>
+    <div class="text-sm font-medium">Video Codec</div>
     <ToggleGroup
       type="single"
       size="sm"
       spacing={1}
       class="max-w-full flex-wrap"
-      disabled={!active}
       value={videoCodecValue}
       onValueChange={(value) => {
         void handleVideoCodecChange(value);
@@ -74,13 +73,12 @@
   </div>
 
   <div class="space-y-1.5">
-    <div class={["text-sm font-medium", !active && "opacity-50"]}>Audio Codec</div>
+    <div class="text-sm font-medium">Audio Codec</div>
     <ToggleGroup
       type="single"
       size="sm"
       spacing={1}
       class="max-w-full flex-wrap"
-      disabled={!active}
       value={audioCodecValue}
       onValueChange={(value) => {
         void handleAudioCodecChange(value);

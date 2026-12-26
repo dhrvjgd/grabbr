@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +9,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Sink, Stream } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 
 import { BinaryNotFoundError } from "../src/main/errors.ts";
+import { resolveStagingDir, resolveStagingRoot } from "../src/main/lib/download-staging.ts";
 import { makeCoreAppLayer } from "../src/main/runtime.ts";
 import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
 import { BinarySetup } from "../src/main/services/BinarySetup.ts";
@@ -29,6 +30,7 @@ const makeTestDeps = (
   options?: {
     readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
     readonly pauseViaInterrupt?: boolean;
+    readonly stagingRegistryPath?: string;
   },
 ) => {
   const spawnerLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner)(
@@ -92,6 +94,7 @@ const makeTestDeps = (
     systemEncodersLayer,
     checkOnline: options?.checkOnline ?? (() => Effect.succeed(true)),
     pauseViaInterrupt: options?.pauseViaInterrupt,
+    stagingRegistryPath: options?.stagingRegistryPath,
   });
 };
 
@@ -162,7 +165,7 @@ describe("YtDlpService and DownloadManager", () => {
         );
 
         yield* Effect.yieldNow;
-        yield* manager.startDownload("https://invalid-host.example/video");
+        yield* manager.startDownload("not-a-url");
 
         // Missing output directory
         yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
@@ -1141,54 +1144,6 @@ describe("YtDlpService and DownloadManager", () => {
     expect(probedUrl).toBe("https://www.instagram.com/");
   });
 
-  test("DownloadManager keeps raw stderr in Custom Args mode", async () => {
-    const layer = makeTestDeps(() =>
-      Effect.succeed(
-        ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(78),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-          exitStatus: Effect.succeed({
-            _tag: "Exited" as const,
-            code: ChildProcessSpawner.ExitCode(1),
-          }),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          stdin: Sink.drain,
-          stdout: Stream.make(encode("before_dl:Broken Video|NA|NA|NA\n")),
-          stderr: Stream.make(encode("ERROR: Video unavailable\n")),
-          all: Stream.empty,
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-          unref: Effect.succeed(Effect.void),
-        }),
-      ),
-    );
-
-    const events = await Effect.runPromise(
-      Effect.gen(function* () {
-        const manager = yield* DownloadManager;
-        const bus = yield* DownloadEvents;
-        const prefs = yield* PreferencesRepository;
-        const collected: DownloadEvent[] = [];
-        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
-        yield* prefs.set("base.general.customArgs", "--format bv+ba/best");
-        const collector = yield* bus.subscribe.pipe(
-          Stream.take(3),
-          Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
-          Effect.forkChild,
-        );
-        yield* Effect.yieldNow;
-        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        yield* Fiber.join(collector);
-        return collected;
-      }).pipe(Effect.provide(layer)),
-    );
-
-    expect(events[2]?._tag === "DownloadError" ? events[2].msg : "").toBe(
-      "ERROR: Video unavailable",
-    );
-  });
-
   test("DownloadManager aggregates progress across audio and video streams", async () => {
     const layer = makeTestDeps(() =>
       Effect.succeed(
@@ -1329,75 +1284,6 @@ describe("YtDlpService and DownloadManager", () => {
     expect(events.some((e) => e._tag === "DownloadCancel")).toBe(false);
     expect(events.some((e) => e._tag === "DownloadComplete")).toBe(true);
     expect(spawned).toBe(2);
-  });
-
-  test("DownloadManager skips folder and cookies checks when customArgs supplies output flags", async () => {
-    let seenArgs: string[] = [];
-    const layer = makeTestDeps((command) => {
-      const cmd = command as unknown as { args?: string[] };
-      seenArgs = cmd.args ?? [];
-      return Effect.succeed(
-        ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(900),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-          exitStatus: Effect.succeed({
-            _tag: "Exited" as const,
-            code: ChildProcessSpawner.ExitCode(0),
-          }),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          stdin: Sink.drain,
-          stdout: Stream.fromIterable([
-            encode("before_dl:Custom Out|NA|NA|NA\n"),
-            encode("after_move:/out/a.mp4\n"),
-          ]),
-          stderr: Stream.empty,
-          all: Stream.never,
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-          unref: Effect.succeed(Effect.void),
-        }),
-      );
-    });
-
-    const events = await Effect.runPromise(
-      Effect.gen(function* () {
-        const manager = yield* DownloadManager;
-        const bus = yield* DownloadEvents;
-        const prefs = yield* PreferencesRepository;
-        const collected: DownloadEvent[] = [];
-
-        yield* prefs.set("base.filesystem.output", "");
-        yield* prefs.set("base.filesystem.cookies", "/nonexistent/cookies.txt");
-        yield* prefs.set("base.general.customArgs", "-o /out/%(title)s.%(ext)s -f best");
-
-        const collector = yield* bus.subscribe.pipe(
-          Stream.take(3),
-          Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
-          Effect.forkChild,
-        );
-
-        yield* Effect.yieldNow;
-        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        yield* Fiber.join(collector);
-        return collected;
-      }).pipe(Effect.provide(layer)),
-    );
-
-    expect(events.map((e) => e._tag)).toEqual([
-      "DownloadInit",
-      "DownloadStart",
-      "DownloadComplete",
-    ]);
-    expect(seenArgs).not.toContain("--cookies");
-    expect(seenArgs).not.toContain("--paths");
-    expect(seenArgs.slice(-5)).toEqual([
-      "-o",
-      "/out/%(title)s.%(ext)s",
-      "-f",
-      "best",
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    ]);
   });
 
   test("YtDlpService.checkAndAutoUpdate skips when up-to-date and updates when newer", async () => {
@@ -1657,5 +1543,579 @@ describe("YtDlpService and DownloadManager", () => {
       etaSeconds: 4,
       ended: false,
     });
+  });
+
+  test("DownloadManager parses JSON before_dl/after_move with playlist counters and runs probeUrl", async () => {
+    const layer = makeTestDeps((command) => {
+      const args = command._tag === "StandardCommand" ? command.args.map(String) : [];
+      if (args.includes("--dump-single-json")) {
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(5101),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({
+              _tag: "Exited" as const,
+              code: ChildProcessSpawner.ExitCode(0),
+            }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            stdout: Stream.make(
+              encode(
+                JSON.stringify({
+                  _type: "playlist",
+                  title: "Demo Playlist",
+                  playlist_count: 2,
+                  entries: [
+                    { id: "v1", title: "Track One", duration: 120 },
+                    { id: "v2", title: "Track Two", duration: 90 },
+                  ],
+                }),
+              ),
+            ),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        );
+      }
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(5102),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            encode(
+              [
+                'before_dl:{"title":"Song | Remix","thumbnail":"https://img.example/t.jpg","duration":180,"filesize":2048,"playlistIndex":2,"playlistCount":5}',
+                'after_move:"/tmp/downloads/2 - Song | Remix.mp3"',
+              ].join("\n") + "\n",
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    const { probe, events } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const bus = yield* DownloadEvents;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        const probeResult = yield* manager.probeUrl!("https://www.youtube.com/playlist?list=PL1");
+
+        const collected: DownloadEvent[] = [];
+        const watcher = yield* bus.subscribe.pipe(
+          Stream.tap((e) => Effect.sync(() => collected.push(e))),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://www.youtube.com/playlist?list=PL1", {
+          playlistItems: "2",
+        });
+        yield* Fiber.join(watcher);
+        return { probe: probeResult, events: collected };
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(probe.isPlaylist).toBe(true);
+    expect(probe.title).toBe("Demo Playlist");
+    expect(probe.entries).toHaveLength(2);
+
+    const start = events.find((e) => e._tag === "DownloadStart");
+    expect(start?._tag === "DownloadStart" ? start.name : "").toBe("Song | Remix");
+    expect(start?._tag === "DownloadStart" ? start.playlistIndex : 0).toBe(2);
+    expect(start?._tag === "DownloadStart" ? start.playlistCount : 0).toBe(5);
+    const done = events.find((e) => e._tag === "DownloadComplete");
+    expect(done?._tag === "DownloadComplete" ? done.filePath : "").toBe(
+      "/tmp/downloads/2 - Song | Remix.mp3",
+    );
+  });
+
+  test("DownloadManager cleans up .part files on cancel and bypasses online probe when proxy is set", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "grabbr-cancel-part-"));
+    tempDirs.push(outDir);
+    const targetPath = join(outDir, "partial.mp4");
+    writeFileSync(`${targetPath}.part`, "partial");
+    writeFileSync(`${targetPath}.ytdl`, "{}");
+    let onlineChecked = false;
+    const started = Deferred.makeUnsafe<void>();
+
+    const layer = makeTestDeps(
+      () => {
+        const gate = Deferred.makeUnsafe<void>();
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(5200),
+            exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            exitStatus: Deferred.await(gate).pipe(
+              Effect.as({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+            ),
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.sync(() => Deferred.doneUnsafe(gate, Effect.succeed(void 0))),
+            stdin: Sink.drain,
+            stdout: Stream.fromEffect(
+              Effect.sync(() => {
+                Deferred.doneUnsafe(started, Effect.succeed(void 0));
+                return encode(`[download] Destination: ${targetPath}\n`);
+              }),
+            ).pipe(Stream.concat(Stream.never)),
+            stderr: Stream.empty,
+            all: Stream.never,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        );
+      },
+      {
+        checkOnline: () =>
+          Effect.sync(() => {
+            onlineChecked = true;
+            return false;
+          }),
+      },
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", outDir);
+        yield* prefs.set("base.network.proxy", "http://127.0.0.1:8080");
+        const id = yield* manager.startDownload("https://vimeo.com/123456");
+        yield* Deferred.await(started);
+        yield* Effect.sleep("20 millis");
+        yield* manager.cancelDownload(id);
+        yield* Effect.sleep("30 millis");
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(onlineChecked).toBe(false);
+    expect(existsSync(`${targetPath}.part`)).toBe(false);
+    expect(existsSync(`${targetPath}.ytdl`)).toBe(false);
+  });
+
+  test("DownloadManager fails fast on invalid re-encode container/codec pairing", async () => {
+    let spawned = false;
+    const layer = makeTestDeps(() => {
+      spawned = true;
+      return Effect.die("Should not spawn");
+    });
+
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const bus = yield* DownloadEvents;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        yield* prefs.set("type", MediaTypeEnum.VIDEO);
+        yield* prefs.set("video.custom.postProcessing.postProcessorArgs.enabled", true);
+        yield* prefs.set("video.custom.postProcessing.remuxVideo", "webm");
+
+        const collected: DownloadEvent[] = [];
+        const watcher = yield* bus.subscribe.pipe(
+          Stream.take(1),
+          Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        yield* Fiber.join(watcher);
+        return collected;
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(spawned).toBe(false);
+    expect(events[0]?._tag).toBe("DownloadError");
+  });
+
+  test("DownloadManager stages temp files per job and cleans them on cancel, error, and startup", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "grabbr-stage-out-"));
+    const staleDir = mkdtempSync(join(tmpdir(), "grabbr-stage-stale-"));
+    const regDir = mkdtempSync(join(tmpdir(), "grabbr-stage-reg-"));
+    tempDirs.push(outDir, staleDir, regDir);
+    const registryPath = join(regDir, "staging-roots.json");
+
+    // Seed stale crash leftovers in both outDir and an old registered root, plus a non-UUID folder that must stay untouched.
+    const staleJobA = "11111111-1111-1111-1111-111111111111";
+    const staleJobB = "22222222-2222-2222-2222-222222222222";
+    const nonUuidEntry = join(resolveStagingRoot(outDir), "keep-me");
+    mkdirSync(resolveStagingDir(outDir, staleJobA), { recursive: true });
+    writeFileSync(join(resolveStagingDir(outDir, staleJobA), "leftover.part"), "junk");
+    mkdirSync(nonUuidEntry, { recursive: true });
+    mkdirSync(resolveStagingDir(staleDir, staleJobB), { recursive: true });
+    writeFileSync(join(resolveStagingDir(staleDir, staleJobB), "stray.webm"), "junk");
+    writeFileSync(registryPath, JSON.stringify([staleDir]));
+
+    let seenArgs: string[] = [];
+    let attempt = 0;
+    const cancelStarted = Deferred.makeUnsafe<void>();
+    const layer = makeTestDeps(
+      (command) => {
+        attempt++;
+        const cmd = command as unknown as { args?: string[] };
+        seenArgs = cmd.args ?? [];
+        const pathsIdx = seenArgs.indexOf("--paths");
+        const tempArg = seenArgs.find((arg) => arg.startsWith("temp:"));
+        if (tempArg && pathsIdx >= 0) {
+          const tempPath = tempArg.slice("temp:".length);
+          mkdirSync(tempPath, { recursive: true });
+          writeFileSync(join(tempPath, "stream.f137.mp4.part"), "partial");
+          writeFileSync(join(tempPath, "thumb.webp"), "thumb");
+        }
+        if (attempt === 1) {
+          const gate = Deferred.makeUnsafe<void>();
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(6101),
+              exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+              exitStatus: Deferred.await(gate).pipe(
+                Effect.as({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+              ),
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.sync(() => Deferred.doneUnsafe(gate, Effect.succeed(void 0))),
+              stdin: Sink.drain,
+              stdout: Stream.fromEffect(
+                Effect.sync(() => {
+                  Deferred.doneUnsafe(cancelStarted, Effect.succeed(void 0));
+                  return encode("before_dl:Staged Video|NA|NA|NA\n");
+                }),
+              ).pipe(Stream.concat(Stream.never)),
+              stderr: Stream.empty,
+              all: Stream.never,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            }),
+          );
+        }
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(6102),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            exitStatus: Effect.succeed({
+              _tag: "Exited" as const,
+              code: ChildProcessSpawner.ExitCode(1),
+            }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            stdout: Stream.empty,
+            stderr: Stream.make(encode("ERROR: Boom\n")),
+            all: Stream.never,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        );
+      },
+      { stagingRegistryPath: registryPath },
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const bus = yield* DownloadEvents;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", outDir);
+
+        yield* manager.cleanupStaleStaging;
+        expect(existsSync(resolveStagingDir(outDir, staleJobA))).toBe(false);
+        expect(existsSync(nonUuidEntry)).toBe(true);
+        expect(existsSync(resolveStagingRoot(staleDir))).toBe(false);
+        expect(existsSync(registryPath)).toBe(false);
+        // Remove the non-UUID entry so subsequent cancel/error checks assert the empty root disappears.
+        rmSync(nonUuidEntry, { recursive: true, force: true });
+
+        // Cancel removes staging folder even without a Destination line.
+        const cancelId = yield* manager.startDownload("https://vimeo.com/111111");
+        yield* Deferred.await(cancelStarted);
+        expect(existsSync(resolveStagingDir(outDir, cancelId))).toBe(true);
+        yield* manager.cancelDownload(cancelId);
+        yield* Effect.sleep("30 millis");
+        expect(existsSync(resolveStagingRoot(outDir))).toBe(false);
+        expect(existsSync(registryPath)).toBe(false);
+
+        // Error also removes staging folder and empty .grabbr-tmp root.
+        const errWatcher = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadError"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://vimeo.com/222222");
+        yield* Fiber.join(errWatcher);
+        yield* Effect.sleep("30 millis");
+        expect(existsSync(resolveStagingRoot(outDir))).toBe(false);
+        expect(existsSync(registryPath)).toBe(false);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(seenArgs).toContain(`home:${outDir}`);
+    expect(seenArgs.some((arg) => arg.startsWith(`temp:${resolveStagingRoot(outDir)}`))).toBe(true);
+    expect(seenArgs[seenArgs.indexOf("--output") + 1]).toBe(
+      "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s",
+    );
+  });
+
+  test("DownloadManager preserves staging folder during interrupt pause and cleans it on cancel", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "grabbr-stage-pause-"));
+    tempDirs.push(outDir);
+    const seenTempDirs: string[] = [];
+    let spawnCount = 0;
+
+    const layer = makeTestDeps(
+      (command) => {
+        spawnCount++;
+        const cmd = command as unknown as { args?: string[] };
+        const tempArg = (cmd.args ?? []).find((arg) => arg.startsWith("temp:"));
+        const tempPath = tempArg?.slice("temp:".length) ?? "";
+        seenTempDirs.push(tempPath);
+        if (spawnCount === 1 && tempPath) {
+          mkdirSync(tempPath, { recursive: true });
+          writeFileSync(join(tempPath, "video.mp4.part"), "half-done");
+        }
+        const gate = Deferred.makeUnsafe<void>();
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(6200 + spawnCount),
+            exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            exitStatus: Deferred.await(gate).pipe(
+              Effect.as({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+            ),
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.sync(() => Deferred.doneUnsafe(gate, Effect.succeed(void 0))),
+            stdin: Sink.drain,
+            stdout: Stream.make(encode("before_dl:Paused Staged|NA|NA|NA\n")).pipe(
+              Stream.concat(Stream.never),
+            ),
+            stderr: Stream.empty,
+            all: Stream.never,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        );
+      },
+      { pauseViaInterrupt: true },
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const bus = yield* DownloadEvents;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", outDir);
+
+        const started = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadStart"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        const id = yield* manager.startDownload("https://vimeo.com/333333");
+        yield* Fiber.join(started);
+
+        const paused = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadPaused"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.pauseDownload(id);
+        yield* Fiber.join(paused);
+        yield* Effect.sleep("20 millis");
+
+        const stagingDir = resolveStagingDir(outDir, id);
+        expect(existsSync(join(stagingDir, "video.mp4.part"))).toBe(true);
+
+        const resumed = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadResumed"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.resumeDownload(id);
+        yield* Fiber.join(resumed);
+        yield* Effect.sleep("20 millis");
+        expect(seenTempDirs).toEqual([stagingDir, stagingDir]);
+
+        yield* manager.cancelDownload(id);
+        yield* Effect.sleep("30 millis");
+        expect(existsSync(resolveStagingRoot(outDir))).toBe(false);
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  test("DownloadManager applies per-download overrides without mutating stored preferences", async () => {
+    const outDir = mkdtempSync(join(tmpdir(), "grabbr-overrides-"));
+    tempDirs.push(outDir);
+    let seenArgs: string[] = [];
+
+    const layer = makeTestDeps((command) => {
+      const cmd = command as unknown as { args?: string[] };
+      seenArgs = cmd.args ?? [];
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(6201),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            encode(
+              `before_dl:${JSON.stringify({ title: "Clip Test" })}\n` +
+                `after_move:${JSON.stringify(join(outDir, "Clip Test [00-10 to 00-30].mp4"))}\n`,
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.never,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefsRepo = yield* PreferencesRepository;
+        const bus = yield* DownloadEvents;
+        yield* prefsRepo.set("base.filesystem.output", outDir);
+
+        const done = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadComplete"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://vimeo.com/444444", {
+          overrides: {
+            type: "video",
+            clipStart: "10",
+            clipEnd: "30",
+            forceKeyframesAtCuts: true,
+            audioLang: "ja",
+          },
+        });
+        yield* Fiber.join(done);
+
+        expect(seenArgs[seenArgs.indexOf("--download-sections") + 1]).toBe("*00:10-00:30");
+        expect(seenArgs).toContain("--force-keyframes-at-cuts");
+        expect(seenArgs[seenArgs.indexOf("--format") + 1]).toContain("language=ja");
+        expect(seenArgs[seenArgs.indexOf("--output") + 1]).toBe(
+          "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s [00-10 to 00-30].%(ext)s",
+        );
+
+        const stored = yield* prefsRepo.getAll;
+        expect(stored.type).toBe("audio");
+        expect(stored.base.download?.downloadSections).toBeUndefined();
+        expect(stored.video.custom.videoFormat.audioLang).toBeUndefined();
+
+        const errEvent = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadError"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://vimeo.com/555555", {
+          overrides: { clipStart: "02:00", clipEnd: "01:00" },
+        });
+        const errs = [...(yield* Fiber.join(errEvent))];
+        expect(errs[0]?._tag === "DownloadError" ? errs[0].name : "").toBe(
+          "Invalid download options",
+        );
+      }).pipe(Effect.provide(layer)),
+    );
+  });
+
+  test("DownloadManager preserves metadata when before_dl JSON contains unquoted NA", async () => {
+    const layer = makeTestDeps(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(5201),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited" as const,
+            code: ChildProcessSpawner.ExitCode(0),
+          }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(
+            encode(
+              [
+                'before_dl:{"title":"Me at the zoo","thumbnail":"https://img.example/zoo.jpg","duration":19,"filesize":475961,"playlistIndex":NA,"playlistCount":NA}',
+                'after_move:"/tmp/downloads/Me at the zoo.webm"',
+              ].join("\n") + "\n",
+            ),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
+    );
+
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const bus = yield* DownloadEvents;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+
+        const collected: DownloadEvent[] = [];
+        const watcher = yield* bus.subscribe.pipe(
+          Stream.tap((e) => Effect.sync(() => collected.push(e))),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://www.youtube.com/watch?v=jNQXAC9IVRw");
+        yield* Fiber.join(watcher);
+        return collected;
+      }).pipe(Effect.provide(layer)),
+    );
+
+    const start = events.find((e) => e._tag === "DownloadStart");
+    expect(start?._tag === "DownloadStart").toBe(true);
+    if (start?._tag === "DownloadStart") {
+      expect(start.name).toBe("Me at the zoo");
+      expect(start.thumbnail).toBe("https://img.example/zoo.jpg");
+      expect(start.duration).toBe(19);
+      expect(start.totalBytes).toBe(475961);
+      expect(start.playlistIndex).toBeUndefined();
+      expect(start.playlistCount).toBeUndefined();
+    }
   });
 });

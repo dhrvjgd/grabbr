@@ -18,7 +18,7 @@ export interface PlatformBuild {
 
 export const REPO_URL = "https://github.com/dhrvjgd/grabbr" as const;
 export const RELEASES_URL = "https://github.com/dhrvjgd/grabbr/releases" as const;
-const LATEST_DOWNLOAD_BASE = "https://github.com/dhrvjgd/grabbr/releases/latest/download" as const;
+const LATEST_RELEASE_URL = "https://github.com/dhrvjgd/grabbr/releases/latest" as const;
 
 export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
   {
@@ -29,7 +29,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     archLabel: "Apple Silicon",
     shortLabel: "Apple Silicon",
     filename: "Grabbr-mac-arm64.dmg",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-mac-arm64.dmg`,
+    downloadUrl: LATEST_RELEASE_URL,
     size: "—",
     formatLabel: ".dmg",
     requirement: "macOS 13 or newer",
@@ -43,7 +43,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     archLabel: "Intel",
     shortLabel: "Intel",
     filename: "Grabbr-mac-x64.dmg",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-mac-x64.dmg`,
+    downloadUrl: LATEST_RELEASE_URL,
     size: "—",
     formatLabel: ".dmg",
     requirement: "macOS 13 or newer",
@@ -57,7 +57,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     archLabel: "64-bit",
     shortLabel: "64-bit",
     filename: "Grabbr-win-x64-setup.exe",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-win-x64-setup.exe`,
+    downloadUrl: LATEST_RELEASE_URL,
     size: "—",
     formatLabel: ".exe",
     requirement: "Windows 10 or 11",
@@ -71,11 +71,12 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     archLabel: "64-bit",
     shortLabel: "64-bit",
     filename: "Grabbr-linux-x86_64.AppImage",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-linux-x86_64.AppImage`,
+    downloadUrl: LATEST_RELEASE_URL,
     size: "—",
     formatLabel: ".AppImage",
     requirement: "64-bit Linux",
-    installHint: "Make the AppImage executable and run it, or install the .deb instead.",
+    installHint:
+      "Make the AppImage executable and run it, install the .deb from Releases, or use grabbr-bin on AUR.",
   },
   {
     id: "linux-arm64",
@@ -85,11 +86,12 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     archLabel: "ARM64",
     shortLabel: "ARM64",
     filename: "Grabbr-linux-arm64.AppImage",
-    downloadUrl: `${LATEST_DOWNLOAD_BASE}/Grabbr-linux-arm64.AppImage`,
+    downloadUrl: LATEST_RELEASE_URL,
     size: "—",
     formatLabel: ".AppImage",
     requirement: "ARM64 Linux",
-    installHint: "Make the AppImage executable and run it, or install the .deb instead.",
+    installHint:
+      "Make the AppImage executable and run it, install the .deb from Releases, or use grabbr-bin on AUR.",
   },
 ] as const;
 
@@ -140,7 +142,8 @@ const ASSET_MATCHERS: ReadonlyArray<{
       n.endsWith(".dmg") &&
       (n.includes("mac") || n.includes("darwin")) &&
       (n.includes("x64") || n.includes("intel") || n.includes("x86_64")) &&
-      !n.includes("arm64"),
+      !n.includes("arm64") &&
+      !n.includes("aarch64"),
   },
   {
     id: "windows-x64",
@@ -190,7 +193,10 @@ export const fetchLatestBuilds = async (
   fetchFn: typeof fetch = fetch,
 ): Promise<readonly PlatformBuild[]> => {
   try {
-    const response = await fetchFn("https://api.github.com/repos/dhrvjgd/grabbr/releases/latest");
+    const response = await fetchFn("https://api.github.com/repos/dhrvjgd/grabbr/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(8_000),
+    });
     if (!response.ok) return PLATFORM_BUILDS;
     const data = (await response.json()) as { assets?: ReadonlyArray<ReleaseAsset> };
     if (!data.assets?.length) return PLATFORM_BUILDS;

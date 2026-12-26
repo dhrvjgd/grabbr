@@ -14,8 +14,8 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.555 0.163 48.998);
-  --primary-foreground: oklch(0.987 0.022 95.277);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.967 0.001 286.375);
   --secondary-foreground: oklch(0.21 0.006 285.885);
   --muted: oklch(0.97 0 0);
@@ -34,8 +34,8 @@
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.666 0.179 58.318);
-  --sidebar-primary-foreground: oklch(0.987 0.022 95.277);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-accent: oklch(0.97 0 0);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
@@ -49,8 +49,8 @@
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.473 0.137 46.201);
-  --primary-foreground: oklch(0.987 0.022 95.277);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
   --secondary: oklch(0.274 0.006 286.033);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
@@ -68,8 +68,8 @@
   --chart-5: oklch(0.269 0 0);
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.769 0.188 70.08);
-  --sidebar-primary-foreground: oklch(0.279 0.077 45.635);
+  --sidebar-primary: oklch(0.922 0 0);
+  --sidebar-primary-foreground: oklch(0.205 0 0);
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
@@ -125,7 +125,8 @@
     @apply border-border;
   }
   *:focus-visible {
-    outline: none;
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   body {
     @apply bg-background text-foreground;
@@ -270,7 +271,7 @@ body [data-sonner-toast] [data-button]:focus-visible {
   box-shadow: none;
 }
 
-/* Circle theme toggle transition (https://theme-toggle.rdsx.dev/). */
+/* Top-right corner circle theme toggle transition (non-blur, https://theme-toggle.rdsx.dev/). */
 ::view-transition {
   pointer-events: none;
 }
@@ -279,11 +280,12 @@ body [data-sonner-toast] [data-button]:focus-visible {
   animation-timing-function: var(--expo-out);
 }
 
-::view-transition-new(root) {
-  mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="white"/></svg>')
-    center / 0 no-repeat;
-  animation: theme-circle-scale 1.4s cubic-bezier(0.4, 0, 0.2, 1) both;
+::view-transition-new(root),
+.dark::view-transition-new(root) {
+  clip-path: circle(0% at 100% 0);
+  animation: theme-corner-reveal 1.4s cubic-bezier(0.4, 0, 0.2, 1) both;
   mix-blend-mode: normal;
+  z-index: 1;
 }
 
 ::view-transition-old(root),
@@ -294,12 +296,11 @@ body [data-sonner-toast] [data-button]:focus-visible {
   z-index: -1;
 }
 
-.dark::view-transition-new(root) {
-  animation: theme-circle-scale 1.4s cubic-bezier(0.4, 0, 0.2, 1) both;
-}
-
-@keyframes theme-circle-scale {
+@keyframes theme-corner-reveal {
+  from {
+    clip-path: circle(0% at 100% 0);
+  }
   to {
-    mask-size: 150vmax;
+    clip-path: circle(150% at 100% 0);
   }
 }

@@ -1,0 +1,11 @@
+{
+  "extends": "../../packages/config/tsconfig.json",
+  "include": ["test/**/*.ts"],
+  "compilerOptions": {
+    "types": ["bun"],
+    "paths": {
+      "#lib": ["./src/lib"],
+      "#lib/*": ["./src/lib/*"]
+    }
+  }
+}

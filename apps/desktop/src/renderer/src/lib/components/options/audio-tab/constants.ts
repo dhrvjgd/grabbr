@@ -5,25 +5,25 @@ export const AUDIO_FORMATS = [
     value: AudioFormatEnum.FLAC,
     name: "FLAC",
     fullName: "Free Lossless Audio Codec",
-    size: "Medium",
+    size: "Large",
     quality: "Lossless",
-    compatibility: "Excellent",
+    compatibility: "Most devices and players",
   },
   {
     value: AudioFormatEnum.ALAC,
     name: "ALAC",
     fullName: "Apple Lossless Audio Codec",
-    size: "Medium",
+    size: "Large",
     quality: "Lossless",
-    compatibility: "Excellent",
+    compatibility: "Apple devices and modern players",
   },
   {
     value: AudioFormatEnum.WAV,
     name: "WAV",
     fullName: "Waveform Audio File Format",
     size: "Very Large",
-    quality: "Lossless (Uncompressed)",
-    compatibility: "Universal",
+    quality: "Lossless",
+    compatibility: "Plays everywhere",
   },
   {
     value: AudioFormatEnum.OPUS,
@@ -31,7 +31,7 @@ export const AUDIO_FORMATS = [
     fullName: "Opus Audio Codec",
     size: "Very Small",
     quality: "Very High",
-    compatibility: "Good",
+    compatibility: "Modern players and browsers",
   },
   {
     value: AudioFormatEnum.M4A,
@@ -39,7 +39,7 @@ export const AUDIO_FORMATS = [
     fullName: "MPEG-4 Audio",
     size: "Small",
     quality: "Very High",
-    compatibility: "Excellent",
+    compatibility: "Plays everywhere",
   },
   {
     value: AudioFormatEnum.MP3,
@@ -47,7 +47,7 @@ export const AUDIO_FORMATS = [
     fullName: "MPEG Audio Layer III",
     size: "Small",
     quality: "Good",
-    compatibility: "Universal",
+    compatibility: "Plays everywhere",
   },
   {
     value: AudioFormatEnum.VORBIS,
@@ -55,7 +55,7 @@ export const AUDIO_FORMATS = [
     fullName: "Ogg Vorbis",
     size: "Small",
     quality: "High",
-    compatibility: "Good",
+    compatibility: "VLC and modern players",
   },
 ] as const;
 

@@ -19,8 +19,13 @@
 
   let {
     initialStatus = null,
+    initialError = "",
     onReady,
-  }: { initialStatus?: BinariesStatus | null; onReady: () => void } = $props();
+  }: {
+    initialStatus?: BinariesStatus | null;
+    initialError?: string;
+    onReady: () => void;
+  } = $props();
 
   type StepState =
     "checking" | "missing" | "outdated" | "downloading" | "installing" | "installed" | "error";
@@ -38,7 +43,15 @@
   let lastPickedFolder = $state<string | undefined>(undefined);
   let pickingExistingFfmpeg = $state(false);
   let ffmpegError = $state("");
+  let prevInitialError = "";
   let ytDlpError = $state("");
+
+  $effect(() => {
+    if (initialError && initialError !== prevInitialError) {
+      prevInitialError = initialError;
+      ffmpegError = initialError;
+    }
+  });
   let ffmpegProgress = $state<BinaryProgress>({ downloadedBytes: 0 });
   let ytDlpProgress = $state<BinaryProgress>({ downloadedBytes: 0 });
 
@@ -49,6 +62,15 @@
       ffmpegState === "downloading" ||
       ffmpegState === "installing" ||
       pickingExistingFfmpeg,
+  );
+  const ytDlpBusy = $derived(
+    ytDlpState === "checking" || ytDlpState === "downloading" || ytDlpState === "installing",
+  );
+  const anyDownloading = $derived(
+    ffmpegState === "downloading" ||
+      ffmpegState === "installing" ||
+      ytDlpState === "downloading" ||
+      ytDlpState === "installing",
   );
 
   const errorMessage = (error: unknown): string =>
@@ -98,14 +120,18 @@
 
     const offSetupProgress = rpc.on("binarySetupProgress", onSetupProgress);
 
-    if (initialStatus) {
+    if (initialStatus && !initialError) {
       applyStatus(initialStatus);
+    } else if (initialError) {
+      ffmpegState = "error";
+      ytDlpState = "missing";
     } else {
       void (async () => {
         try {
           applyStatus(await rpc.request.getBinariesStatus());
-        } catch {
-          ffmpegState = "missing";
+        } catch (error) {
+          ffmpegError = errorMessage(error);
+          ffmpegState = "error";
           ytDlpState = "missing";
         }
       })();
@@ -141,6 +167,9 @@
       applyStatus(status);
       if (status.ffmpeg) {
         toast.success("FFmpeg installed");
+      } else {
+        ffmpegState = "error";
+        ffmpegError = "FFmpeg finished installing, but verification failed.";
       }
     } catch (error) {
       ffmpegState = "error";
@@ -157,6 +186,9 @@
         lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
       );
       if (result.cancelled) return;
+      if (result.status.ffmpegPath) {
+        lastPickedFolder = result.status.ffmpegPath;
+      }
       applyStatus(result.status);
       if (result.error) {
         ffmpegError = result.error;
@@ -175,13 +207,20 @@
   };
 
   const setupYtDlp = async () => {
+    if (ytDlpBusy) return;
     ytDlpState = "downloading";
     ytDlpError = "";
     ytDlpProgress = { downloadedBytes: 0 };
     try {
       await rpc.request.setupYtdlp();
-      ytDlpState = "installed";
-      toast.success("yt-dlp installed");
+      const status = await rpc.request.getBinariesStatus();
+      applyStatus(status);
+      if (status.ytDlp) {
+        toast.success("yt-dlp installed");
+      } else {
+        ytDlpState = "error";
+        ytDlpError = "yt-dlp finished installing, but verification failed.";
+      }
     } catch (error) {
       ytDlpState = "error";
       ytDlpError = errorMessage(error);
@@ -212,7 +251,14 @@
       {:else if state === "downloading"}
         {const pct = $derived(progressPercent(progress))}
         <p class="text-muted-foreground mt-1 text-xs">{downloadProgressText(progress)}</p>
-        <div class="setup-progress">
+        <div
+          class="setup-progress"
+          role="progressbar"
+          aria-label="Downloading {title}"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct}
+        >
           {#if pct !== undefined}
             <div style="width:{pct}%"></div>
           {:else}
@@ -268,12 +314,11 @@
 {#if dismissed}
   <div class="flex min-h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
     <p class="text-sm font-medium">{hasOutdated ? "Update required" : "Setup required"}</p>
-    <p class="text-muted-foreground max-w-sm text-xs leading-relaxed">
+    <p class="text-muted-foreground max-w-sm text-xs leading-tight">
       Grabbr needs up-to-date FFmpeg and yt-dlp binaries before it can download. Close this window
       to quit, or finish setup now.
     </p>
     <Button
-      variant="outline"
       onclick={() => {
         dismissed = false;
         open = true;
@@ -286,19 +331,22 @@
   <Dialog
     bind:open
     onOpenChange={(next) => {
-      if (!next) dismissed = true;
+      if (!next && !anyDownloading) {
+        dismissed = true;
+      } else if (!next && anyDownloading) {
+        open = true;
+      }
     }}
   >
     <DialogContent class="sm:max-w-md" showCloseButton={false}>
       <DialogHeader>
         <DialogTitle>{hasOutdated ? "Update required" : "Welcome to Grabbr"}</DialogTitle>
-        <DialogDescription class="text-xs leading-relaxed">
+        <DialogDescription class="text-xs leading-tight">
           {#if hasOutdated}
             This version of Grabbr requires newer FFmpeg or yt-dlp binaries before you can continue.
           {:else}
             Grabbr needs FFmpeg and yt-dlp before you can download anything. Download FFmpeg to any
-            folder you choose (so other apps like PostKit can reuse it), or point to an existing
-            copy.
+            shared folder you choose, or point to an existing copy.
           {/if}
         </DialogDescription>
       </DialogHeader>
@@ -398,7 +446,7 @@
                 {/if}
               </Button>
             </div>
-            <p class="text-muted-foreground text-[11px] leading-relaxed">
+            <p class="text-muted-foreground text-[11px] leading-tight">
               Download creates an <span class="font-mono">ffmpeg</span> folder in the location you
               choose. For existing installs, select the <span class="font-mono">ffmpeg</span>
               executable (with <span class="font-mono">ffprobe</span> in the same folder).
@@ -408,7 +456,7 @@
 
         {@render binaryRow(
           "yt-dlp",
-          "Fetches media from YouTube and Instagram.",
+          "Fetches videos, audio, and playlists from any supported link.",
           ytDlpState,
           ytDlpVersion,
           ytDlpMinVersion,

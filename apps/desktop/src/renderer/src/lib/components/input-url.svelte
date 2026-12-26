@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
-  import { ClipboardPaste } from "@hugeicons/core-free-icons";
+  import { Cancel01Icon, ClipboardPaste } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { toast } from "svelte-sonner";
 
@@ -21,14 +21,15 @@
   const pasteLink = async () => {
     try {
       const rawText = (await navigator.clipboard.readText()).trim();
+      if (!rawText) return;
       if (!isValidUrl(rawText)) {
         toast.warning("Invalid URL", { id: "invalid-url", richColors: true });
         return;
       }
-
       url = normalizeMediaUrl(rawText);
     } catch {
-      toast.warning("Could not read clipboard — try Cmd/Ctrl+V", {
+      const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
+      toast.warning(`Could not read clipboard. Press ${isMac ? "Cmd" : "Ctrl"}+V instead.`, {
         id: "invalid-url",
         richColors: true,
       });
@@ -37,22 +38,48 @@
 </script>
 
 <ContextMenu>
-  <ContextMenuTrigger>
-    <Input
-      id="url"
-      placeholder="Enter or Paste YouTube/Instagram URL"
-      class="h-8 rounded-[12px] border-black/10 bg-white/80 font-mono text-xs font-medium shadow-sm backdrop-blur-xl md:text-xs dark:border-white/12 dark:bg-neutral-900/75"
-      {disabled}
-      bind:value={url}
-      onkeydown={(event) => {
-        if (event.key === "Enter" && url.trim().length > 0) {
-          event.preventDefault();
-          onSubmit?.();
-        }
-      }}
-    />
+  <ContextMenuTrigger class="block w-full">
+    <div class="relative flex items-center">
+      <Input
+        id="url"
+        aria-label="Media URL"
+        placeholder="Enter or paste a video, audio, or playlist URL"
+        class="h-8 rounded-[12px] border-black/10 bg-white/80 pr-16 font-mono text-xs font-medium shadow-sm backdrop-blur-xl md:text-xs dark:border-white/12 dark:bg-neutral-900/75"
+        {disabled}
+        bind:value={url}
+        onkeydown={(event) => {
+          if (event.key === "Enter" && url.trim().length > 0) {
+            event.preventDefault();
+            onSubmit?.();
+          }
+        }}
+      />
+      <div class="absolute right-1 flex items-center gap-0.5">
+        {#if url.length > 0 && !disabled}
+          <button
+            type="button"
+            aria-label="Clear URL"
+            class="text-muted-foreground hover:text-foreground inline-flex size-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+            onclick={() => {
+              url = "";
+            }}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} size={13} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          aria-label="Paste URL"
+          {disabled}
+          class="text-muted-foreground hover:text-foreground inline-flex size-6 items-center justify-center rounded-md hover:bg-black/5 disabled:opacity-50 dark:hover:bg-white/10"
+          onclick={() => void pasteLink()}
+        >
+          <HugeiconsIcon icon={ClipboardPaste} size={13} />
+        </button>
+      </div>
+    </div>
   </ContextMenuTrigger>
-  <ContextMenuContent>
+  <ContextMenuContent class="min-w-24">
     <ContextMenuItem {disabled} onSelect={pasteLink}>
       <HugeiconsIcon icon={ClipboardPaste} /> Paste
     </ContextMenuItem>

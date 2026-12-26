@@ -2,7 +2,7 @@
 pkgname=grabbr-bin
 pkgver=0.5.1
 pkgrel=1
-pkgdesc="Desktop YouTube and Instagram downloader built on Electron, yt-dlp, and FFmpeg"
+pkgdesc="Desktop media downloader built on Electron, yt-dlp, and FFmpeg"
 arch=('x86_64' 'aarch64')
 url="https://github.com/dhrvjgd/grabbr"
 license=('LicenseRef-grabbr' 'MIT')
@@ -55,7 +55,7 @@ sha256sums_aarch64=('0535b67a66d1fa239824c6646879c84142628d3b356e0e4f4c3a36571ca
 
 package() {
   local deb_file="${srcdir}/${pkgname}-${pkgver}-${CARCH}.deb"
-  bsdtar -xOf "${deb_file}" data.tar.xz | bsdtar -xf - -C "${pkgdir}"
+  bsdtar -xf "${deb_file}" --include='data.tar.*' -O | bsdtar -xf - -C "${pkgdir}"
 
   # Remove Debian-specific files and disable electron-updater for pacman installs.
   rm -rf "${pkgdir}/usr/share/doc"

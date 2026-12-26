@@ -81,9 +81,11 @@ describe("PreferencesRepository", () => {
     const dbPath = createTempDbPath();
     const db = new DatabaseSync(dbPath);
     db.exec(`CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    db.exec(`INSERT INTO preferences (key, value) VALUES ('audio.preset', '"custom"')`);
     db.exec(
-      `INSERT INTO preferences (key, value) VALUES ('audio', '{"preset":"best","custom":{"postProcessing":{"audioFormat":"wav","audioQuality":"0","embedThumbnail":true,"embedMetadata":true,"embedChapters":true,"postOverwrites":true}}}')`,
+      `INSERT INTO preferences (key, value) VALUES ('audio.custom.postProcessing.audioFormat', '"flac"')`,
+    );
+    db.exec(
+      `INSERT INTO preferences (key, value) VALUES ('audio', '{"custom":{"postProcessing":{"audioFormat":"wav","audioQuality":"0","embedThumbnail":true,"embedMetadata":true,"embedChapters":true,"postOverwrites":true}}}')`,
     );
     db.close();
 
@@ -93,7 +95,7 @@ describe("PreferencesRepository", () => {
       ),
     );
 
-    expect(loaded.audio.preset).toBe("custom");
+    expect(loaded.audio.custom.postProcessing.audioFormat).toBe("flac");
   });
 
   test("purges stale keys and corrupted rows on startup", async () => {
@@ -251,5 +253,88 @@ describe("PreferencesRepository", () => {
       ),
     );
     expect(afterSecondLoad.video.custom.postProcessing.postProcessorArgs.nvenc.cq).toBe(0);
+  });
+
+  test("serializes concurrent set calls, recovers corrupt DBs, deletes descendants, and keeps credentials session-only", async () => {
+    const dbPath = createTempDbPath();
+
+    // Concurrent writes must all persist without lost updates.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const repo = yield* PreferencesRepository;
+        yield* Effect.all(
+          [
+            repo.set("type", MediaTypeEnum.VIDEO),
+            repo.set("downloadMode", DownloadModeEnum.SELECT),
+            repo.set("base.filesystem.output", "/tmp/concurrent"),
+            repo.set("downloadHistoryLimit", 42),
+          ],
+          { concurrency: "unbounded" },
+        );
+      }).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+
+    const afterConcurrent = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(afterConcurrent.type).toBe(MediaTypeEnum.VIDEO);
+    expect(afterConcurrent.downloadMode).toBe(DownloadModeEnum.SELECT);
+    expect(afterConcurrent.base.filesystem.output).toBe("/tmp/concurrent");
+    expect(afterConcurrent.downloadHistoryLimit).toBe(42);
+
+    // Legacy customArgs rows in SQLite are dropped safely on load.
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb
+      .prepare(`INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`)
+      .run("base.general.customArgs", JSON.stringify("--password topsecret"));
+    legacyDb.close();
+    const reopened = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect("customArgs" in reopened.base.general).toBe(false);
+
+    // Writing a parent object must remove stale nested descendant rows.
+    const seedDb = new DatabaseSync(dbPath);
+    seedDb
+      .prepare(`INSERT OR REPLACE INTO preferences (key, value) VALUES (?, ?)`)
+      .run("video.custom.postProcessing.remuxVideo", JSON.stringify("webm"));
+    seedDb.close();
+    await Effect.runPromise(
+      PreferencesRepository.use((repo) =>
+        repo.set("video.custom.postProcessing", {
+          embedSubs: true,
+          embedThumbnail: true,
+          embedMetadata: true,
+          embedChapters: true,
+          postOverwrites: true,
+          postProcessorArgs: afterConcurrent.video.custom.postProcessing.postProcessorArgs,
+        } as never),
+      ).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+    const verifyDesc = new DatabaseSync(dbPath);
+    const descKeys = (
+      verifyDesc
+        .prepare(`SELECT key FROM preferences WHERE key LIKE 'video.custom.postProcessing.%'`)
+        .all() as Array<{ key: string }>
+    ).map((r) => r.key);
+    verifyDesc.close();
+    expect(descKeys).toEqual([]);
+
+    // Corrupt SQLite file is backed up and recreated cleanly.
+    const corruptPath = createTempDbPath();
+    const { writeFileSync, readdirSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    writeFileSync(corruptPath, "not a sqlite database");
+    const recovered = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(corruptPath)),
+      ),
+    );
+    expect(recovered.type).toBe(MediaTypeEnum.AUDIO);
+    expect(readdirSync(dirname(corruptPath)).some((f) => f.includes("corrupt"))).toBe(true);
   });
 });

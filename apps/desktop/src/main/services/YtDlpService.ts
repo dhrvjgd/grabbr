@@ -1,4 +1,5 @@
 import { accessSync, constants, existsSync } from "node:fs";
+import { dirname } from "node:path";
 
 import type { YtdlpUpdateResult } from "@grabbr/contracts/rpc";
 import { compareNumericVersion, parseYtDlpVersion } from "@grabbr/shared/binaries";
@@ -14,6 +15,9 @@ import { DownloadManager } from "./DownloadManager.ts";
 const isBinaryWritable = (filePath: string): boolean => {
   try {
     accessSync(filePath, constants.W_OK);
+    if (process.platform !== "win32") {
+      accessSync(dirname(filePath), constants.W_OK);
+    }
     return true;
   } catch {
     return false;
@@ -21,7 +25,7 @@ const isBinaryWritable = (filePath: string): boolean => {
 };
 
 const NON_UPDATABLE_RE =
-  /installed (?:by|with|via)|package manager|permission denied|read-only|cannot update|self-update|externally/i;
+  /installed (?:by|with|via)|package manager|read-only|self-update|externally/i;
 
 export type YtDlpAutoUpdateResult =
   | { readonly status: "updated"; readonly version: string }
@@ -32,13 +36,18 @@ export type YtDlpAutoUpdateResult =
 const defaultFetchLatestYtDlpTag = (): Effect.Effect<string | null> =>
   Effect.promise(async () => {
     try {
-      const response = await fetch("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" },
+      // Use HEAD redirect instead of unauthenticated GitHub REST API (60 req/hr/IP limit).
+      const response = await fetch("https://github.com/yt-dlp/yt-dlp/releases/latest", {
+        method: "HEAD",
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
-      if (!response.ok) return null;
-      const data = (await response.json()) as { tag_name?: string };
-      return typeof data.tag_name === "string" ? data.tag_name : null;
+      const location = response.headers.get("location");
+      if (!location) return null;
+      const parsed = new URL(location, "https://github.com");
+      if (parsed.hostname !== "github.com") return null;
+      const tagMatch = /\/yt-dlp\/yt-dlp\/releases\/tag\/([^/?#]+)/.exec(parsed.pathname);
+      return tagMatch?.[1] ?? null;
     } catch {
       return null;
     }
@@ -63,7 +72,6 @@ export class YtDlpService extends Context.Service<
       const maybeBinarySetup = yield* Effect.serviceOption(BinarySetup);
       const maybeUpdateState = yield* Effect.serviceOption(BinaryUpdateStateService);
       const updateSemaphore = yield* Semaphore.make(1);
-      let isBusy = false;
 
       const setYtDlpState = (next: "idle" | "checking" | "updating") =>
         Option.isSome(maybeUpdateState) ? maybeUpdateState.value.setYtDlp(next) : Effect.void;
@@ -191,29 +199,30 @@ export class YtDlpService extends Context.Service<
       });
 
       const update = Effect.gen(function* () {
-        if (Option.isSome(maybeUpdateState)) {
-          const state = yield* maybeUpdateState.value.getState;
-          if (state.ytDlp === "checking") {
-            return yield* new YtDlpError({
-              command: "--update",
-              message: "Already checking for yt-dlp updates",
-            });
-          }
-          if (state.ytDlp === "updating") {
-            return yield* new YtDlpError({
-              command: "--update",
-              message: "A yt-dlp update is already in progress",
-            });
-          }
-          if (state.ffmpeg === "updating") {
-            return yield* new YtDlpError({
-              command: "--update",
-              message: "Wait for the FFmpeg update to finish",
-            });
-          }
-        }
         return yield* updateSemaphore.withPermit(
           Effect.gen(function* () {
+            if (Option.isSome(maybeUpdateState)) {
+              const state = yield* maybeUpdateState.value.getState;
+              if (state.ytDlp === "checking") {
+                return yield* new YtDlpError({
+                  command: "--update",
+                  message: "Already checking for yt-dlp updates",
+                });
+              }
+              if (state.ytDlp === "updating") {
+                return yield* new YtDlpError({
+                  command: "--update",
+                  message: "A yt-dlp update is already in progress",
+                });
+              }
+              if (state.ffmpeg !== "idle") {
+                return yield* new YtDlpError({
+                  command: "--update",
+                  message: "Wait for the FFmpeg operation to finish",
+                });
+              }
+            }
+
             const lockResult = Option.isSome(maybeDownloads)
               ? yield* maybeDownloads.value.beginBinaryUpdate("yt-dlp")
               : "started";
@@ -227,18 +236,20 @@ export class YtDlpService extends Context.Service<
               });
             }
 
-            isBusy = true;
-            yield* setYtDlpState("updating");
-            return yield* performUpdateBody.pipe(
-              Effect.ensuring(
-                Effect.gen(function* () {
-                  isBusy = false;
-                  yield* setYtDlpState("idle");
-                  if (Option.isSome(maybeDownloads)) {
-                    yield* maybeDownloads.value.endBinaryUpdate;
-                  }
-                }),
-              ),
+            return yield* Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                yield* setYtDlpState("updating");
+                return yield* restore(performUpdateBody).pipe(
+                  Effect.ensuring(
+                    Effect.gen(function* () {
+                      yield* setYtDlpState("idle");
+                      if (Option.isSome(maybeDownloads)) {
+                        yield* maybeDownloads.value.endBinaryUpdate;
+                      }
+                    }),
+                  ),
+                );
+              }),
             );
           }),
         );
@@ -248,20 +259,18 @@ export class YtDlpService extends Context.Service<
         readonly fetchLatestTag?: () => Effect.Effect<string | null>;
       }): Effect.Effect<YtDlpAutoUpdateResult> =>
         Effect.gen(function* () {
-          if (isBusy) return { status: "skipped-active" as const };
-          if (Option.isSome(maybeUpdateState)) {
-            const state = yield* maybeUpdateState.value.getState;
-            if (state.ytDlp !== "idle" || state.ffmpeg !== "idle") {
-              return { status: "skipped-active" as const };
-            }
-          }
-          if (Option.isSome(maybeDownloads) && (yield* maybeDownloads.value.activeCount) > 0) {
-            return { status: "skipped-active" as const };
-          }
-
           return yield* updateSemaphore.withPermit(
             Effect.gen(function* () {
-              isBusy = true;
+              if (Option.isSome(maybeUpdateState)) {
+                const state = yield* maybeUpdateState.value.getState;
+                if (state.ytDlp !== "idle" || state.ffmpeg !== "idle") {
+                  return { status: "skipped-active" as const };
+                }
+              }
+              if (Option.isSome(maybeDownloads) && (yield* maybeDownloads.value.activeCount) > 0) {
+                return { status: "skipped-active" as const };
+              }
+
               let lockAcquired = false;
               const fetchLatestTag = options?.fetchLatestTag ?? defaultFetchLatestYtDlpTag;
 
@@ -303,7 +312,6 @@ export class YtDlpService extends Context.Service<
               return yield* work.pipe(
                 Effect.ensuring(
                   Effect.gen(function* () {
-                    isBusy = false;
                     yield* setYtDlpState("idle");
                     if (lockAcquired && Option.isSome(maybeDownloads)) {
                       yield* maybeDownloads.value.endBinaryUpdate;

@@ -2,23 +2,26 @@
   import { resolve } from "$app/paths";
   import Download01Icon from "@hugeicons/core-free-icons/Download01Icon";
   import GithubIcon from "@hugeicons/core-free-icons/GithubIcon";
-  import { mode } from "mode-watcher";
 
   import appDark from "#lib/assets/screenshots/app-dark.png?enhanced";
   import appLight from "#lib/assets/screenshots/app-light.png?enhanced";
   import Icon from "#lib/components/icon.svelte";
   import { Button } from "#lib/components/ui/button/index.js";
   import { REPO_URL } from "#lib/releases.js";
-
-  const isLight = $derived(mode.current === "light");
 </script>
 
 <svelte:head>
-  <title>Grabbr</title>
+  <title>Grabbr | Desktop Media Downloader</title>
   <meta
     name="description"
-    content="Grabbr is a free media downloader for YouTube and Instagram. Lossless audio, video up to 8K, no accounts."
+    content="Grabbr is a free desktop media downloader built on yt-dlp and FFmpeg. Lossless audio, video up to 8K, playlists, SponsorBlock, no accounts."
   />
+  <meta property="og:title" content="Grabbr | Desktop Media Downloader" />
+  <meta
+    property="og:description"
+    content="Save videos, audio, and playlists straight to disk with yt-dlp and FFmpeg."
+  />
+  <meta property="og:type" content="website" />
 </svelte:head>
 
 <!-- Hero -->
@@ -33,8 +36,8 @@
         <span class="bg-brand text-brand-foreground inline-block px-2 leading-none">Keep it</span>
       </h1>
       <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
-        Grabbr saves YouTube and Instagram links straight to your disk. Lossless audio, video up to
-        8K, no accounts.
+        Grabbr saves videos, audio, and playlists straight to your disk. Lossless audio, video up to
+        8K, SponsorBlock, no accounts.
       </p>
       <div class="mt-7 flex flex-wrap items-center gap-3">
         <Button href={resolve("/download")} variant="brand" size="lg">
@@ -55,21 +58,22 @@
     </div>
 
     <div class="border-border overflow-hidden rounded-[20px] border lg:col-span-8">
-      {#if isLight}
-        <enhanced:img
-          src={appLight}
-          sizes="(min-width: 1024px) 820px, 100vw"
-          alt="Grabbr app with a completed FLAC download, an 8K video downloading, and a paused download"
-          class="block h-auto w-full"
-        />
-      {:else}
-        <enhanced:img
-          src={appDark}
-          sizes="(min-width: 1024px) 820px, 100vw"
-          alt="Grabbr app with a completed FLAC download, an 8K video downloading, and a paused download"
-          class="block h-auto w-full"
-        />
-      {/if}
+      <enhanced:img
+        src={appLight}
+        sizes="(min-width: 1024px) 820px, 100vw"
+        fetchpriority="high"
+        loading="eager"
+        alt="Grabbr app with a completed FLAC download, an 8K video downloading, and a paused download"
+        class="block h-auto w-full dark:hidden"
+      />
+      <enhanced:img
+        src={appDark}
+        sizes="(min-width: 1024px) 820px, 100vw"
+        fetchpriority="high"
+        loading="eager"
+        alt="Grabbr app with a completed FLAC download, an 8K video downloading, and a paused download"
+        class="hidden h-auto w-full dark:block"
+      />
     </div>
   </div>
 </section>

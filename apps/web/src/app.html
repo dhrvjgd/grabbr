@@ -4,13 +4,23 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="text-scale" content="scale" />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <script>
-      // Always open in dark mode, before first paint.
+      // Default to dark on first visit without overwriting a saved light preference.
       try {
-        localStorage.setItem("mode-watcher-mode", "dark");
-      } catch (e) {}
-      document.documentElement.classList.add("dark");
-      document.documentElement.style.colorScheme = "dark";
+        var saved = localStorage.getItem("mode-watcher-mode");
+        var useDark =
+          saved === "dark" ||
+          !saved ||
+          (saved === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (!saved) localStorage.setItem("mode-watcher-mode", "dark");
+        document.documentElement.classList.toggle("dark", useDark);
+        document.documentElement.style.colorScheme = useDark ? "dark" : "light";
+      } catch (e) {
+        document.documentElement.classList.add("dark");
+        document.documentElement.style.colorScheme = "dark";
+      }
     </script>
     %sveltekit.head%
   </head>

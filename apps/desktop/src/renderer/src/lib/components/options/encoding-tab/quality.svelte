@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
+  import {
+    DEFAULT_VAAPI_CONFIG,
+    DEFAULT_VIDEOTOOLBOX_CONFIG,
+    FFmpegEncoderEnum,
+  } from "@grabbr/shared/ffmpeg";
 
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { preferences } from "#lib/preferences.svelte";
@@ -11,7 +15,6 @@
         { label: "Lossless", value: "0" },
         { label: "High", value: "16" },
         { label: "Balanced", value: "20" },
-        { label: "Compact", value: "24" },
         { label: "Small", value: "28" },
       ],
     },
@@ -21,35 +24,47 @@
         { label: "Lossless", value: "0" },
         { label: "High", value: "16" },
         { label: "Balanced", value: "20" },
-        { label: "Compact", value: "24" },
         { label: "Small", value: "28" },
       ],
     },
     [FFmpegEncoderEnum.AMD]: {
       path: "video.custom.postProcessing.postProcessorArgs.amf.qp",
       options: [
-        { label: "Lossless", value: "0" },
+        { label: "Near-lossless", value: "0" },
         { label: "High", value: "16" },
         { label: "Balanced", value: "20" },
-        { label: "Compact", value: "24" },
         { label: "Small", value: "28" },
       ],
     },
     [FFmpegEncoderEnum.INTEL]: {
       path: "video.custom.postProcessing.postProcessorArgs.qsv.globalQuality",
       options: [
-        { label: "Lossless", value: "1" },
+        { label: "Near-lossless", value: "1" },
         { label: "High", value: "16" },
         { label: "Balanced", value: "20" },
-        { label: "Compact", value: "24" },
+        { label: "Small", value: "28" },
+      ],
+    },
+    [FFmpegEncoderEnum.VIDEOTOOLBOX]: {
+      path: "video.custom.postProcessing.postProcessorArgs.videotoolbox.quality",
+      options: [
+        { label: "High", value: "80" },
+        { label: "Balanced", value: "65" },
+        { label: "Small", value: "35" },
+      ],
+    },
+    [FFmpegEncoderEnum.VAAPI]: {
+      path: "video.custom.postProcessing.postProcessorArgs.vaapi.qp",
+      options: [
+        { label: "High", value: "16" },
+        { label: "Balanced", value: "20" },
         { label: "Small", value: "28" },
       ],
     },
   } as const;
 
-  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
   const ppArgs = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs);
-  const enabled = $derived(isVideoCustom && ppArgs.enabled);
+  const enabled = $derived(ppArgs.enabled);
   const activeEncoder = $derived(ppArgs.encoder);
 
   const currentValue = $derived.by(() => {
@@ -62,6 +77,12 @@
         return String(ppArgs[FFmpegEncoderEnum.AMD].qp);
       case FFmpegEncoderEnum.INTEL:
         return String(ppArgs[FFmpegEncoderEnum.INTEL].globalQuality);
+      case FFmpegEncoderEnum.VIDEOTOOLBOX:
+        return String(
+          (ppArgs[FFmpegEncoderEnum.VIDEOTOOLBOX] ?? DEFAULT_VIDEOTOOLBOX_CONFIG).quality,
+        );
+      case FFmpegEncoderEnum.VAAPI:
+        return String((ppArgs[FFmpegEncoderEnum.VAAPI] ?? DEFAULT_VAAPI_CONFIG).qp);
     }
   });
 

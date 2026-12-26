@@ -205,143 +205,280 @@ export const SUB_EMBED_VIDEO_FMTS: readonly VideoMergeOutputFormatEnum[] = [
 
 const LEGACY_HEIGHT_FORMAT_RE = /^bv\[height<=(\d+)\]\+ba\/best$/;
 
-const scanCustomYtDlpArgs = (
-  raw: string,
-): { readonly tokens: string[]; readonly unclosedQuote: boolean } => {
-  const tokens: string[] = [];
-  let current = "";
-  let inToken = false;
-  let quote: '"' | "'" | null = null;
+const CREDENTIAL_LONG_FLAGS = [
+  "--username",
+  "--password",
+  "--twofactor",
+  "--video-password",
+  "--netrc-cmd",
+  "--cookies",
+  "--ap-username",
+  "--ap-password",
+] as const;
 
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
+export const SPONSORBLOCK_CATEGORIES = [
+  { id: "sponsor", label: "Sponsor", description: "Paid promotion, referrals, and direct ads" },
+  { id: "selfpromo", label: "Self-promo", description: "Unpaid merch, Patreon, or channel plugs" },
+  {
+    id: "interaction",
+    label: "Interaction",
+    description: "Reminders to like, subscribe, or comment",
+  },
+  { id: "intro", label: "Intro", description: "Opening animations and filler intros" },
+  { id: "outro", label: "Outro", description: "End cards and credits" },
+  { id: "filler", label: "Filler", description: "Tangential jokes or off-topic segments" },
+  { id: "hook", label: "Hook", description: "Teaser clips before the main content" },
+  { id: "preview", label: "Preview", description: "Recaps or hooks previewing the video" },
+  {
+    id: "music_offtopic",
+    label: "Non-music",
+    description: "Talking or skits inside music videos",
+  },
+] as const;
 
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
+export type SponsorBlockSelectableCategory = (typeof SPONSORBLOCK_CATEGORIES)[number]["id"];
 
-    if (ch === "\\") {
-      const next = raw[i + 1];
-      if (
-        next !== undefined &&
-        (next === "\\" ||
-          next === quote ||
-          (quote === null && (next === '"' || next === "'" || /\s/.test(next))))
-      ) {
-        current += next;
-        inToken = true;
-        i++;
-        continue;
-      }
-      current += ch;
-      inToken = true;
-      continue;
-    }
+export const DEFAULT_SPONSORBLOCK_CATEGORIES: readonly SponsorBlockSelectableCategory[] = [
+  "sponsor",
+  "selfpromo",
+  "interaction",
+];
 
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
+export const COMMON_LANGUAGE_OPTIONS = [
+  { code: "en", label: "English" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "hi", label: "Hindi" },
+  { code: "ja", label: "Japanese" },
+  { code: "ko", label: "Korean" },
+  { code: "pt", label: "Portuguese" },
+  { code: "zh", label: "Chinese" },
+  { code: "ru", label: "Russian" },
+  { code: "ar", label: "Arabic" },
+  { code: "it", label: "Italian" },
+] as const;
 
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      inToken = true;
-      continue;
-    }
+export const COMMON_SUBTITLE_LANG_PRESETS = [
+  { value: "", label: "Default (en)" },
+  { value: "en", label: "en" },
+  { value: "en.*,en", label: "en.*" },
+  { value: "es", label: "es" },
+  { value: "hi", label: "hi" },
+  { value: "ja", label: "ja" },
+  { value: "all", label: "All" },
+] as const;
 
-    if (/\s/.test(ch)) {
-      if (inToken) {
-        tokens.push(current);
-        current = "";
-        inToken = false;
-      }
-      continue;
-    }
+const AUDIO_LANGUAGE_CODE_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+const SUBTITLE_LANG_TOKEN_RE = /^[a-zA-Z0-9._*-]+$/;
+const CLIP_TIMESTAMP_RE =
+  /^(?:(\d{1,3}):([0-5]\d):([0-5]\d)|(\d{1,3}):([0-5]\d)|(\d+))(\.\d{1,3})?$/;
+const VIDEO_HEIGHT_SELECTOR_RE = /^bv\[height<=(\d+)\]\+ba\/b\[height<=\1\]\/best$/;
 
-    current += ch;
-    inToken = true;
-  }
-
-  if (inToken) {
-    tokens.push(current);
-  }
-  return { tokens, unclosedQuote: quote !== null };
+/**
+ * Validates a BCP-47-like audio language tag (preserving case for yt-dlp
+ * exact matching such as `en-US`, `pt-BR`, `zh-Hans`).
+ */
+export const normalizeAudioLanguage = (raw?: string | null): string | undefined => {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !AUDIO_LANGUAGE_CODE_RE.test(trimmed)) return undefined;
+  return trimmed;
 };
 
 /**
- * Splits a raw CLI argument string into tokens, respecting single quotes,
- * double quotes, and backslash escapes.
+ * Applies a soft audio-language preference to a known yt-dlp format selector,
+ * keeping full fallbacks so downloads never fail when a track lacks that tag.
  */
-export const parseCustomYtDlpArgs = (raw?: string): string[] => {
-  if (!raw?.trim()) return [];
-  return scanCustomYtDlpArgs(raw).tokens;
+export const applyAudioLanguageToFormat = (format: string, rawLang?: string | null): string => {
+  const lang = normalizeAudioLanguage(rawLang);
+  if (!lang) return format;
+  const isSpecificTag = lang.includes("-");
+  const baExpr = isSpecificTag
+    ? `ba[language=${lang}]/ba`
+    : `ba[language=${lang}]/ba[language^=${lang}-]/ba`;
+  const bFilters = isSpecificTag
+    ? [`[language=${lang}]`]
+    : [`[language=${lang}]`, `[language^=${lang}-]`];
+
+  if (format === "bestaudio/best") {
+    return isSpecificTag
+      ? `ba[language=${lang}]/bestaudio/best`
+      : `ba[language=${lang}]/ba[language^=${lang}-]/bestaudio/best`;
+  }
+  const normalized = normalizeVideoFormatSelector(format);
+  if (normalized === "bv+ba/best") {
+    const bFallbacks = bFilters.map((filter) => `b${filter}`).join("/");
+    return `bv+(${baExpr})/${bFallbacks}/best`;
+  }
+  const heightMatch = VIDEO_HEIGHT_SELECTOR_RE.exec(normalized);
+  if (heightMatch) {
+    const height = heightMatch[1]!;
+    const bFallbacks = bFilters.map((filter) => `b[height<=${height}]${filter}`).join("/");
+    return `bv[height<=${height}]+(${baExpr})/${bFallbacks}/b[height<=${height}]/best`;
+  }
+  return format;
 };
 
 /**
- * Reports whether `raw` ends with an unclosed single or double quote.
+ * Normalizes a comma-separated `--sub-langs` string, stripping empty entries
+ * and rejecting tokens that contain unsafe characters.
  */
-export const hasUnbalancedQuotes = (raw: string): boolean => scanCustomYtDlpArgs(raw).unclosedQuote;
+export const normalizeSubtitleLangs = (raw?: string | null): string | undefined => {
+  if (!raw) return undefined;
+  const tokens = raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && SUBTITLE_LANG_TOKEN_RE.test(part));
+  if (tokens.length === 0) return undefined;
+  return [...new Set(tokens)].join(",");
+};
 
 /**
- * Checks whether parsed CLI tokens include any of the given long or short flags.
+ * Parses `SS`, `MM:SS`, or `HH:MM:SS` (with optional `.ms`) into seconds.
  */
-export const hasCliFlag = (
-  tokens: readonly string[],
-  longFlags: readonly string[],
-  shortFlags: readonly string[] = [],
-): boolean =>
-  tokens.some(
-    (token) =>
-      longFlags.some((flag) => token === flag || token.startsWith(`${flag}=`)) ||
-      shortFlags.some((flag) => token === flag || token.startsWith(flag)),
-  );
+export const parseTimestampToSeconds = (raw: string): number | undefined => {
+  const trimmed = raw.trim();
+  const match = CLIP_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return undefined;
+  const frac = match[7] ? Number(match[7]) : 0;
+  if (match[1] !== undefined && match[2] !== undefined && match[3] !== undefined) {
+    return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + frac;
+  }
+  if (match[4] !== undefined && match[5] !== undefined) {
+    return Number(match[4]) * 60 + Number(match[5]) + frac;
+  }
+  if (match[6] !== undefined) {
+    return Number(match[6]) + frac;
+  }
+  return undefined;
+};
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+export const normalizeClipTimestamp = (raw?: string | null): string | undefined => {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const seconds = parseTimestampToSeconds(trimmed);
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined;
+  const whole = Math.floor(seconds);
+  const frac = Math.round((seconds - whole) * 1000);
+  const hrs = Math.floor(whole / 3600);
+  const mins = Math.floor((whole % 3600) / 60);
+  const secs = whole % 60;
+  const base = hrs > 0 ? `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}` : `${pad2(mins)}:${pad2(secs)}`;
+  if (frac <= 0) return base;
+  return `${base}.${String(frac).padStart(3, "0").replace(/0+$/, "")}`;
+};
+
+export interface DownloadSectionResult {
+  readonly section?: string;
+  readonly label?: string;
+  readonly startSeconds?: number;
+  readonly endSeconds?: number;
+  readonly error?: string;
+}
 
 /**
- * Reports whether parsed custom yt-dlp arguments specify an output path or template.
+ * Validates optional clip start/end strings and builds a yt-dlp
+ * `--download-sections` value (`*start-end`) plus a filesystem-safe label.
  */
-export const hasCustomOutputFlag = (tokens: readonly string[]): boolean =>
-  hasCliFlag(tokens, ["--paths", "--output"], ["-P", "-o"]);
+export const buildDownloadSectionArg = (
+  rawStart?: string | null,
+  rawEnd?: string | null,
+): DownloadSectionResult => {
+  const startText = rawStart?.trim() ?? "";
+  const endText = rawEnd?.trim() ?? "";
+  if (!startText && !endText) return {};
 
-const JS_RUNTIME_FLAGS = ["--js-runtimes", "--no-js-runtimes"] as const;
+  const startSeconds = startText ? parseTimestampToSeconds(startText) : undefined;
+  if (startText && startSeconds === undefined) {
+    return { error: "Start time must be SS, MM:SS, or HH:MM:SS." };
+  }
+  const endSeconds = endText ? parseTimestampToSeconds(endText) : undefined;
+  if (endText && endSeconds === undefined) {
+    return { error: "End time must be SS, MM:SS, or HH:MM:SS." };
+  }
+  if (startSeconds !== undefined && endSeconds !== undefined && endSeconds <= startSeconds) {
+    return { error: "End time must be after start time." };
+  }
+  if (startSeconds === undefined && endSeconds !== undefined && endSeconds <= 0) {
+    return { error: "End time must be greater than 0." };
+  }
 
-/**
- * Reports whether parsed CLI tokens include `--js-runtimes` or `--no-js-runtimes`.
- */
-export const hasJsRuntimeFlag = (tokens: readonly string[]): boolean =>
-  hasCliFlag(tokens, JS_RUNTIME_FLAGS);
+  const startNorm = startText ? normalizeClipTimestamp(startText)! : "00:00";
+  const endNorm = endText ? normalizeClipTimestamp(endText)! : "inf";
+  const safePart = (value: string) => value.replaceAll(":", "-");
+  const label = `${safePart(startNorm)} to ${endNorm === "inf" ? "end" : safePart(endNorm)}`;
+  return {
+    section: `*${startNorm}-${endNorm}`,
+    label,
+    startSeconds,
+    endSeconds,
+  };
+};
 
-/**
- * Removes `--js-runtimes` (and its value) and `--no-js-runtimes` from parsed CLI tokens.
- */
-export const stripJsRuntimeFlags = (tokens: readonly string[]): string[] => {
-  const result: string[] = [];
+export const formatLanguageLabel = (code: string): string => {
+  const trimmed = code.trim();
+  if (!trimmed) return "";
+  try {
+    const cleanCode = trimmed.replace(/-orig$/i, "");
+    const display = new Intl.DisplayNames(["en"], { type: "language" });
+    const name = display.of(cleanCode);
+    if (name && name.toLowerCase() !== cleanCode.toLowerCase()) {
+      return /-orig$/i.test(trimmed) ? `${name} (original)` : name;
+    }
+  } catch {
+    // Fallback to raw code when Intl doesn't recognize the tag.
+  }
+  return trimmed;
+};
+
+export const sanitizeCliArgsForDisplay = (tokens: readonly string[]): string[] => {
+  const out: string[] = [];
+  let afterDoubleDash = false;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (token === "--") {
-      result.push(...tokens.slice(i));
-      break;
-    }
-    if (token === "--no-js-runtimes" || token.startsWith("--js-runtimes=")) {
+      afterDoubleDash = true;
+      out.push(token);
       continue;
     }
-    if (token === "--js-runtimes") {
-      if (i + 1 < tokens.length && !tokens[i + 1]!.startsWith("-")) {
-        i++;
+    if (afterDoubleDash) {
+      out.push(token);
+      continue;
+    }
+    const eqIndex = token.indexOf("=");
+    const flag = eqIndex > 0 ? token.slice(0, eqIndex) : token;
+    if (CREDENTIAL_LONG_FLAGS.includes(flag as (typeof CREDENTIAL_LONG_FLAGS)[number])) {
+      if (eqIndex > 0) {
+        out.push(`${flag}=[redacted]`);
+      } else {
+        out.push(flag);
+        if (i + 1 < tokens.length) {
+          out.push("[redacted]");
+          i++;
+        }
       }
       continue;
     }
-    result.push(token);
+    if (flag === "--proxy") {
+      if (eqIndex > 0) {
+        const val = token.slice(eqIndex + 1).replace(/(:\/\/)[^/@]+:[^/@]*@/, "$1[redacted]@");
+        out.push(`--proxy=${val}`);
+      } else {
+        out.push(token);
+        if (i + 1 < tokens.length) {
+          out.push(tokens[i + 1]!.replace(/(:\/\/)[^/@]+:[^/@]*@/, "$1[redacted]@"));
+          i++;
+        }
+      }
+      continue;
+    }
+    out.push(token);
   }
-  return result;
+  return out;
 };
 
 /**
@@ -455,7 +592,6 @@ export const BasePreferencesSchema = Schema.Struct({
     noJsRuntimes: Schema.optional(Schema.Boolean),
     remoteComponents: Schema.optional(Schema.Literals(["ejs:npm", "ejs:github"])),
     noRemoteComponents: Schema.optional(Schema.Boolean),
-    customArgs: Schema.optional(Schema.String),
   }),
 
   network: Schema.optional(
@@ -551,6 +687,7 @@ export const BasePreferencesSchema = Schema.Struct({
     ),
     output: Schema.String,
     outputNaPlaceholder: Schema.optional(Schema.String),
+    playlistFolder: Schema.optional(Schema.Boolean),
     restrictFilenames: Schema.Boolean,
     noRestrictFilenames: Schema.optional(Schema.Boolean),
     windowsFilenames: Schema.optional(Schema.Boolean),
@@ -647,8 +784,7 @@ export const BasePreferencesSchema = Schema.Struct({
   ),
 
   // NOTE: no `authentication` section. Credentials must never be persisted
-  // in the preferences DB; users who need them can pass flags via the
-  // advanced Custom yt-dlp Args override for a single download.
+  // in the preferences DB.
 
   sponsorblock: Schema.optional(
     Schema.Struct({
@@ -710,8 +846,8 @@ export const BasePreferencesSchema = Schema.Struct({
 export type BasePreferences = typeof BasePreferencesSchema.Type;
 
 export const AudioPreferencesSchema = Schema.Struct({
-  preset: Schema.Literals(["best", "custom"]),
   custom: Schema.Struct({
+    audioLang: Schema.optional(Schema.String),
     postProcessing: Schema.Struct({
       audioFormat: AudioFormatSchema,
       audioQuality: AudioQualitySchema,
@@ -750,10 +886,10 @@ export const AudioPreferencesSchema = Schema.Struct({
 export type AudioPreferences = typeof AudioPreferencesSchema.Type;
 
 export const VideoPreferencesSchema = Schema.Struct({
-  preset: Schema.Literals(["best", "custom"]),
   custom: Schema.Struct({
     videoFormat: Schema.Struct({
       format: Schema.String,
+      audioLang: Schema.optional(Schema.String),
       formatSort: Schema.Struct({
         enabled: Schema.Boolean,
         hasVid: Schema.optional(Schema.Boolean),

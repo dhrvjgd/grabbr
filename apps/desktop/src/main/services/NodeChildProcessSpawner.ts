@@ -1,4 +1,5 @@
 import { type ChildProcess as NodeChild, spawn } from "node:child_process";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import { Duration, Effect, Layer, PlatformError, Redacted, Sink, Stream } from "effect";
@@ -44,14 +45,34 @@ const toStdioOption = (
   return "pipe";
 };
 
-const killWindowsTree = (pid: number): Promise<void> =>
+const killWindowsTree = (pid: number, force = true): Promise<void> =>
   new Promise((resolve) => {
-    const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+    const taskkillPath = join(
+      process.env["SystemRoot"] || "C:\\Windows",
+      "System32",
+      "taskkill.exe",
+    );
+    const args = force ? ["/pid", String(pid), "/T", "/F"] : ["/pid", String(pid), "/T"];
+    const killer = spawn(taskkillPath, args, {
       stdio: "ignore",
       windowsHide: true,
     });
-    killer.once("close", () => resolve());
-    killer.once("error", () => resolve());
+    const timer = setTimeout(() => {
+      try {
+        killer.kill();
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, 5000);
+    killer.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    killer.once("error", () => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
 
 const terminateSubprocess = (
@@ -61,9 +82,9 @@ const terminateSubprocess = (
 ): Effect.Effect<void, PlatformError.PlatformError> =>
   Effect.tryPromise({
     try: async () => {
-      if (isDone() || proc.pid === undefined) return;
+      if (isDone() || proc.pid === undefined || proc.pid <= 0) return;
       if (process.platform === "win32") {
-        await killWindowsTree(proc.pid);
+        await killWindowsTree(proc.pid, signal === "SIGKILL" || signal === "SIGTERM");
         return;
       }
       try {
@@ -154,6 +175,7 @@ const spawnStandard = (
           });
 
           let exited = false;
+          let closed = false;
           let exitResult: { readonly code: number | null; readonly signal: NodeJS.Signals | null } =
             { code: null, signal: null };
 
@@ -167,18 +189,23 @@ const spawnStandard = (
             });
             proc.once("close", (code, signal) => {
               exited = true;
+              closed = true;
               exitResult = { code: code ?? exitResult.code, signal: signal ?? exitResult.signal };
               resolve(exitResult);
             });
             proc.once("error", (err) => {
               exited = true;
+              closed = true;
               reject(err);
             });
           });
+          // Prevent unhandled rejection when a spawn error fires before callers await exitCode.
+          void exitPromise.catch(() => undefined);
 
           return {
             proc,
             isExited: () => exited,
+            isClosed: () => closed,
             exitPromise,
           };
         },
@@ -191,11 +218,12 @@ const spawnStandard = (
             cause,
           }),
       }),
-      ({ proc, isExited, exitPromise }) =>
+      ({ proc, isExited, isClosed, exitPromise }) =>
         Effect.gen(function* () {
-          if (isExited() || proc.pid === undefined) return;
+          // Even if the leader exited, a grandchild may still hold stdout/stderr open and block close.
+          if (isClosed() || proc.pid === undefined || proc.pid <= 0) return;
 
-          yield* terminateSubprocess(proc, isExited, cmd.options.killSignal ?? "SIGTERM").pipe(
+          yield* terminateSubprocess(proc, isClosed, cmd.options.killSignal ?? "SIGTERM").pipe(
             Effect.ignore,
           );
 
@@ -213,8 +241,14 @@ const spawnStandard = (
               Effect.sleep(Duration.millis(timeoutMs)).pipe(Effect.as(false)),
             );
             if (!finished) {
-              yield* terminateSubprocess(proc, isExited, "SIGKILL").pipe(Effect.ignore);
+              yield* terminateSubprocess(proc, isClosed, "SIGKILL").pipe(Effect.ignore);
             }
+          }
+          // Close dangling stdio pipes if the leader already exited so `close` won't hang forever.
+          if (isExited() && !isClosed()) {
+            proc.stdout?.destroy();
+            proc.stderr?.destroy();
+            proc.stdin?.destroy();
           }
         }),
     );

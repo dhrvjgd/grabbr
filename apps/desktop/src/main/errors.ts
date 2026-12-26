@@ -1,27 +1,5 @@
 import { Schema } from "effect";
 
-export class InvalidMediaUrlError extends Schema.TaggedError<InvalidMediaUrlError>()(
-  "InvalidMediaUrlError",
-  {
-    url: Schema.String,
-  },
-) {}
-
-export class CookiesFileMissingError extends Schema.TaggedError<CookiesFileMissingError>()(
-  "CookiesFileMissingError",
-  {
-    filePath: Schema.String,
-    url: Schema.String,
-  },
-) {}
-
-export class OutputDirectoryNotSetError extends Schema.TaggedError<OutputDirectoryNotSetError>()(
-  "OutputDirectoryNotSetError",
-  {
-    url: Schema.String,
-  },
-) {}
-
 export class PreferenceStoreError extends Schema.TaggedError<PreferenceStoreError>()(
   "PreferenceStoreError",
   {

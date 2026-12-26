@@ -11,7 +11,7 @@
 </script>
 
 <svelte:head>
-  <title>Grabbr</title>
+  <title>Grabbr | {isNotFound ? "Page Not Found" : `Error ${status}`}</title>
 </svelte:head>
 
 <section class="mx-auto flex w-full max-w-7xl items-center px-5 py-20 sm:px-10 sm:py-28">

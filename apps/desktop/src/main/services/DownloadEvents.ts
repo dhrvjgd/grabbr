@@ -34,9 +34,8 @@ export class DownloadEvents extends Context.Service<
   static readonly layer = Layer.effect(
     DownloadEvents,
     Effect.gen(function* () {
-      const pubsub = yield* PubSub.bounded<DownloadEvent>({
-        capacity: 256,
-        replay: 32,
+      const pubsub = yield* PubSub.sliding<DownloadEvent>({
+        capacity: 512,
       });
 
       yield* Effect.addFinalizer(() => PubSub.shutdown(pubsub));

@@ -6,6 +6,7 @@ const VALID_YOUTUBE_HOSTS = new Set([
   "www.youtube.com",
   "m.youtube.com",
   "music.youtube.com",
+  "studio.youtube.com",
   "youtube-nocookie.com",
   "www.youtube-nocookie.com",
 ]);
@@ -20,12 +21,30 @@ const VALID_INSTAGRAM_HOSTS = new Set([
 
 const INSTAGRAM_MEDIA_KINDS = new Set(["p", "reel", "reels", "tv"]);
 const YOUTUBE_PATH_PREFIXES = new Set(["embed", "shorts", "live", "clip", "v"]);
+const NON_MEDIA_ASSET_EXT_RE =
+  /\.(?:jpe?g|png|webp|avif|svg|ico|bmp|tiff?|heic|heif|css|js|mjs|woff2?|ttf|otf|pdf)$/i;
+
+const KNOWN_SITE_LABELS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com)$/i, "YouTube"],
+  [/(?:^|\.)(?:instagram\.com|instagr\.am)$/i, "Instagram"],
+  [/(?:^|\.)(?:x\.com|twitter\.com)$/i, "X"],
+  [/(?:^|\.)tiktok\.com$/i, "TikTok"],
+  [/(?:^|\.)(?:reddit\.com|redd\.it)$/i, "Reddit"],
+  [/(?:^|\.)twitch\.tv$/i, "Twitch"],
+  [/(?:^|\.)vimeo\.com$/i, "Vimeo"],
+  [/(?:^|\.)soundcloud\.com$/i, "SoundCloud"],
+  [/(?:^|\.)bandcamp\.com$/i, "Bandcamp"],
+  [/(?:^|\.)(?:facebook\.com|fb\.watch)$/i, "Facebook"],
+  [/(?:^|\.)(?:bilibili\.com|b23\.tv)$/i, "Bilibili"],
+  [/(?:^|\.)(?:dailymotion\.com|dai\.ly)$/i, "Dailymotion"],
+];
 
 const parseWithOptionalHttps = (rawUrl: string): { url: URL; inferredScheme: boolean } | null => {
   const trimmed = rawUrl.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0 || /\s/.test(trimmed)) return null;
 
-  const hasScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed);
+  // Avoid misreading host:port URLs (e.g. youtube.com:443/watch?v=...) as a URL scheme.
+  const hasScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:(?!\d+(?:[/?#]|$))/.test(trimmed);
   try {
     const url = new URL(hasScheme ? trimmed : `https://${trimmed}`);
     return { url, inferredScheme: !hasScheme };
@@ -34,11 +53,33 @@ const parseWithOptionalHttps = (rawUrl: string): { url: URL; inferredScheme: boo
   }
 };
 
+const isValidHostname = (hostname: string): boolean => {
+  if (!hostname) return false;
+  if (hostname === "localhost") return true;
+  if (hostname.startsWith("[") && hostname.endsWith("]")) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return true;
+  return hostname.includes(".") && !hostname.startsWith(".") && !hostname.endsWith(".");
+};
+
+const trimTrailingSlash = (pathname: string): string =>
+  pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+
 export const normalizeMediaUrl = (rawUrl: string): string => {
   const trimmed = rawUrl.trim();
   const parsed = parseWithOptionalHttps(trimmed);
   if (!parsed) return trimmed;
   return parsed.inferredScheme ? parsed.url.toString() : trimmed;
+};
+
+export const sourceForUrl = (rawUrl: string): string => {
+  const parsed = parseWithOptionalHttps(rawUrl);
+  if (!parsed) return "External";
+  const hostname = parsed.url.hostname.toLowerCase().replace(/\.$/, "");
+  for (const [pattern, label] of KNOWN_SITE_LABELS) {
+    if (pattern.test(hostname)) return label;
+  }
+  const clean = hostname.replace(/^www\./, "");
+  return clean || "External";
 };
 
 export const isSupportedMediaUrl = (rawUrl: string): boolean => {
@@ -51,15 +92,28 @@ export const isSupportedMediaUrl = (rawUrl: string): boolean => {
   }
 
   const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  const { pathname, searchParams } = parsed;
+  if (!isValidHostname(hostname)) return false;
+
+  const pathname = trimTrailingSlash(parsed.pathname);
+  const { searchParams } = parsed;
   const segments = pathname.split("/").filter(Boolean);
 
   if (VALID_YOUTUBE_HOSTS.has(hostname)) {
     if (hostname === "youtu.be") {
-      return segments.length >= 1;
+      return segments.length === 1 && segments[0]!.length > 0;
     }
     if (hostname === "youtube-nocookie.com" || hostname === "www.youtube-nocookie.com") {
+      if (segments[0] === "embed" && segments[1] === "videoseries") {
+        const listId = searchParams.get("list");
+        return listId !== null && listId.length > 0;
+      }
       return segments[0] === "embed" && (segments[1]?.length ?? 0) > 0;
+    }
+    if (hostname === "studio.youtube.com") {
+      return segments[0] === "video" && (segments[1]?.length ?? 0) > 0;
+    }
+    if (hostname === "music.youtube.com" && segments[0] === "browse") {
+      return (segments[1]?.length ?? 0) > 0;
     }
     if (pathname === "/watch") {
       const videoId = searchParams.get("v");
@@ -70,13 +124,29 @@ export const isSupportedMediaUrl = (rawUrl: string): boolean => {
       const listId = searchParams.get("list");
       return listId !== null && listId.length > 0;
     }
+    if (segments[0] === "embed" && segments[1] === "videoseries") {
+      const listId = searchParams.get("list");
+      return listId !== null && listId.length > 0;
+    }
     if (segments.length >= 2 && YOUTUBE_PATH_PREFIXES.has(segments[0]!)) {
       return segments[1]!.length > 0;
+    }
+    if (segments.length >= 1 && segments[0]!.startsWith("@") && segments[0]!.length > 1) {
+      return true;
+    }
+    if (segments[0] === "channel" && (segments[1]?.length ?? 0) > 0) {
+      return true;
     }
     return false;
   }
 
   if (VALID_INSTAGRAM_HOSTS.has(hostname)) {
+    if (segments[0] === "share") {
+      return segments.length >= 2 && segments[1]!.length > 0;
+    }
+    if (segments[0] === "reels" && segments[1] === "audio") {
+      return false;
+    }
     if (segments.length >= 2 && INSTAGRAM_MEDIA_KINDS.has(segments[0]!)) {
       return segments[1]!.length > 0;
     }
@@ -91,7 +161,12 @@ export const isSupportedMediaUrl = (rawUrl: string): boolean => {
     return false;
   }
 
-  return false;
+  if (NON_MEDIA_ASSET_EXT_RE.test(pathname)) {
+    return false;
+  }
+
+  // Allow any other valid http(s) media URL supported by yt-dlp.
+  return true;
 };
 
 export const validateExternalHttpUrl = (rawUrl: string): string => {
@@ -103,11 +178,7 @@ export const validateExternalHttpUrl = (rawUrl: string): string => {
 };
 
 export const MediaUrlSchema = Schema.Trim.check(
-  Schema.makeFilter(
-    (input) =>
-      isSupportedMediaUrl(input) ||
-      "Expected a supported YouTube or Instagram video, playlist, or post URL",
-  ),
+  Schema.makeFilter((input) => isSupportedMediaUrl(input) || "Expected a valid http(s) media URL"),
 );
 
 export type MediaUrl = typeof MediaUrlSchema.Type;
@@ -117,7 +188,7 @@ export const isValidUrl = (url: string): boolean => isSupportedMediaUrl(url);
 
 /**
  * A URL that targets a whole playlist rather than a single video:
- * `/playlist?list=…`, or `/watch?list=…` with no single `v=` video.
+ * `/playlist?list=…`, `/embed/videoseries?list=…`, or `/watch?list=…` with no `v=` video.
  * A `watch?v=…&list=…` link still means the single video.
  */
 export const isPlaylistUrl = (rawUrl: string): boolean => {
@@ -129,8 +200,10 @@ export const isPlaylistUrl = (rawUrl: string): boolean => {
   if (!VALID_YOUTUBE_HOSTS.has(hostname) || hostname === "youtu.be") return false;
   const listId = url.searchParams.get("list");
   if (listId === null || listId.length === 0) return false;
-  if (url.pathname === "/playlist") return true;
-  if (url.pathname === "/watch") {
+  const pathname = trimTrailingSlash(url.pathname);
+  if (pathname === "/playlist") return true;
+  if (pathname === "/embed/videoseries") return true;
+  if (pathname === "/watch") {
     const videoId = url.searchParams.get("v");
     return videoId === null || videoId.length === 0;
   }

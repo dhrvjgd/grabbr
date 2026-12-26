@@ -37,10 +37,11 @@ export const setFfmpegUpdateState = (next: BinaryUpdateState["ffmpeg"]): void =>
 };
 
 export const isAnyBinaryUpdating = (): boolean =>
-  updateState.ytDlp === "updating" || updateState.ffmpeg === "updating";
+  updateState.ytDlp === "updating" || updateState.ffmpeg !== "idle";
 
 export const updatingBinaryLabel = (): string | null => {
   if (updateState.ytDlp === "updating") return "yt-dlp";
   if (updateState.ffmpeg === "updating") return "FFmpeg";
+  if (updateState.ffmpeg === "removing") return "tools";
   return null;
 };

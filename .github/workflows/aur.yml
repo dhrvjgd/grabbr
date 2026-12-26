@@ -22,6 +22,7 @@ jobs:
     name: Update grabbr-bin on AUR
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Resolve release version
@@ -74,6 +75,12 @@ jobs:
           curl -fSL -o "$AMD64_DEB" "${BASE_URL}/${AMD64_DEB}"
           curl -fSL -o "$ARM64_DEB" "${BASE_URL}/${ARM64_DEB}"
 
+          if curl -fSL -o SHA256SUMS.txt "${BASE_URL}/SHA256SUMS.txt"; then
+            sha256sum --ignore-missing -c SHA256SUMS.txt
+          else
+            echo "::notice::Release ${TAG} does not include SHA256SUMS.txt; computing checksums directly."
+          fi
+
           echo "x86_64=$(sha256sum "$AMD64_DEB" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "aarch64=$(sha256sum "$ARM64_DEB" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "license=$(sha256sum LICENSE | awk '{print $1}')" >> "$GITHUB_OUTPUT"
@@ -112,6 +119,12 @@ jobs:
           sed -i "s/^sha256sums=.*/sha256sums=('${SHA_LICENSE}')/" aur-repo/PKGBUILD
           sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${SHA_X86_64}')/" aur-repo/PKGBUILD
           sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${SHA_AARCH64}')/" aur-repo/PKGBUILD
+
+          grep -qxF "pkgver=${PKGVER}" aur-repo/PKGBUILD
+          grep -qxF "pkgrel=1" aur-repo/PKGBUILD
+          grep -qxF "sha256sums=('${SHA_LICENSE}')" aur-repo/PKGBUILD
+          grep -qxF "sha256sums_x86_64=('${SHA_X86_64}')" aur-repo/PKGBUILD
+          grep -qxF "sha256sums_aarch64=('${SHA_AARCH64}')" aur-repo/PKGBUILD
 
       - name: Regenerate .SRCINFO with makepkg
         if: steps.aur.outputs.configured == 'true'

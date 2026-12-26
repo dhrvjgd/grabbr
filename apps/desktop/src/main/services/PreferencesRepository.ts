@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -12,7 +12,7 @@ import {
   PreferencesSchema,
   withByPath,
 } from "@grabbr/shared/preferences";
-import { Context, Effect, Layer, Ref, Schema } from "effect";
+import { Context, Effect, Layer, Ref, Schema, Semaphore } from "effect";
 
 import { InvalidPreferenceError, PreferenceStoreError } from "../errors.ts";
 
@@ -35,6 +35,58 @@ const SESSION_ONLY_KEYS = new Set<string>(["base.filesystem.cookies"]);
 const decodePreferencesSync = Schema.decodeUnknownSync(PreferencesSchema);
 
 const isValidPreferencePath = (key: string): boolean => isPreferencePath(key);
+
+const initDatabase = (targetPath: string): DatabaseSync => {
+  if (targetPath !== ":memory:") {
+    mkdirSync(dirname(targetPath), { recursive: true });
+  }
+  const database = new DatabaseSync(targetPath);
+  try {
+    database.exec("PRAGMA busy_timeout=5000");
+    database.exec("PRAGMA journal_mode=WAL");
+    database.exec("PRAGMA synchronous=NORMAL");
+    database.exec("PRAGMA wal_autocheckpoint=100");
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS preferences (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS schema_meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    // Verify DB readability immediately so corruption triggers backup-and-recreate recovery.
+    database.prepare("SELECT count(*) FROM preferences").get();
+    return database;
+  } catch (err) {
+    // Release the file handle before backupAndRecreateDatabase renames/deletes it (EBUSY on Windows).
+    try {
+      database.close();
+    } catch {
+      // Ignore close errors on corrupt handles.
+    }
+    throw err;
+  }
+};
+
+const backupAndRecreateDatabase = (dbPath: string, originalError: unknown): DatabaseSync => {
+  if (dbPath === ":memory:") throw originalError;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = `${dbPath}.corrupt-${stamp}`;
+  console.warn(`[PreferencesRepository] Recovering corrupt DB (${dbPath}) -> ${backupPath}`);
+  try {
+    if (existsSync(dbPath)) {
+      copyFileSync(dbPath, backupPath);
+      renameSync(dbPath, `${backupPath}.orig`);
+    }
+  } catch {
+    rmSync(dbPath, { force: true });
+  }
+  rmSync(`${dbPath}-wal`, { force: true });
+  rmSync(`${dbPath}-shm`, { force: true });
+  return initDatabase(dbPath);
+};
 
 export class PreferencesRepository extends Context.Service<
   PreferencesRepository,
@@ -59,23 +111,11 @@ export class PreferencesRepository extends Context.Service<
         const db = yield* Effect.acquireRelease(
           Effect.try({
             try: () => {
-              if (dbPath !== ":memory:") {
-                mkdirSync(dirname(dbPath), { recursive: true });
+              try {
+                return initDatabase(dbPath);
+              } catch (firstErr) {
+                return backupAndRecreateDatabase(dbPath, firstErr);
               }
-              const database = new DatabaseSync(dbPath);
-              database.exec("PRAGMA journal_mode=WAL");
-              database.exec("PRAGMA wal_autocheckpoint=100");
-              database.exec(`
-                CREATE TABLE IF NOT EXISTS preferences (
-                  key   TEXT PRIMARY KEY,
-                  value TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS schema_meta (
-                  key   TEXT PRIMARY KEY,
-                  value TEXT NOT NULL
-                );
-              `);
-              return database;
             },
             catch: (cause) =>
               new PreferenceStoreError({
@@ -118,7 +158,11 @@ export class PreferencesRepository extends Context.Service<
                 const parsedValue = JSON.parse(value);
                 const candidate = withByPath(loaded, key, parsedValue);
                 loaded = decodePreferencesSync(candidate);
-              } catch {
+              } catch (err) {
+                console.warn(
+                  `[PreferencesRepository] Dropping invalid preference row "${key}":`,
+                  err instanceof Error ? err.message : String(err),
+                );
                 stmtDelete.run(key);
               }
             }
@@ -180,6 +224,7 @@ export class PreferencesRepository extends Context.Service<
         });
 
         const cacheRef = yield* Ref.make<Preferences>(initialPreferences);
+        const writeLock = yield* Semaphore.make(1);
 
         const getAll = Ref.get(cacheRef);
 
@@ -204,69 +249,101 @@ export class PreferencesRepository extends Context.Service<
             });
           }
 
-          const current = yield* Ref.get(cacheRef);
-          const candidate = withByPath(current, key, value);
-          const validated = yield* Schema.decodeUnknownEffect(PreferencesSchema)(candidate).pipe(
-            Effect.mapError(
-              (err) =>
-                new InvalidPreferenceError({
-                  key,
-                  message: err.message,
-                }),
-            ),
+          yield* writeLock.withPermits(1)(
+            Effect.gen(function* () {
+              const current = yield* Ref.get(cacheRef);
+              const candidate = withByPath(current, key, value);
+              const validated = yield* Schema.decodeUnknownEffect(PreferencesSchema)(
+                candidate,
+              ).pipe(
+                Effect.mapError(
+                  (err) =>
+                    new InvalidPreferenceError({
+                      key,
+                      message: err.message,
+                    }),
+                ),
+              );
+
+              yield* Ref.set(cacheRef, validated);
+
+              if (SESSION_ONLY_KEYS.has(key)) {
+                return;
+              }
+
+              const persistedValue = getByPath(validated, key);
+
+              yield* Effect.try({
+                try: () => {
+                  db.exec("BEGIN");
+                  try {
+                    // Remove descendant keys so setting a parent object never gets shadowed
+                    // by stale child rows loaded later in `ORDER BY length(key) ASC`.
+                    stmtDeletePrefix.run(key, key, key);
+                    if (persistedValue !== undefined) {
+                      stmtSet.run(key, JSON.stringify(persistedValue));
+                    }
+                    db.exec("COMMIT");
+                  } catch (error) {
+                    try {
+                      db.exec("ROLLBACK");
+                    } catch {
+                      // Preserve original write error.
+                    }
+                    throw error;
+                  }
+                },
+                catch: (cause) =>
+                  new PreferenceStoreError({
+                    operation: "set",
+                    key,
+                    cause,
+                  }),
+              }).pipe(Effect.tapError(() => Ref.set(cacheRef, current)));
+            }),
           );
-
-          yield* Ref.set(cacheRef, validated);
-
-          if (SESSION_ONLY_KEYS.has(key)) {
-            return;
-          }
-
-          yield* Effect.try({
-            try: () => {
-              stmtSet.run(key, JSON.stringify(value));
-            },
-            catch: (cause) =>
-              new PreferenceStoreError({
-                operation: "set",
-                key,
-                cause,
-              }),
-          }).pipe(Effect.tapError(() => Ref.set(cacheRef, current)));
         });
 
         const reset = Effect.fn("PreferencesRepository.reset")(function* (
           keys: ReadonlyArray<PreferenceKey> = RESETTABLE_KEYS,
         ) {
-          const previous = yield* Ref.get(cacheRef);
-          let next = previous;
+          yield* writeLock.withPermits(1)(
+            Effect.gen(function* () {
+              const previous = yield* Ref.get(cacheRef);
+              let next = previous;
 
-          for (const key of keys) {
-            const defaultVal = getByPath(DefaultPreferences, key);
-            next = withByPath(next, key, structuredClone(defaultVal));
-          }
-
-          yield* Ref.set(cacheRef, next);
-
-          yield* Effect.try({
-            try: () => {
-              db.exec("BEGIN");
-              try {
-                for (const key of keys) {
-                  stmtDeletePrefix.run(key, key, key);
-                }
-                db.exec("COMMIT");
-              } catch (error) {
-                db.exec("ROLLBACK");
-                throw error;
+              for (const key of keys) {
+                const defaultVal = getByPath(DefaultPreferences, key);
+                next = withByPath(next, key, structuredClone(defaultVal));
               }
-            },
-            catch: (cause) =>
-              new PreferenceStoreError({
-                operation: "reset",
-                cause,
-              }),
-          }).pipe(Effect.tapError(() => Ref.set(cacheRef, previous)));
+
+              yield* Ref.set(cacheRef, next);
+
+              yield* Effect.try({
+                try: () => {
+                  db.exec("BEGIN");
+                  try {
+                    for (const key of keys) {
+                      stmtDeletePrefix.run(key, key, key);
+                    }
+                    db.exec("COMMIT");
+                  } catch (error) {
+                    try {
+                      db.exec("ROLLBACK");
+                    } catch {
+                      // Preserve original write error.
+                    }
+                    throw error;
+                  }
+                },
+                catch: (cause) =>
+                  new PreferenceStoreError({
+                    operation: "reset",
+                    cause,
+                  }),
+              }).pipe(Effect.tapError(() => Ref.set(cacheRef, previous)));
+            }),
+          );
         });
 
         return PreferencesRepository.of({
