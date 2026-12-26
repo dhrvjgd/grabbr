@@ -144,7 +144,10 @@ describe("SystemEncoders", () => {
     );
 
     expect(result.encoders).toEqual([FFmpegEncoderEnum.CPU]);
-    expect(result.error).toBeTruthy();
+    // macOS skips vendor probing because VideoToolbox is probed via ffmpeg capabilities instead.
+    if (process.platform !== "darwin") {
+      expect(result.error).toBeTruthy();
+    }
 
     const encoders = await Effect.runPromise(
       SystemEncoders.use((svc) => svc.detectSupportedEncoders).pipe(Effect.provide(isolatedLayer)),

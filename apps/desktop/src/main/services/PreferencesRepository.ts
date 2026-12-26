@@ -41,23 +41,33 @@ const initDatabase = (targetPath: string): DatabaseSync => {
     mkdirSync(dirname(targetPath), { recursive: true });
   }
   const database = new DatabaseSync(targetPath);
-  database.exec("PRAGMA busy_timeout=5000");
-  database.exec("PRAGMA journal_mode=WAL");
-  database.exec("PRAGMA synchronous=NORMAL");
-  database.exec("PRAGMA wal_autocheckpoint=100");
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS preferences (
-      key   TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS schema_meta (
-      key   TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-  `);
-  // Verify DB readability immediately so corruption triggers backup-and-recreate recovery.
-  database.prepare("SELECT count(*) FROM preferences").get();
-  return database;
+  try {
+    database.exec("PRAGMA busy_timeout=5000");
+    database.exec("PRAGMA journal_mode=WAL");
+    database.exec("PRAGMA synchronous=NORMAL");
+    database.exec("PRAGMA wal_autocheckpoint=100");
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS preferences (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS schema_meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    // Verify DB readability immediately so corruption triggers backup-and-recreate recovery.
+    database.prepare("SELECT count(*) FROM preferences").get();
+    return database;
+  } catch (err) {
+    // Release the file handle before backupAndRecreateDatabase renames/deletes it (EBUSY on Windows).
+    try {
+      database.close();
+    } catch {
+      // Ignore close errors on corrupt handles.
+    }
+    throw err;
+  }
 };
 
 const backupAndRecreateDatabase = (dbPath: string, originalError: unknown): DatabaseSync => {

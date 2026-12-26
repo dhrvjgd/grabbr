@@ -47,7 +47,13 @@ describe("main & renderer helpers", () => {
     try {
       process.env["PATH"] = `${relDir}${process.platform === "win32" ? ";" : ":"}${dir}`;
       expect(findExecutable("grabbr-test-dir")).toBeNull();
-      expect(findExecutable("grabbr-test-tool")).toBe(realBin);
+      const foundTool = findExecutable("grabbr-test-tool");
+      if (process.platform === "win32") {
+        // Windows PATHEXT entries are typically uppercase (.EXE), while NTFS paths are case-insensitive.
+        expect(foundTool?.toLowerCase()).toBe(realBin.toLowerCase());
+      } else {
+        expect(foundTool).toBe(realBin);
+      }
       if (process.platform === "win32") {
         expect(findExecutable("shim.cmd")).toBeNull();
         expect(findExecutable("shim.bat")).toBeNull();

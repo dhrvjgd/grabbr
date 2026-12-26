@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import {
   FFmpegACodecEnum,
@@ -552,10 +552,12 @@ describe("yt-dlp argument builder", () => {
     const { buildHdrToSdrFilter, validateReencodeSettings } =
       await import("../src/main/lib/ytdlp-args.ts");
 
-    // Percent sign in output directory must be escaped for yt-dlp templates.
+    // Percent sign in output directory must be escaped for yt-dlp templates, and path joining must not rewrite "/" inside %(...{}/|)s.
     const pctPrefs = withByPath(DefaultPreferences, "base.filesystem.output", "/tmp/100% media");
     const pctArgs = buildDownloadArgs(url, pctPrefs, ffmpegPath);
-    expect(pctArgs[pctArgs.indexOf("--output") + 1]).toContain("/tmp/100%% media/");
+    const pctOutput = pctArgs[pctArgs.indexOf("--output") + 1] ?? "";
+    expect(pctOutput).toContain(`/tmp/100%% media${sep}`);
+    expect(pctOutput).toContain("%(playlist_title&{}/|)s");
 
     // Song (2024).mp4 must not strip "(2024)".
     const yearPath = join("/tmp/dl", "Song (2024).mp4");
@@ -698,10 +700,11 @@ describe("yt-dlp argument builder", () => {
     expect(withTempArgs).toContain("temp:/tmp/user-temp");
     expect(withTempArgs).not.toContain("temp:/tmp/downloads/.grabbr-tmp/job-3");
 
-    const existingPath = join("/tmp/dl", "100% Video.mp4");
+    const dlDir = join("/tmp", "dl");
+    const existingPath = join(dlDir, "100% Video.mp4");
     const copy = computeCopyOutputLocation(existingPath, (p) => p === existingPath);
     expect(copy).toEqual({
-      homeDir: "/tmp/dl",
+      homeDir: dlDir,
       relativeTemplate: "100%% Video (2).%(ext)s",
     });
     const copyArgs = buildDownloadArgs(url, withHomePrefs, ffmpegPath, {
@@ -709,7 +712,7 @@ describe("yt-dlp argument builder", () => {
       tempDir: "/tmp/dl/.grabbr-tmp/job-4",
       outputTemplate: copy.relativeTemplate,
     });
-    expect(copyArgs).toContain("home:/tmp/dl");
+    expect(copyArgs).toContain(`home:${dlDir}`);
     expect(copyArgs).not.toContain("home:/tmp/custom-home");
     expect(copyArgs).toContain("temp:/tmp/dl/.grabbr-tmp/job-4");
     expect(copyArgs[copyArgs.indexOf("--output") + 1]).toBe("100%% Video (2).%(ext)s");

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, sep } from "node:path";
 
 import type { DownloadOverrides } from "@grabbr/contracts/rpc";
 import {
@@ -447,9 +447,10 @@ export const buildBaseArgs = (
     if (options?.homeDir) {
       args.push("--paths", `home:${options.homeDir}`);
     }
+    const rawOutputDir = escapeYtdlpTemplate(filesystem.output);
     const outputTemplate =
       !options?.homeDir && filesystem.output
-        ? join(escapeYtdlpTemplate(filesystem.output), defaultOutputTemplate)
+        ? `${rawOutputDir}${/[\\/]$/.test(rawOutputDir) ? "" : sep}${defaultOutputTemplate}`
         : defaultOutputTemplate;
     args.push("--output", outputTemplate);
   }
