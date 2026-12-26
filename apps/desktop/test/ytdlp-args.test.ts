@@ -57,7 +57,7 @@ describe("yt-dlp argument builder", () => {
     );
     expect(args).toContain("--output");
     expect(args).toContain(
-      join("/tmp/downloads", "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s"),
+      `/tmp/downloads${sep}%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s`,
     );
     expect(args).not.toContain("--no-part");
     expect(args).toContain("--extract-audio");
@@ -725,7 +725,7 @@ describe("yt-dlp argument builder", () => {
     const flatPrefs = withByPath(basePrefs, "base.filesystem.playlistFolder", false);
     const flatArgs = buildDownloadArgs(url, flatPrefs, ffmpegPath);
     expect(flatArgs[flatArgs.indexOf("--output") + 1]).toBe(
-      join("/tmp/downloads", "%(playlist_index&{} - |)s%(title)s.%(ext)s"),
+      `/tmp/downloads${sep}%(playlist_index&{} - |)s%(title)s.%(ext)s`,
     );
 
     // Override never mutates saved preferences and clears conflicting --no-* flags.
