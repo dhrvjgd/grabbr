@@ -55,42 +55,62 @@ const browserProbe = (): PlatformProbe => ({
   getWebglRenderer: readBrowserWebglRenderer,
 });
 
-const isMobileDevice = (probe: PlatformProbe): boolean => {
-  if (probe.userAgentData && typeof probe.userAgentData.mobile === "boolean") {
-    if (probe.userAgentData.mobile) return true;
-  }
+const detectOS = ({ userAgent, userAgentData, maxTouchPoints }: PlatformProbe): DetectedOS => {
+  const hint = userAgentData?.platform;
+  if (userAgentData?.mobile || /^(Android|iOS|iPadOS)$/i.test(hint ?? "")) return "mobile";
 
   // iPadOS 13+ reports "Macintosh" in UA but has multi-touch capability.
-  if (/Macintosh/i.test(probe.userAgent) && probe.maxTouchPoints > 1) {
-    return true;
+  if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return "mobile";
+  if (/Android|iPhone|iPod|iPad|Mobile|BlackBerry|Opera Mini/i.test(userAgent)) {
+    return "mobile";
   }
 
-  return /Android|iPhone|iPod|iPad|Mobile|IEMobile|BlackBerry|Opera Mini/i.test(probe.userAgent);
+  // X11 alone also matches ChromeOS and BSD, which can't use the Linux installer.
+  const platform = hint || userAgent;
+  if (/macOS|Macintosh|Mac OS X/i.test(platform)) return "macos";
+  if (/Windows/i.test(platform)) return "windows";
+  if (/Linux/i.test(platform)) return "linux";
+  return "unknown";
 };
 
 const detectArchitecture = async (
   probe: PlatformProbe,
   os: PlatformOS,
-): Promise<{ readonly arch: PlatformArch; readonly confirmed: boolean }> => {
+): Promise<{ readonly arch: PlatformArch; readonly confirmed: boolean } | null> => {
   // Client hints first for every OS: Windows on ARM reports architecture
   // "arm" here, while its UA string still claims Win64/x64 (emulation).
   if (probe.userAgentData?.getHighEntropyValues) {
     try {
-      const { architecture } = await probe.userAgentData.getHighEntropyValues(["architecture"]);
+      const { architecture, bitness } = await probe.userAgentData.getHighEntropyValues([
+        "architecture",
+        "bitness",
+      ]);
+      if (bitness === "32") return null;
       if (architecture) {
-        const normalized = architecture.toLowerCase();
-        if (normalized.includes("arm")) {
+        if (/^(arm|arm64|aarch64)$/i.test(architecture)) {
           return { arch: "arm64", confirmed: true };
         }
-        if (normalized.includes("x86") || normalized.includes("amd64")) {
+        if (/^(x86|x86_64|x64|amd64)$/i.test(architecture)) {
           return { arch: "x64", confirmed: true };
         }
+        return null;
       }
     } catch {
       // Ignore Client Hints rejection and fall through to WebGL/UA heuristics.
     }
   }
 
+  if (/arm64|aarch64/i.test(probe.userAgent)) {
+    return { arch: "arm64", confirmed: true };
+  }
+  if (/x86_64|x86-64|win64|wow64|x64|amd64/i.test(probe.userAgent)) {
+    return { arch: "x64", confirmed: true };
+  }
+  if (/\b(armv\d\w*|i[3-6]86|x86|riscv\w*|ppc\w*|s390x)\b/i.test(probe.userAgent)) {
+    return null;
+  }
+
+  // "Intel Mac OS X" is also reported on Apple Silicon.
   if (os === "macos") {
     const renderer = probe.getWebglRenderer?.() ?? null;
     if (renderer) {
@@ -103,14 +123,6 @@ const detectArchitecture = async (
     }
   }
 
-  if (/arm64|aarch64|armv[6789]/i.test(probe.userAgent)) {
-    return { arch: "arm64", confirmed: true };
-  }
-
-  if (/x86_64|x86-64|win64|wow64|x64|amd64/i.test(probe.userAgent)) {
-    return { arch: "x64", confirmed: true };
-  }
-
   // Modern Macs default to Apple Silicon; standard Linux desktops default to x64.
   return { arch: os === "macos" ? "arm64" : "x64", confirmed: false };
 };
@@ -118,43 +130,14 @@ const detectArchitecture = async (
 export const detectPlatform = async (
   probe: PlatformProbe = browserProbe(),
 ): Promise<PlatformDetectionResult> => {
-  if (isMobileDevice(probe)) {
-    return {
-      os: "mobile",
-      arch: "unknown",
-      archConfirmed: false,
-      isMobile: true,
-      build: null,
-    };
-  }
-
-  const hintPlatform = probe.userAgentData?.platform?.toLowerCase() ?? "";
-  let os: PlatformOS | null = null;
-
-  if (hintPlatform.includes("mac") || /Macintosh|Mac OS X/i.test(probe.userAgent)) {
-    os = "macos";
-  } else if (hintPlatform.includes("win") || /Windows/i.test(probe.userAgent)) {
-    os = "windows";
-  } else if (hintPlatform.includes("linux") || /Linux|X11/i.test(probe.userAgent)) {
-    os = "linux";
-  }
-
-  if (!os) {
-    return {
-      os: "unknown",
-      arch: "unknown",
-      archConfirmed: false,
-      isMobile: false,
-      build: null,
-    };
-  }
-
-  const { arch, confirmed } = await detectArchitecture(probe, os);
+  const os = detectOS(probe);
+  const desktop = os !== "mobile" && os !== "unknown";
+  const cpu = desktop ? await detectArchitecture(probe, os) : null;
   return {
     os,
-    arch,
-    archConfirmed: confirmed,
-    isMobile: false,
-    build: findBuild(os, arch),
+    arch: cpu?.arch ?? "unknown",
+    archConfirmed: cpu?.confirmed ?? false,
+    isMobile: os === "mobile",
+    build: desktop && cpu ? findBuild(os, cpu.arch) : null,
   };
 };

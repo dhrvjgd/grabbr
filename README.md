@@ -12,10 +12,10 @@ Desktop media downloader built on Electron, `yt-dlp`, and `FFmpeg`.
 - Video defaults to best quality in `MP4` with thumbnail, chapter, subtitle, and metadata embedding, and supports resolutions from `144p` to `8K` in `MP4`, `MKV`, or `WEBM`.
 - Stream sorting handles video codec (`AV1`, `VP9.2`, `VP9`, `H265`, `H264`), audio codec (`Opus`, `AAC`, `FLAC`, `MP3`), dynamic range (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`), max FPS, smaller file size, and custom priority order.
 - Re-encoding in Video settings shows live conversion progress. Choose an encoder (`CPU`, `NVIDIA`, `AMD`, `Intel`, `Apple` VideoToolbox, or `VAAPI`), video codec (including `AV1` where supported), audio codec, and quality tier. `Keep HDR` preserves HDR when present; turning it off tone-maps HDR to SDR using `zscale` while leaving SDR video unchanged.
-- Experimental options include YouTube `player_client` selection, network proxy, speed limit, concurrent fragments, cookies from browser, session-only `cookies.txt` held in memory rather than SQLite, custom `yt-dlp` arguments (with `--exec` and credential warnings), and a live command preview.
+- Experimental options include YouTube `player_client` selection, network proxy, speed limit, concurrent fragments, cookies from browser, session-only `cookies.txt` held in memory rather than SQLite, and a live command preview.
 - Duplicate output files follow `Skip`, `Keep Both`, or `Replace`. Restarting the app restores the queue and marks interrupted downloads as failed so Retry resumes from `.part` files.
 - Grabbr checks connectivity before starting downloads and shows online/offline notifications without hard-blocking local or proxy-routed URLs.
-- Errors show plain messages by default. Custom Args mode shows raw `yt-dlp` output.
+- Common `yt-dlp` errors include plain-language explanations and suggested fixes.
 - General settings cover light, dark, and system themes, ask-each-time or fixed output folders, download history limits, and preference reset with confirmation.
 - First-run setup downloads and verifies `FFmpeg`, `ffprobe`, and `yt-dlp` with live progress into the folder shared with PostKit (`~/.local/bin` on Linux and macOS, or `%LOCALAPPDATA%\ffmpeg\bin` on Windows), or lets you pick another folder or existing `FFmpeg` binary.
 - `yt-dlp` checks for updates 5 seconds after launch and every 24 hours when idle. Updates settings also check for app updates and show whether the installed `FFmpeg` build supports `zscale` HDR tone mapping. Grabbr locks new downloads during binary updates and locks updates while downloads run.
@@ -76,9 +76,9 @@ Packaging commands live in `apps/desktop/package.json`: `build:unpack`, `build:l
 
 ## Releases
 
-Pull requests, pushes to `main`, and manual dispatches trigger [ci.yml](.github/workflows/ci.yml). It typechecks, lints, runs the full test suite on Linux and macOS plus the cross-platform subset on Windows, builds the web app on `ubuntu-latest`, and builds Electron installers across all five matrix targets (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-26`, `macos-26-intel`, and `windows-latest`) with 7-day artifact retention.
+Pull requests and manual runs trigger [ci.yml](.github/workflows/ci.yml). A push to `main` alone does not repeat the matrix. Lint, web and shared package type checks, and the web build run once on `ubuntu-latest`. Desktop packaging typechecks the app on each of the five targets. Linux and macOS run the full test suite, and Windows runs the cross-platform subset. CI keeps installers for seven days.
 
-Pushing a tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml). It runs typechecks, lint, tests, and platform builds, then merges and verifies update manifests (including SHA-512 digests, expected tag version, blockmaps, Linux `.deb` packages, and a generated `SHA256SUMS.txt`) before creating a draft GitHub Release with generated release notes. Publishing a stable release triggers [aur.yml](.github/workflows/aur.yml) to update `grabbr-bin` on the AUR.
+Pushing a tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml). It runs typechecks, lint, tests, and platform builds, then merges and verifies update manifests (including SHA-512 digests, expected tag version, blockmaps, Linux `.deb` packages, and a generated `SHA256SUMS.txt`) before creating a draft GitHub Release with generated release notes.
 
 Grabbr does not code-sign or notarize release artifacts, so macOS Gatekeeper and Windows SmartScreen warn on first launch. The website deploys through Cloudflare on pushes to `main`, or manually via `bunx wrangler deploy` from `apps/web`.
 
@@ -86,7 +86,7 @@ Setup fetches macOS `FFmpeg` and `ffprobe` from `evermeet.cx`, which publishes x
 
 ## License
 
-Grabbr is released under the terms in [LICENSE](LICENSE). The Arch Linux AUR package in `packaging/aur/grabbr-bin/PKGBUILD` installs the prebuilt `.deb` artifact with `LICENSE` included alongside Electron and Chromium license notices.
+Grabbr is released under the terms in [LICENSE](LICENSE).
 
 ## Disclaimer
 

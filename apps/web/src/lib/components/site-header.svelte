@@ -1,100 +1,145 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import GithubIcon from "@hugeicons/core-free-icons/GithubIcon";
+  import ArrowLeft02Icon from "@hugeicons/core-free-icons/ArrowLeft02Icon";
+  import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
   import Moon02Icon from "@hugeicons/core-free-icons/Moon02Icon";
   import Sun02Icon from "@hugeicons/core-free-icons/Sun02Icon";
-  import { mode, setMode } from "mode-watcher";
-  import { flushSync } from "svelte";
 
-  import grabbrIcon from "#lib/assets/grabbr-icon.png";
-  import Icon from "#lib/components/icon.svelte";
-  import { Button } from "#lib/components/ui/button/index.js";
+  import appIcon from "#lib/assets/grabbr-icon.png";
   import { REPO_URL } from "#lib/releases.js";
 
-  const pathname = $derived(page.url.pathname);
-  const isDownload = $derived(pathname === "/download" || pathname.startsWith("/download/"));
+  import Icon from "./icon.svelte";
 
-  // Circle-reveal theme toggle: the new theme expands as a clip-path circle
-  // from the click point (1600ms ease-out). Falls back to an instant swap
-  // without View Transitions or with reduced motion.
-  const toggleTheme = (event: MouseEvent): void => {
-    const next = mode.current === "light" ? "dark" : "light";
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduceMotion || !document.startViewTransition) {
-      setMode(next);
-      return;
+  const isDownload = $derived(page.route.id === "/download");
+
+  function toggleTheme() {
+    const dark = document.documentElement.classList.toggle("dark");
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", dark ? "#1a1917" : "#f8f6ef");
+    try {
+      localStorage.setItem("mode-watcher-mode", dark ? "dark" : "light");
+    } catch {
+      // The switch still works for this visit if storage is unavailable.
     }
-    const x = event.clientX;
-    const y = event.clientY;
-    const transition = document.startViewTransition(() => {
-      flushSync(() => setMode(next));
-    });
-    transition.ready
-      .then(() => {
-        const radius = Math.hypot(
-          Math.max(x, window.innerWidth - x),
-          Math.max(y, window.innerHeight - y),
-        );
-        document.documentElement.animate(
-          {
-            clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`],
-          },
-          {
-            duration: 1600,
-            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            pseudoElement: "::view-transition-new(root)",
-          },
-        );
-      })
-      .catch(() => {
-        // Transition was interrupted; the theme already swapped.
-      });
-  };
+  }
 </script>
 
-<header class="border-border bg-background/85 sticky top-0 z-40 border-b backdrop-blur-md">
-  <div class="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-5 sm:px-10">
-    <a
-      href={resolve("/")}
-      class="inline-flex items-center gap-2.5 transition-opacity hover:opacity-75"
-    >
-      <img src={grabbrIcon} alt="" width="28" height="28" class="size-7 rounded-sm" />
-      <span class="font-mono text-[15px] font-bold tracking-tight uppercase">
-        Grabbr<span class="sr-only">&nbsp;home</span>
-      </span>
+<header class="wrap">
+  <a href={resolve("/")} class="wordmark" aria-label="Grabbr home">
+    <img src={appIcon} alt="" width="42" height="42" />
+    Grabbr
+  </a>
+
+  <nav class="flex items-center" aria-label="Main">
+    <a class="text-link anchor" href="{resolve('/')}#features">Features</a>
+    <a class="text-link anchor" href="{resolve('/')}#faq">FAQ</a>
+    <a class="text-link repo" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+      GitHub <Icon icon={ArrowUpRight01Icon} size={21} class="-mr-1" />
     </a>
-
-    <div class="flex items-center gap-1.5">
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={mode.current === "light" ? "Switch to dark theme" : "Switch to light theme"}
-        onclick={toggleTheme}
-        class="text-muted-foreground hover:text-foreground"
-      >
-        {#if mode.current === "light"}
-          <Icon icon={Moon02Icon} />
-        {:else}
-          <Icon icon={Sun02Icon} />
-        {/if}
-      </Button>
-
-      <Button
-        href={REPO_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Grabbr on GitHub"
-        class="text-muted-foreground hover:text-foreground"
-      >
-        <Icon icon={GithubIcon} />
-      </Button>
-
-      {#if !isDownload}
-        <Button href={resolve("/download")} variant="brand" size="sm" class="ml-2">Download</Button>
-      {/if}
-    </div>
-  </div>
+    <button type="button" class="theme" onclick={toggleTheme}>
+      <span class="dark:hidden">
+        <Icon icon={Moon02Icon} size={20} />
+        <span class="sr-only">Switch to dark theme</span>
+      </span>
+      <span class="hidden dark:block">
+        <Icon icon={Sun02Icon} size={21} />
+        <span class="sr-only">Switch to light theme</span>
+      </span>
+    </button>
+    {#if isDownload}
+      <a class="action" href={resolve("/")}>
+        <Icon icon={ArrowLeft02Icon} size={18} /> Home
+      </a>
+    {:else}
+      <a class="action" href={resolve("/download")}>Download</a>
+    {/if}
+  </nav>
 </header>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-block: 1.5rem;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    font-weight: 810;
+    font-size: 2.05rem;
+    letter-spacing: -0.055em;
+    line-height: 1;
+  }
+
+  nav {
+    font-size: 0.96rem;
+    gap: clamp(1rem, 2.6vw, 2.6rem);
+  }
+
+  .theme {
+    display: grid;
+    place-items: center;
+    width: 2.625rem;
+    height: 2.625rem;
+    border-radius: 100%;
+    margin-inline: -0.5rem -1rem;
+    transition: background-color 140ms ease;
+  }
+
+  .action {
+    min-height: 2.625rem;
+    padding: 0.6rem 1.35rem;
+    font-size: 0.95rem;
+    gap: 0.5rem;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .theme:hover {
+      background: var(--soft);
+    }
+  }
+
+  @media (max-width: 48rem) {
+    header {
+      padding-block: 1rem;
+    }
+    .wordmark {
+      font-size: 1.65rem;
+    }
+    .wordmark img {
+      width: 2.15rem;
+    }
+    .action {
+      font-size: 0.875rem;
+      min-height: 2.5rem;
+      padding-inline: 1rem;
+    }
+    .theme {
+      margin: 0;
+    }
+    nav {
+      gap: 0.75rem;
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .anchor {
+      display: none;
+    }
+  }
+
+  @media (max-width: 32rem) {
+    .repo {
+      display: none;
+    }
+    nav {
+      gap: 0.35rem;
+    }
+  }
+</style>

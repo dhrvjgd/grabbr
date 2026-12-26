@@ -306,7 +306,7 @@ describe("yt-dlp argument builder", () => {
       }),
     ).toBe("lang,vcodec:vp9");
 
-    let defaultCustomPrefs = withByPath(DefaultPreferences, "type", "video");
+    const defaultCustomPrefs = withByPath(DefaultPreferences, "type", "video");
     expect(buildDownloadArgs(url, defaultCustomPrefs, ffmpegPath)).not.toContain("--format-sort");
 
     const acodecOnlyPrefs = withByPath(
@@ -377,21 +377,7 @@ describe("yt-dlp argument builder", () => {
     expect(watchArgs).toContain("--no-playlist");
   });
 
-  test("custom yt-dlp args replace all Grabbr preferences while preserving telemetry and overrides", () => {
-    let customPrefs = withByPath(DefaultPreferences, "type", "video");
-    customPrefs = withByPath(customPrefs, "video.custom.videoFormat.formatSort.enabled", true);
-    customPrefs = withByPath(
-      customPrefs,
-      "video.custom.postProcessing.postProcessorArgs.enabled",
-      true,
-    );
-    customPrefs = withByPath(customPrefs, "base.filesystem.output", "/tmp/grabbr-out");
-    customPrefs = withByPath(customPrefs, "base.filesystem.cookies", "/tmp/cookies.txt");
-    customPrefs = withByPath(
-      customPrefs,
-      "base.extractor.playerClient",
-      PlayerClientEnum.TV_SIMPLY,
-    );
+  test("formats NVENC copy and HEVC output, including lossless encoding", () => {
     const nvencCopy = buildPostProcessorArgs(
       {
         ...DefaultPreferences.video.custom.postProcessing.postProcessorArgs,
@@ -467,7 +453,7 @@ describe("yt-dlp argument builder", () => {
     );
   });
 
-  test("adds --no-quiet unless suppressed in custom args and applies --force-overwrites on overwrite", () => {
+  test("adds --no-quiet and applies --force-overwrites on overwrite", () => {
     const defaultArgs = buildDownloadArgs(url, DefaultPreferences, ffmpegPath);
     expect(defaultArgs).toContain("--no-quiet");
     expect(defaultArgs).toContain("--no-overwrites");

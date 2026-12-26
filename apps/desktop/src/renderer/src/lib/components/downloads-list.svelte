@@ -206,7 +206,7 @@
         ...(item.playlistItems ? { playlistItems: item.playlistItems } : {}),
         ...(item.overrides ? { overrides: item.overrides } : {}),
       });
-      downloads.applyRetry(item.id, newId, {
+      downloads.applyRetry(item, newId, {
         mediaType,
         summary,
         ...(mode === "replace" && item.filePath ? { dedupeFilePath: item.filePath } : {}),

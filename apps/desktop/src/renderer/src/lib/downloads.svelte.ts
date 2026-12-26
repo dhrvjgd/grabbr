@@ -575,11 +575,12 @@ class DownloadsState {
   }
 
   applyRetry(
-    oldId: string,
+    original: DownloadItem,
     newId: string,
     meta: { mediaType: MediaType; summary: string; dedupeFilePath?: string },
   ): void {
     if (this.wasRecentlyPruned(newId)) return;
+    const oldId = original.id;
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter(
       (itemId) => itemId !== oldId && itemId !== newId,
     );
@@ -597,52 +598,35 @@ class DownloadsState {
           ),
       );
     }
-    const oldItem = this.find(oldId);
+    // An early result can evict the original from history before the RPC returns.
+    // Keep the result's live state and recover the request from the caller.
     const arrivedItem = this.find(newId);
+    const retry: DownloadItem = {
+      ...(arrivedItem ?? {
+        id: newId,
+        status:
+          this.activeCountExcluding(newId) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
+            ? "waiting"
+            : "downloading",
+        downloadedBytes: 0,
+        vertical: false,
+      }),
+      url: original.url,
+      title: arrivedItem?.title || original.url,
+      source: original.source,
+      mediaType: meta.mediaType,
+      summary: meta.summary,
+      isPlaylist: arrivedItem?.isPlaylist ?? original.isPlaylist,
+      playlistItems: original.playlistItems,
+      overrides: original.overrides,
+    };
 
-    if (arrivedItem && oldItem && arrivedItem !== oldItem) {
-      arrivedItem.url = oldItem.url;
-      arrivedItem.source = oldItem.source;
-      arrivedItem.mediaType = meta.mediaType;
-      arrivedItem.summary = meta.summary;
-      arrivedItem.playlistItems = oldItem.playlistItems;
-      arrivedItem.overrides = oldItem.overrides;
-      if (arrivedItem.title === "" || arrivedItem.title === arrivedItem.url) {
-        arrivedItem.title = oldItem.url;
-      }
-      this.items = this.items
-        .filter((item) => item !== arrivedItem)
-        .map((item) => (item === oldItem ? arrivedItem : item));
-      this.persist();
-      return;
+    if (arrivedItem && this.find(oldId)) {
+      this.items = this.items.filter((item) => item.id !== newId);
     }
-
-    const target = oldItem ?? arrivedItem;
-    if (!target) return;
-
-    target.id = newId;
-    target.mediaType = meta.mediaType;
-    target.summary = meta.summary;
-    target.status =
-      this.activeCountExcluding(newId) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
-        ? "waiting"
-        : "downloading";
-    target.downloadedBytes = 0;
-    target.speed = undefined;
-    target.eta = undefined;
-    target.stage = undefined;
-    target.stagePercent = undefined;
-    target.stageSince = undefined;
-    target.error = undefined;
-    target.filePath = undefined;
-    target.thumbnail = undefined;
-    target.duration = undefined;
-    target.totalBytes = undefined;
-    target.completedAt = undefined;
-    target.playlistIndex = undefined;
-    target.playlistCount = undefined;
-    target.vertical = false;
-    target.title = target.url;
+    const index = this.items.findIndex((item) => item.id === oldId || item.id === newId);
+    if (index === -1) this.items.push(retry);
+    else this.items[index] = retry;
     this.persist();
   }
 

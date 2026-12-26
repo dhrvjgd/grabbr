@@ -153,16 +153,15 @@ describe("downloads state", () => {
   });
 
   it("preserves overrides and playlistItems when applyRetry merges an early error", () => {
-    downloads.add(
-      makeItem({
-        id: "old-id",
-        status: "failed",
-        playlistItems: "1,3",
-        overrides: { type: "video", clipStart: "00:10", clipEnd: "00:20" },
-      }),
-    );
+    const original = makeItem({
+      id: "old-id",
+      status: "failed",
+      playlistItems: "1,3",
+      overrides: { type: "video", clipStart: "00:10", clipEnd: "00:20" },
+    });
+    downloads.add(original);
     downloads.applyError({ id: "new-id", name: "Error", msg: "boom" });
-    downloads.applyRetry("old-id", "new-id", {
+    downloads.applyRetry(original, "new-id", {
       mediaType: "video",
       summary: "Best MP4 · 00:10-00:20",
     });
@@ -186,11 +185,56 @@ describe("downloads state", () => {
     expect(downloads.items).toHaveLength(0);
   });
 
+  it("retains an early retry failure when the history limit evicts the original row", () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    const original = makeItem({
+      id: "failed-original",
+      status: "failed",
+      completedAt: 1,
+      playlistItems: "1,3",
+      overrides: { type: "video" },
+    });
+    downloads.add(original);
+    downloads.applyError({ id: "failed-retry", name: "Source unavailable", msg: "Offline" });
+    expect(downloads.items.map((item) => item.id)).toEqual(["failed-retry"]);
+
+    downloads.applyRetry(original, "failed-retry", { mediaType: "video", summary: "Best MP4" });
+
+    expect(downloads.activeCount).toBe(0);
+    expect(downloads.items).toHaveLength(1);
+    expect(downloads.items[0]).toMatchObject({
+      id: "failed-retry",
+      status: "failed",
+      title: "Source unavailable",
+      error: "Offline",
+      url: original.url,
+      source: original.source,
+      playlistItems: "1,3",
+      overrides: original.overrides,
+    });
+  });
+
+  it("tracks the new download when another job prunes the pending retry", () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    downloads.add(makeItem({ id: "old-retry", status: "failed", completedAt: 1 }));
+    const original = downloads.items[0]!;
+    downloads.applyComplete({ id: "other", name: "Finished", filePath: "/tmp/other.mp3" });
+    expect(downloads.items.map((item) => item.id)).toEqual(["other"]);
+
+    downloads.applyRetry(original, "pending-retry", { mediaType: "audio", summary: "MP3" });
+
+    expect(downloads.items[1]).toMatchObject({
+      id: "pending-retry",
+      status: "downloading",
+      url: original.url,
+    });
+  });
+
   it("retries by swapping in the new id and clearing transient state", () => {
     downloads.add(
       makeItem({ status: "failed", downloadedBytes: 500, error: "boom", thumbnail: "t.png" }),
     );
-    downloads.applyRetry("id-1", "id-2", { mediaType: "video", summary: "4K MP4" });
+    downloads.applyRetry(downloads.items[0]!, "id-2", { mediaType: "video", summary: "4K MP4" });
 
     const item = downloads.items[0];
     expect(item?.id).toBe("id-2");
@@ -206,7 +250,7 @@ describe("downloads state", () => {
     downloads.add(makeItem({ id: "id-old", status: "failed", error: "boom" }));
     downloads.add(makeItem({ id: "id-after", status: "done" }));
 
-    downloads.applyRetry("id-old", "id-new", { mediaType: "video", summary: "4K MP4" });
+    downloads.applyRetry(downloads.items[1]!, "id-new", { mediaType: "video", summary: "4K MP4" });
 
     expect(downloads.items.map((item) => item.id)).toEqual(["id-new", "id-after"]);
     expect(downloads.items[0]?.url).toBe("https://www.youtube.com/watch?v=abc");
@@ -265,7 +309,7 @@ describe("downloads state", () => {
     downloads.items.splice(0, downloads.items.length);
     downloads.add(makeItem({ id: "d1", status: "done", filePath: "/tmp/Video.MP4" }));
     downloads.add(makeItem({ id: "d2", status: "exists", filePath: "/tmp/video.mp4" }));
-    downloads.applyRetry("d2", "d3", {
+    downloads.applyRetry(downloads.items[1]!, "d3", {
       mediaType: "video",
       summary: "Best",
       dedupeFilePath: "/tmp/video.mp4",
@@ -398,7 +442,7 @@ describe("session persistence", () => {
       filePath: "/tmp/dl/Sample_Video.mp4",
       url: "https://www.youtube.com/watch?v=abc123",
     });
-    downloads.applyRetry("dup-2", "dup-3", {
+    downloads.applyRetry(downloads.items[1]!, "dup-3", {
       mediaType: "video",
       summary: "720p MP4",
       dedupeFilePath: "/tmp/dl/Sample_Video.mp4",

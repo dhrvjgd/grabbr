@@ -309,11 +309,7 @@ const formatUnexpectedError = (cause: Cause.Cause<unknown>): string => {
   return pretty && pretty.length > 0 ? pretty : "Something went wrong";
 };
 
-/**
- * Maps raw yt-dlp stderr to a short, human-readable message. Applied to
- * every failure except Custom Args mode, where the user asked for raw
- * yt-dlp output and gets it verbatim.
- */
+/** Maps raw yt-dlp stderr to a short, human-readable message. */
 export const friendlyDownloadError = (raw: string): string => {
   const msg = raw.trim();
   if (!msg) return "Something went wrong";

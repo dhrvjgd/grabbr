@@ -10,7 +10,7 @@
     "catalog": {
       "@fontsource-variable/geist": "^6.0.0",
       "@fontsource-variable/geist-mono": "^6.0.0",
-      "@fontsource-variable/instrument-sans": "^6.0.0",
+      "@fontsource-variable/inter": "^6.0.0",
       "@hugeicons/core-free-icons": "^4.5.1",
       "@hugeicons/svelte": "^1.1.6",
       "@sveltejs/vite-plugin-svelte": "^7.4.0",
@@ -39,7 +39,7 @@
     "build:web": "bun run -F @grabbr/web build",
     "dev": "bun run -F @grabbr/desktop dev",
     "dev:web": "bun run -F @grabbr/web dev",
-    "lint": "bun lint --no-script apps packages",
+    "lint": "bun lint --no-script apps packages .github/scripts",
     "format": "bun fmt",
     "check-types": "bun run -F '*' --if-present check-types",
     "test": "bun run -F '*' --if-present test",

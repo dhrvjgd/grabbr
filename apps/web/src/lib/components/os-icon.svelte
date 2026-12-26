@@ -1,34 +1,33 @@
 <script lang="ts">
-  import AppleIcon from "@hugeicons/core-free-icons/AppleIcon";
-  import ComputerTerminal01Icon from "@hugeicons/core-free-icons/ComputerTerminal01Icon";
-  import SmartPhone01Icon from "@hugeicons/core-free-icons/SmartPhone01Icon";
-  import WindowsNewIcon from "@hugeicons/core-free-icons/WindowsNewIcon";
+  import apple from "simple-icons/icons/apple.svg?inline";
+  import linux from "simple-icons/icons/linux.svg?inline";
 
-  import Icon from "#lib/components/icon.svelte";
-  import type { DetectedOS } from "#lib/platform.js";
+  import type { PlatformOS } from "#lib/releases.js";
 
-  let {
-    os,
-    class: className = "size-5",
-  }: {
-    os: DetectedOS;
-    class?: string;
-  } = $props();
-
-  const icon = $derived.by(() => {
-    switch (os) {
-      case "macos":
-        return AppleIcon;
-      case "windows":
-        return WindowsNewIcon;
-      case "linux":
-        return ComputerTerminal01Icon;
-      case "mobile":
-        return SmartPhone01Icon;
-      default:
-        return ComputerTerminal01Icon;
-    }
-  });
+  let { os, size = 21 }: { os: PlatformOS; size?: number } = $props();
 </script>
 
-<Icon {icon} class={className} />
+{#if os === "windows"}
+  <svg aria-hidden="true" width={size} height={size} fill="currentColor" viewBox="0 0 24 24">
+    <path
+      d="M1 1h10.25v10.25H1zm11.75 0H23v10.25H12.75zM1 12.75h10.25V23H1zm11.75 0H23V23H12.75z"
+    />
+  </svg>
+{:else}
+  <span
+    aria-hidden="true"
+    style:width="{size}px"
+    style:height="{size}px"
+    style:mask-image={'url("' + (os === "macos" ? apple : linux) + '")'}
+  ></span>
+{/if}
+
+<style>
+  span {
+    display: block;
+    background: currentColor;
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    mask-position: center;
+  }
+</style>

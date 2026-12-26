@@ -19,8 +19,7 @@
     "clean": "rm -rf .svelte-kit build"
   },
   "devDependencies": {
-    "@fontsource-variable/geist-mono": "catalog:",
-    "@fontsource-variable/instrument-sans": "catalog:",
+    "@fontsource-variable/inter": "catalog:",
     "@hugeicons/core-free-icons": "catalog:",
     "@sveltejs/adapter-static": "^4.0.2",
     "@sveltejs/enhanced-img": "^1.0.2",
@@ -28,11 +27,9 @@
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@types/bun": "catalog:",
-    "cn": "catalog:",
-    "mode-watcher": "catalog:",
+    "simple-icons": "^16.41.0",
     "svelte": "catalog:",
     "svelte-check": "catalog:",
-    "tailwind-variants": "catalog:",
     "tailwindcss": "catalog:",
     "typescript": "catalog:typescript6",
     "vite": "catalog:"

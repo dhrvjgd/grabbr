@@ -1,26 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import {
   mergeMacUpdateManifests,
   prepareReleaseAssets,
 } from "../../../.github/scripts/prepare-release-assets.ts";
 
-const makeTempDir = (): string => mkdtempSync(join(tmpdir(), "grabbr-release-assets-"));
-
-const sha512 = (content: string): string => createHash("sha512").update(content).digest("base64");
-const sha256 = (content: string): string => createHash("sha256").update(content).digest("hex");
-
-const writeArtifact = (root: string, group: string, name: string, content: string): void => {
-  const dir = join(root, group);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, name), content, "utf8");
+const makeTempDir = (): string => {
+  const temp = Bun.env.TMPDIR || Bun.env.TEMP || Bun.env.TMP || "/tmp";
+  return Bun.fileURLToPath(Bun.pathToFileURL(`${temp}/grabbr release-${crypto.randomUUID()}`));
 };
 
-const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
+const sha512 = (content: string): string => Bun.SHA512.hash(content, "base64");
+const sha256 = (content: string): string => Bun.SHA256.hash(content, "hex");
+
+const writeArtifact = (root: string, group: string, name: string, content: string) =>
+  Bun.write(`${root}/${group}/${name}`, content);
+
+const writeFullReleaseSet = async (input: string, version = "0.6.0"): Promise<void> => {
   const armZip = "arm-zip";
   const armDmg = "arm-dmg!!";
   const x64Zip = "x64-zip!";
@@ -29,11 +25,11 @@ const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
   const armImg = "armimg";
   const winExe = "winexe";
 
-  writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.zip`, armZip);
-  writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.zip.blockmap`, "bm");
-  writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.dmg`, armDmg);
-  writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.dmg.blockmap`, "bm");
-  writeArtifact(
+  await writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.zip`, armZip);
+  await writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.zip.blockmap`, "bm");
+  await writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.dmg`, armDmg);
+  await writeArtifact(input, "grabbr-macos-26", `Grabbr-${version}-mac-arm64.dmg.blockmap`, "bm");
+  await writeArtifact(
     input,
     "grabbr-macos-26",
     "latest-mac.yml",
@@ -52,11 +48,21 @@ const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
     ].join("\n"),
   );
 
-  writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.zip`, x64Zip);
-  writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.zip.blockmap`, "bm");
-  writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.dmg`, x64Dmg);
-  writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.dmg.blockmap`, "bm");
-  writeArtifact(
+  await writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.zip`, x64Zip);
+  await writeArtifact(
+    input,
+    "grabbr-macos-26-intel",
+    `Grabbr-${version}-mac-x64.zip.blockmap`,
+    "bm",
+  );
+  await writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.dmg`, x64Dmg);
+  await writeArtifact(
+    input,
+    "grabbr-macos-26-intel",
+    `Grabbr-${version}-mac-x64.dmg.blockmap`,
+    "bm",
+  );
+  await writeArtifact(
     input,
     "grabbr-macos-26-intel",
     "latest-mac.yml",
@@ -75,9 +81,19 @@ const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
     ].join("\n"),
   );
 
-  writeArtifact(input, "grabbr-ubuntu-latest", `Grabbr-${version}-linux-x86_64.AppImage`, appImg);
-  writeArtifact(input, "grabbr-ubuntu-latest", `Grabbr-${version}-linux-amd64.deb`, "amd64-deb");
-  writeArtifact(
+  await writeArtifact(
+    input,
+    "grabbr-ubuntu-latest",
+    `Grabbr-${version}-linux-x86_64.AppImage`,
+    appImg,
+  );
+  await writeArtifact(
+    input,
+    "grabbr-ubuntu-latest",
+    `Grabbr-${version}-linux-amd64.deb`,
+    "amd64-deb",
+  );
+  await writeArtifact(
     input,
     "grabbr-ubuntu-latest",
     "latest-linux.yml",
@@ -92,9 +108,19 @@ const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
     ].join("\n"),
   );
 
-  writeArtifact(input, "grabbr-ubuntu-24.04-arm", `Grabbr-${version}-linux-arm64.AppImage`, armImg);
-  writeArtifact(input, "grabbr-ubuntu-24.04-arm", `Grabbr-${version}-linux-arm64.deb`, "arm64-deb");
-  writeArtifact(
+  await writeArtifact(
+    input,
+    "grabbr-ubuntu-24.04-arm",
+    `Grabbr-${version}-linux-arm64.AppImage`,
+    armImg,
+  );
+  await writeArtifact(
+    input,
+    "grabbr-ubuntu-24.04-arm",
+    `Grabbr-${version}-linux-arm64.deb`,
+    "arm64-deb",
+  );
+  await writeArtifact(
     input,
     "grabbr-ubuntu-24.04-arm",
     "latest-linux-arm64.yml",
@@ -109,14 +135,19 @@ const writeFullReleaseSet = (input: string, version = "0.6.0"): void => {
     ].join("\n"),
   );
 
-  writeArtifact(input, "grabbr-windows-latest", `Grabbr-${version}-win-x64-setup.exe`, winExe);
-  writeArtifact(
+  await writeArtifact(
+    input,
+    "grabbr-windows-latest",
+    `Grabbr-${version}-win-x64-setup.exe`,
+    winExe,
+  );
+  await writeArtifact(
     input,
     "grabbr-windows-latest",
     `Grabbr-${version}-win-x64-setup.exe.blockmap`,
     "bm",
   );
-  writeArtifact(
+  await writeArtifact(
     input,
     "grabbr-windows-latest",
     "latest.yml",
@@ -181,16 +212,16 @@ describe("prepare-release-assets", () => {
     ).toThrow("Invalid releaseDate");
   });
 
-  test("prepares release-dist, verifies SHA-512/size/blockmaps/debs, and writes SHA256SUMS.txt", () => {
+  test("prepares release-dist, verifies SHA-512/size/blockmaps/debs, and writes SHA256SUMS.txt", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
-      writeFullReleaseSet(input, "0.6.0");
+      const input = `${root}/in`;
+      const output = `${root}/out`;
+      await writeFullReleaseSet(input, "0.6.0");
 
-      prepareReleaseAssets(input, output, { expectedVersion: "0.6.0" });
+      await prepareReleaseAssets(input, output, { expectedVersion: "0.6.0" });
 
-      const mergedYaml = readFileSync(join(output, "latest-mac.yml"), "utf8");
+      const mergedYaml = await Bun.file(`${output}/latest-mac.yml`).text();
       const parsed = Bun.YAML.parse(mergedYaml) as {
         version: string;
         path: string;
@@ -205,77 +236,166 @@ describe("prepare-release-assets", () => {
         "Grabbr-0.6.0-mac-x64.dmg",
       ]);
 
-      const sums = readFileSync(join(output, "SHA256SUMS.txt"), "utf8");
+      const sums = await Bun.file(`${output}/SHA256SUMS.txt`).text();
       expect(sums).toContain(`${sha256("amd64-deb")}  Grabbr-0.6.0-linux-amd64.deb`);
       expect(sums).toContain(`${sha256("arm64-deb")}  Grabbr-0.6.0-linux-arm64.deb`);
       expect(sums).not.toContain("SHA256SUMS.txt");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when SHA-512 digest does not match artifact bytes", () => {
+  test("refuses to clear the input directory, its ancestors, or its build folders", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
-      writeFullReleaseSet(input, "0.6.0");
-      writeArtifact(input, "grabbr-windows-latest", "Grabbr-0.6.0-win-x64-setup.exe", "tamper");
-
-      expect(() => prepareReleaseAssets(input, output, { expectedVersion: "0.6.0" })).toThrow(
-        "SHA-512 mismatch for Grabbr-0.6.0-win-x64-setup.exe",
-      );
+      const input = `${root}/in`;
+      await writeArtifact(input, "runner", "artifact.zip", "original");
+      for (const output of [input, `${input}/runner/..`, root, `${input}/runner`]) {
+        await expect(prepareReleaseAssets(input, output)).rejects.toThrow(
+          "Unsafe release output directory",
+        );
+        expect(await Bun.file(`${input}/runner/artifact.zip`).text()).toBe("original");
+      }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when manifest version does not match expectedVersion", () => {
+  test("handles CLI paths with spaces and leading dashes and protects the working directory", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
-      writeFullReleaseSet(input, "0.6.0");
-
-      expect(() => prepareReleaseAssets(input, output, { expectedVersion: "0.7.0" })).toThrow(
-        "Version mismatch",
+      await writeFullReleaseSet(`${root}/-release input`);
+      const cwd = `${root}/cli`;
+      await Bun.write(`${cwd}/marker`, "preserve");
+      const script = Bun.fileURLToPath(
+        import.meta.resolve("../../../.github/scripts/prepare-release-assets.ts"),
       );
+      const run = (output: string) =>
+        Bun.spawnSync(
+          [Bun.argv[0]!, script, "../-release input", output, "--expected-version", "0.6.0"],
+          { cwd },
+        );
+      const result = run("-release output");
+      expect(result.exitCode).toBe(0);
+      expect(await Bun.file(`${cwd}/-release output/SHA256SUMS.txt`).exists()).toBe(true);
+      const invalid = run(".");
+      expect(invalid.exitCode).not.toBe(0);
+      expect(invalid.stderr.toString()).toContain("Unsafe release output directory");
+      expect(await Bun.file(`${cwd}/marker`).text()).toBe("preserve");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when a required Linux .deb or blockmap is missing", () => {
+  test("hashes binary installers across chunk boundaries and checks their exact byte count", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
-      writeFullReleaseSet(input, "0.6.0");
-      rmSync(join(input, "grabbr-ubuntu-24.04-arm", "Grabbr-0.6.0-linux-arm64.deb"));
+      const input = `${root}/in`;
+      const output = `${root}/out`;
+      const bytes = new Uint8Array(2 * 1024 * 1024 + 17).fill(0xff);
+      bytes.set([0, 1, 2], bytes.length - 3);
+      const expected512 = new Uint8Array(await crypto.subtle.digest("SHA-512", bytes)).toBase64();
+      const expected256 = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex();
+      const filename = "Grabbr-0.6.0-win-x64-setup.exe";
+      const path = `${input}/windows/${filename}`;
+      const manifest = {
+        version: "0.6.0",
+        files: [{ url: filename, sha512: expected512, size: bytes.length }],
+      };
+      const options = {
+        expectedManifests: ["latest.yml"],
+        expectedLinuxDebArches: [],
+        requireBlockmaps: false,
+      };
+      await Bun.write(path, bytes);
+      await writeArtifact(input, "windows", "latest.yml", Bun.YAML.stringify(manifest));
+      await prepareReleaseAssets(input, output, options);
+      const sums = await Bun.file(`${output}/SHA256SUMS.txt`).text();
+      expect(sums).toContain(`${expected256}  ${filename}`);
+      await Bun.write(path, bytes.subarray(0, bytes.length - 1));
+      await expect(prepareReleaseAssets(input, output, options)).rejects.toThrow(
+        "Asset size mismatch",
+      );
+      expect(await Bun.file(`${output}/SHA256SUMS.txt`).exists()).toBe(false);
+    } finally {
+      await Bun.$`rm -rf ${root}`;
+    }
+  });
 
-      expect(() => prepareReleaseAssets(input, output)).toThrow(
+  test("fails when SHA-512 digest does not match artifact bytes", async () => {
+    const root = makeTempDir();
+    try {
+      const input = `${root}/in`;
+      const output = `${root}/out`;
+      await writeFullReleaseSet(input, "0.6.0");
+      await writeArtifact(
+        input,
+        "grabbr-windows-latest",
+        "Grabbr-0.6.0-win-x64-setup.exe",
+        "tamper",
+      );
+
+      await expect(
+        prepareReleaseAssets(input, output, { expectedVersion: "0.6.0" }),
+      ).rejects.toThrow("SHA-512 mismatch for Grabbr-0.6.0-win-x64-setup.exe");
+    } finally {
+      await Bun.$`rm -rf ${root}`;
+    }
+  });
+
+  test("fails when manifest version does not match expectedVersion", async () => {
+    const root = makeTempDir();
+    try {
+      const input = `${root}/in`;
+      const output = `${root}/out`;
+      await writeFullReleaseSet(input, "0.6.0");
+
+      await expect(
+        prepareReleaseAssets(input, output, { expectedVersion: "0.7.0" }),
+      ).rejects.toThrow("Version mismatch");
+    } finally {
+      await Bun.$`rm -rf ${root}`;
+    }
+  });
+
+  test("fails when a required Linux .deb or blockmap is missing", async () => {
+    const root = makeTempDir();
+    try {
+      const input = `${root}/in`;
+      const output = `${root}/out`;
+      await writeFullReleaseSet(input, "0.6.0");
+      await Bun.file(`${input}/grabbr-ubuntu-24.04-arm/Grabbr-0.6.0-linux-arm64.deb`).delete();
+
+      await expect(prepareReleaseAssets(input, output)).rejects.toThrow(
         'Missing required Linux .deb artifact for arch "arm64"',
       );
 
-      writeArtifact(input, "grabbr-ubuntu-24.04-arm", "Grabbr-0.6.0-linux-arm64.deb", "arm64-deb");
-      rmSync(join(input, "grabbr-windows-latest", "Grabbr-0.6.0-win-x64-setup.exe.blockmap"));
+      await writeArtifact(
+        input,
+        "grabbr-ubuntu-24.04-arm",
+        "Grabbr-0.6.0-linux-arm64.deb",
+        "arm64-deb",
+      );
+      await Bun.file(
+        `${input}/grabbr-windows-latest/Grabbr-0.6.0-win-x64-setup.exe.blockmap`,
+      ).delete();
 
-      expect(() => prepareReleaseAssets(input, output)).toThrow(
+      await expect(prepareReleaseAssets(input, output)).rejects.toThrow(
         "Missing blockmap artifact Grabbr-0.6.0-win-x64-setup.exe.blockmap",
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when a manifest references a missing zip artifact or unsafe path", () => {
+  test("fails when a manifest references a missing zip artifact or unsafe path", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
+      const input = `${root}/in`;
+      const output = `${root}/out`;
 
-      writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-arm64.dmg", "arm-dmg");
-      writeArtifact(
+      await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-arm64.dmg", "arm-dmg");
+      await writeArtifact(
         input,
         "grabbr-macos-26",
         "latest-mac.yml",
@@ -290,46 +410,48 @@ describe("prepare-release-assets", () => {
         ].join("\n"),
       );
 
-      expect(() =>
+      await expect(
         prepareReleaseAssets(input, output, {
           expectedManifests: ["latest-mac.yml"],
           expectedMacZipArches: ["arm64"],
           expectedLinuxDebArches: [],
           requireBlockmaps: false,
         }),
-      ).toThrow("missing asset: Grabbr-0.5.1-mac-arm64.zip");
+      ).rejects.toThrow("missing asset: Grabbr-0.5.1-mac-arm64.zip");
 
-      const badInput = join(root, "bad-in");
-      writeArtifact(
-        badInput,
-        "grabbr-macos-26",
-        "latest-mac.yml",
-        ["version: 0.5.1", "files:", "  - url: ../escape.zip", `    sha512: ${sha512("x")}`].join(
-          "\n",
-        ),
-      );
-      expect(() =>
-        prepareReleaseAssets(badInput, join(root, "bad-out"), {
-          expectedManifests: ["latest-mac.yml"],
-          expectedMacZipArches: [],
-          expectedLinuxDebArches: [],
-          requireBlockmaps: false,
-        }),
-      ).toThrow("unsafe filename");
+      const badInput = `${root}/bad-in`;
+      for (const filename of ["../escape.zip", "..\\escape.zip", "C:escape.zip"]) {
+        await writeArtifact(
+          badInput,
+          "grabbr-macos-26",
+          "latest-mac.yml",
+          ["version: 0.5.1", "files:", `  - url: ${filename}`, `    sha512: ${sha512("x")}`].join(
+            "\n",
+          ),
+        );
+        await expect(
+          prepareReleaseAssets(badInput, `${root}/bad-out`, {
+            expectedManifests: ["latest-mac.yml"],
+            expectedMacZipArches: [],
+            expectedLinuxDebArches: [],
+            requireBlockmaps: false,
+          }),
+        ).rejects.toThrow("unsafe filename");
+      }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when latest-mac.yml is missing one of the macOS architectures", () => {
+  test("fails when latest-mac.yml is missing one of the macOS architectures", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
+      const input = `${root}/in`;
+      const output = `${root}/out`;
       const armZip = "arm-zip";
 
-      writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-arm64.zip", armZip);
-      writeArtifact(
+      await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-arm64.zip", armZip);
+      await writeArtifact(
         input,
         "grabbr-macos-26",
         "latest-mac.yml",
@@ -344,38 +466,38 @@ describe("prepare-release-assets", () => {
         ].join("\n"),
       );
 
-      expect(() =>
+      await expect(
         prepareReleaseAssets(input, output, {
           expectedManifests: ["latest-mac.yml"],
           expectedMacZipArches: ["arm64", "x64"],
           expectedLinuxDebArches: [],
           requireBlockmaps: false,
         }),
-      ).toThrow('missing a .zip update artifact for macOS arch "x64"');
+      ).rejects.toThrow('missing a .zip update artifact for macOS arch "x64"');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 
-  test("fails when two runners produce duplicate non-merged artifact filenames", () => {
+  test("fails when two runners produce duplicate non-merged artifact filenames", async () => {
     const root = makeTempDir();
     try {
-      const input = join(root, "in");
-      const output = join(root, "out");
+      const input = `${root}/in`;
+      const output = `${root}/out`;
 
-      writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac.zip", "one");
-      writeArtifact(input, "grabbr-macos-26-intel", "Grabbr-0.5.1-mac.zip", "two");
+      await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac.zip", "one");
+      await writeArtifact(input, "grabbr-macos-26-intel", "Grabbr-0.5.1-mac.zip", "two");
 
-      expect(() =>
+      await expect(
         prepareReleaseAssets(input, output, {
           expectedManifests: [],
           expectedMacZipArches: [],
           expectedLinuxDebArches: [],
           requireBlockmaps: false,
         }),
-      ).toThrow("Duplicate release artifact filename detected: Grabbr-0.5.1-mac.zip");
+      ).rejects.toThrow("Duplicate release artifact filename detected: Grabbr-0.5.1-mac.zip");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await Bun.$`rm -rf ${root}`;
     }
   });
 });

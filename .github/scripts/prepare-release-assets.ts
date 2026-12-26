@@ -1,19 +1,3 @@
-import { createHash } from "node:crypto";
-import {
-  closeSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, join, resolve } from "node:path";
-
 export interface UpdateFileEntry {
   url: string;
   sha512: string;
@@ -50,27 +34,66 @@ const HASH_CHUNK_BYTES = 1024 * 1024;
 const BLOCKMAP_EXTENSIONS = [".exe", ".dmg", ".zip"] as const;
 const CHECKSUMS_FILENAME = "SHA256SUMS.txt";
 
+const absolutePath = (path: string): string => Bun.fileURLToPath(Bun.pathToFileURL(path));
+
+const directoryId = async (path: string): Promise<string> => {
+  const stat = await Bun.file(path).stat();
+  if (!stat.isDirectory()) throw new Error(`Expected a directory: ${path}`);
+  return `${stat.dev}:${stat.ino}`;
+};
+
+// Compare filesystem identities so a symlink or alternate spelling cannot bypass cleanup checks.
+const containsDirectory = async (rootId: string, path: string): Promise<boolean> => {
+  let id = await directoryId(path);
+  while (id !== rootId) {
+    path += "/..";
+    const parentId = await directoryId(path);
+    if (parentId === id) return false;
+    id = parentId;
+  }
+  return true;
+};
+
+const resetOutput = async (input: string, output: string): Promise<void> => {
+  // Absolute paths keep leading dashes out of the shell's option parser.
+  await Bun.$`mkdir -p ${output}`;
+  const outputId = await directoryId(output);
+  if (
+    (await containsDirectory(outputId, input)) ||
+    (await containsDirectory(outputId, ".")) ||
+    (await containsDirectory(await directoryId(input), output)) ||
+    outputId === (await directoryId(`${output}/..`))
+  ) {
+    throw new Error(`Unsafe release output directory: ${output}`);
+  }
+  // Bun.write creates missing parent directories on the first write.
+  await Bun.$`rm -rf ${output}`;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const hashFile = (
-  filePath: string,
-  algorithm: "sha256" | "sha512",
-  encoding: "hex" | "base64",
-): string => {
-  const hash = createHash(algorithm);
-  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-  const fd = openSync(filePath, "r");
-  try {
-    while (true) {
-      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      hash.update(buffer.subarray(0, bytesRead));
-    }
-  } finally {
-    closeSync(fd);
+// The release job runs on Linux even when verifying Windows filenames.
+const isAssetName = (name: string): boolean =>
+  name !== "." && name !== ".." && !/[\\/:]/.test(name);
+
+interface FileDigests {
+  readonly size: number;
+  readonly sha256: string;
+  readonly sha512?: string;
+}
+
+// Stream each installer once for both the updater and SHA256SUMS.txt.
+const hashFile = async (filePath: string, forUpdater: boolean): Promise<FileDigests> => {
+  const sha256 = new Bun.CryptoHasher("sha256");
+  const sha512 = forUpdater ? new Bun.CryptoHasher("sha512") : undefined;
+  let size = 0;
+  for await (const chunk of Bun.file(filePath).stream(HASH_CHUNK_BYTES)) {
+    size += chunk.byteLength;
+    sha256.update(chunk);
+    sha512?.update(chunk);
   }
-  return hash.digest(encoding);
+  return { size, sha256: sha256.digest("hex"), sha512: sha512?.digest("base64") };
 };
 
 const parseManifest = (raw: string, label: string): UpdateManifest => {
@@ -94,7 +117,7 @@ const parseManifest = (raw: string, label: string): UpdateManifest => {
     if (typeof item.url !== "string" || item.url.length === 0) {
       throw new Error(`Invalid update manifest ${label}: files[${idx}].url is missing`);
     }
-    if (basename(item.url) !== item.url || item.url === "." || item.url === "..") {
+    if (!isAssetName(item.url)) {
       throw new Error(`Invalid update manifest ${label}: unsafe filename ${item.url}`);
     }
     if (typeof item.sha512 !== "string" || item.sha512.length === 0) {
@@ -119,7 +142,7 @@ const parseManifest = (raw: string, label: string): UpdateManifest => {
     files,
   };
   if (typeof parsed.path === "string" && parsed.path.length > 0) {
-    if (basename(parsed.path) !== parsed.path || parsed.path === "." || parsed.path === "..") {
+    if (!isAssetName(parsed.path)) {
       throw new Error(`Invalid update manifest ${label}: unsafe path ${parsed.path}`);
     }
     manifest.path = parsed.path;
@@ -209,15 +232,18 @@ export const mergeMacUpdateManifests = (
   return merged;
 };
 
-const verifyManifestsInDir = (
+const verifyAndWriteChecksums = async (
   outputDir: string,
-  expectedManifests: ReadonlyArray<string>,
-  expectedMacZipArches: ReadonlyArray<string>,
-  expectedLinuxDebArches: ReadonlyArray<string>,
-  expectedVersion: string | undefined,
-  requireBlockmaps: boolean,
-): void => {
-  const presentFiles = new Set(readdirSync(outputDir));
+  presentFiles: ReadonlySet<string>,
+  {
+    expectedManifests = DEFAULT_EXPECTED_MANIFESTS,
+    expectedMacZipArches = DEFAULT_EXPECTED_MAC_ZIP_ARCHES,
+    expectedLinuxDebArches = DEFAULT_EXPECTED_LINUX_DEB_ARCHES,
+    expectedVersion,
+    requireBlockmaps = true,
+  }: PrepareReleaseAssetsOptions,
+): Promise<void> => {
+  const digests = new Map<string, FileDigests>();
 
   for (const expected of expectedManifests) {
     if (!presentFiles.has(expected)) {
@@ -240,7 +266,7 @@ const verifyManifestsInDir = (
   let seenVersion = expectedVersion;
 
   for (const manifestName of manifestFiles) {
-    const raw = readFileSync(join(outputDir, manifestName), "utf8");
+    const raw = await Bun.file(`${outputDir}/${manifestName}`).text();
     const manifest = parseManifest(raw, manifestName);
 
     if (seenVersion === undefined) {
@@ -256,31 +282,26 @@ const verifyManifestsInDir = (
       referenced.add(manifest.path);
     }
 
-    const sha512ByFile = new Map<string, string>();
-
     for (const filename of referenced) {
-      const fullPath = join(outputDir, filename);
-      if (!existsSync(fullPath)) {
+      if (!presentFiles.has(filename)) {
         throw new Error(`Update manifest ${manifestName} references missing asset: ${filename}`);
       }
-      sha512ByFile.set(filename, hashFile(fullPath, "sha512", "base64"));
+      if (!digests.has(filename)) {
+        digests.set(filename, await hashFile(`${outputDir}/${filename}`, true));
+      }
     }
 
     for (const entry of manifest.files) {
-      const fullPath = join(outputDir, entry.url);
-      if (entry.size !== undefined) {
-        const actualSize = statSync(fullPath).size;
-        if (actualSize !== entry.size) {
-          throw new Error(
-            `Asset size mismatch for ${entry.url} in ${manifestName}: expected ${entry.size}, got ${actualSize}`,
-          );
-        }
+      const actual = digests.get(entry.url)!;
+      if (entry.size !== undefined && actual.size !== entry.size) {
+        throw new Error(
+          `Asset size mismatch for ${entry.url} in ${manifestName}: expected ${entry.size}, got ${actual.size}`,
+        );
       }
 
-      const actualSha512 = sha512ByFile.get(entry.url);
-      if (actualSha512 !== entry.sha512) {
+      if (actual.sha512 !== entry.sha512) {
         throw new Error(
-          `SHA-512 mismatch for ${entry.url} in ${manifestName}: expected ${entry.sha512}, got ${actualSha512}`,
+          `SHA-512 mismatch for ${entry.url} in ${manifestName}: expected ${entry.sha512}, got ${actual.sha512}`,
         );
       }
 
@@ -298,7 +319,7 @@ const verifyManifestsInDir = (
     }
 
     if (manifest.path && manifest.sha512) {
-      const actualPathSha512 = sha512ByFile.get(manifest.path);
+      const actualPathSha512 = digests.get(manifest.path)!.sha512;
       if (actualPathSha512 !== manifest.sha512) {
         throw new Error(
           `SHA-512 mismatch for path ${manifest.path} in ${manifestName}: expected ${manifest.sha512}, got ${actualPathSha512}`,
@@ -318,91 +339,69 @@ const verifyManifestsInDir = (
       }
     }
   }
+
+  const lines: string[] = [];
+  for (const name of [...presentFiles].sort((a, b) => a.localeCompare(b))) {
+    if (name === CHECKSUMS_FILENAME) continue;
+    const digest = digests.get(name) ?? (await hashFile(`${outputDir}/${name}`, false));
+    lines.push(`${digest.sha256}  ${name}`);
+  }
+  await Bun.write(`${outputDir}/${CHECKSUMS_FILENAME}`, `${lines.join("\n")}\n`);
 };
 
-const writeChecksumsFile = (outputDir: string): void => {
-  const files = readdirSync(outputDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name !== CHECKSUMS_FILENAME)
-    .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b));
-
-  const lines = files.map((name) => {
-    const digest = hashFile(join(outputDir, name), "sha256", "hex");
-    return `${digest}  ${name}`;
-  });
-  writeFileSync(join(outputDir, CHECKSUMS_FILENAME), `${lines.join("\n")}\n`, "utf8");
-};
-
-export const prepareReleaseAssets = (
+export const prepareReleaseAssets = async (
   inputDir: string,
   outputDir: string,
   options: PrepareReleaseAssetsOptions = {},
-): void => {
-  const expectedManifests = options.expectedManifests ?? DEFAULT_EXPECTED_MANIFESTS;
-  const expectedMacZipArches = options.expectedMacZipArches ?? DEFAULT_EXPECTED_MAC_ZIP_ARCHES;
-  const expectedLinuxDebArches =
-    options.expectedLinuxDebArches ?? DEFAULT_EXPECTED_LINUX_DEB_ARCHES;
-  const requireBlockmaps = options.requireBlockmaps ?? true;
-
-  const subdirs = readdirSync(inputDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-
+): Promise<void> => {
+  inputDir = absolutePath(inputDir);
+  outputDir = absolutePath(outputDir);
+  const subdirs = await Array.fromAsync(
+    new Bun.Glob("*/").scan({ cwd: inputDir, dot: true, onlyFiles: false, followSymlinks: false }),
+  );
   if (subdirs.length === 0) {
     throw new Error(`No artifact subdirectories found in ${inputDir}`);
   }
 
-  rmSync(outputDir, { recursive: true, force: true });
-  mkdirSync(outputDir, { recursive: true });
+  await resetOutput(inputDir, outputDir);
 
   const macManifests: UpdateManifest[] = [];
   const copiedFiles = new Set<string>();
 
-  for (const subdir of subdirs) {
-    const dirPath = join(inputDir, subdir);
-    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const sourcePath = join(dirPath, entry.name);
+  const files = new Bun.Glob("*");
+  for (const subdir of subdirs.sort()) {
+    const cwd = `${inputDir}/${subdir}`;
+    for await (const name of files.scan({
+      cwd,
+      dot: true,
+      onlyFiles: true,
+      followSymlinks: false,
+    })) {
+      const sourcePath = `${cwd}/${name}`;
 
-      if (entry.name === "latest-mac.yml") {
-        macManifests.push(
-          parseManifest(readFileSync(sourcePath, "utf8"), `${subdir}/${entry.name}`),
-        );
+      if (name === "latest-mac.yml") {
+        macManifests.push(parseManifest(await Bun.file(sourcePath).text(), `${subdir}/${name}`));
         continue;
       }
 
-      if (copiedFiles.has(entry.name)) {
-        throw new Error(
-          `Duplicate release artifact filename detected: ${entry.name} (from ${subdir})`,
-        );
+      if (copiedFiles.has(name)) {
+        throw new Error(`Duplicate release artifact filename detected: ${name} (from ${subdir})`);
       }
 
-      copyFileSync(sourcePath, join(outputDir, entry.name));
-      copiedFiles.add(entry.name);
+      await Bun.write(`${outputDir}/${name}`, Bun.file(sourcePath));
+      copiedFiles.add(name);
     }
   }
 
   if (macManifests.length > 0) {
     const mergedMac = mergeMacUpdateManifests(macManifests);
-    writeFileSync(
-      join(outputDir, "latest-mac.yml"),
-      `${Bun.YAML.stringify(mergedMac, null, 2)}\n`,
-      "utf8",
-    );
-  } else if (expectedManifests.includes("latest-mac.yml")) {
+    await Bun.write(`${outputDir}/latest-mac.yml`, `${Bun.YAML.stringify(mergedMac, null, 2)}\n`);
+    copiedFiles.add("latest-mac.yml");
+  } else if ((options.expectedManifests ?? DEFAULT_EXPECTED_MANIFESTS).includes("latest-mac.yml")) {
     throw new Error("No latest-mac.yml manifests found to merge");
   }
 
-  verifyManifestsInDir(
-    outputDir,
-    expectedManifests,
-    expectedMacZipArches,
-    expectedLinuxDebArches,
-    options.expectedVersion,
-    requireBlockmaps,
-  );
-  writeChecksumsFile(outputDir);
+  await verifyAndWriteChecksums(outputDir, copiedFiles, options);
 };
 
 const parseCliArgs = (
@@ -433,9 +432,9 @@ const parseCliArgs = (
 };
 
 if (import.meta.main) {
-  const { inputDir, outputDir, expectedVersion } = parseCliArgs(process.argv.slice(2));
-  prepareReleaseAssets(resolve(inputDir), resolve(outputDir), {
+  const { inputDir, outputDir, expectedVersion } = parseCliArgs(Bun.argv.slice(2));
+  await prepareReleaseAssets(inputDir, outputDir, {
     ...(expectedVersion ? { expectedVersion } : {}),
   });
-  console.log(`Prepared and verified release assets in ${resolve(outputDir)}`);
+  console.log(`Prepared and verified release assets in ${absolutePath(outputDir)}`);
 }

@@ -1,38 +1,42 @@
 <script lang="ts">
+  import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
   import Download01Icon from "@hugeicons/core-free-icons/Download01Icon";
-  import Link02Icon from "@hugeicons/core-free-icons/Link02Icon";
   import RefreshIcon from "@hugeicons/core-free-icons/RefreshIcon";
-  import Share03Icon from "@hugeicons/core-free-icons/Share03Icon";
-  import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
 
-  import grabbrIcon from "#lib/assets/grabbr-icon.png";
   import Icon from "#lib/components/icon.svelte";
   import OsIcon from "#lib/components/os-icon.svelte";
-  import { Button } from "#lib/components/ui/button/index.js";
-  import { Skeleton } from "#lib/components/ui/skeleton/index.js";
+  import ShareLink from "#lib/components/share-link.svelte";
   import { detectPlatform, type PlatformDetectionResult } from "#lib/platform.js";
   import {
     buildsForOS,
     fetchLatestBuilds,
+    LATEST_RELEASE_URL,
     PLATFORM_BUILDS,
     type PlatformBuild,
     preferAvailableBuild,
+    RELEASES_URL,
   } from "#lib/releases.js";
 
-  let detection = $state<PlatformDetectionResult | null>(null);
-  let selectedBuild = $state<PlatformBuild | null>(null);
-  let allBuilds = $state<readonly PlatformBuild[]>(PLATFORM_BUILDS);
-  let sizesLoaded = $state(false);
-  let canShare = $state(false);
-  let copied = $state(false);
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let detection = $state.raw<PlatformDetectionResult | null>(null);
+  let choice = $state.raw<PlatformBuild | null>(null);
+  let builds = $state.raw<readonly PlatformBuild[]>(PLATFORM_BUILDS);
+  let loading = $state(false);
 
-  const runDetection = async (): Promise<PlatformDetectionResult> => {
+  const detected = $derived(detection?.build ?? null);
+  const selected = $derived(preferAvailableBuild(choice ?? detected, builds));
+  const variants = $derived(selected ? buildsForOS(selected.os, builds) : []);
+  const releaseMissing = $derived(
+    builds.every((build) => build.downloadUrl === LATEST_RELEASE_URL),
+  );
+
+  async function detect() {
+    detection = null;
+    choice = null;
     try {
-      return await detectPlatform();
+      detection = await detectPlatform();
     } catch {
-      return {
+      detection = {
         os: "unknown",
         arch: "unknown",
         archConfirmed: false,
@@ -40,273 +44,353 @@
         build: null,
       };
     }
-  };
+  }
+
+  async function loadBuilds() {
+    loading = true;
+    builds = await fetchLatestBuilds();
+    loading = false;
+  }
 
   onMount(() => {
-    let cancelled = false;
-    canShare = typeof navigator.share === "function";
-
-    void runDetection().then((result) => {
-      if (cancelled) return;
-      detection = result;
-      selectedBuild = preferAvailableBuild(result.build, allBuilds);
-    });
-
-    void fetchLatestBuilds().then((builds) => {
-      if (cancelled) return;
-      sizesLoaded = true;
-      allBuilds = builds;
-      selectedBuild = preferAvailableBuild(selectedBuild, builds);
-    });
-
-    return () => {
-      cancelled = true;
-    };
+    void detect();
+    void loadBuilds();
   });
-
-  onDestroy(() => {
-    clearTimeout(copyTimer);
-  });
-
-  const redetect = (): void => {
-    detection = null;
-    selectedBuild = null;
-    void runDetection().then((result) => {
-      detection = result;
-      selectedBuild = preferAvailableBuild(result.build, allBuilds);
-    });
-  };
-
-  const copyDownloadLink = async (): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      copied = true;
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copied = false;
-      }, 2500);
-    } catch {
-      // Ignore clipboard permission denials.
-    }
-  };
-
-  const shareDownloadLink = async (): Promise<void> => {
-    if (typeof navigator.share !== "function") return;
-    try {
-      await navigator.share({
-        title: "Download Grabbr",
-        text: "Grabbr desktop media downloader built on yt-dlp and FFmpeg",
-        url: window.location.href,
-      });
-    } catch {
-      // User dismissed share sheet.
-    }
-  };
-
-  const osVariants = $derived(selectedBuild ? buildsForOS(selectedBuild.os, allBuilds) : []);
-  // The detected build stays fixed; only selectedBuild follows the arch pills.
-  const detectedId = $derived(detection?.build?.id ?? null);
 </script>
 
 <svelte:head>
-  <title>Grabbr | Download</title>
-  <meta name="description" content="Download Grabbr for macOS, Windows, and Linux." />
+  <title>Download Grabbr — macOS, Windows, and Linux</title>
+  <meta
+    name="description"
+    content="Get Grabbr for macOS, Windows, or Linux. Pick an installer for your computer or send yourself the download link."
+  />
 </svelte:head>
 
-<section class="mx-auto w-full max-w-7xl px-5 py-14 sm:px-10 sm:py-20">
-  <div class="grid gap-14 lg:grid-cols-12 lg:gap-12">
-    <!-- Recommended build -->
-    <div aria-label="Recommended download" class="lg:col-span-7">
-      {#if !detection}
-        <div
-          aria-busy="true"
-          aria-label="Detecting your operating system"
-          class="flex flex-col items-start"
-        >
-          <Skeleton class="size-14 rounded-md" />
-          <Skeleton class="mt-8 h-4 w-40" />
-          <Skeleton class="mt-4 h-16 w-60 sm:w-80" />
-          <Skeleton class="mt-7 h-10 w-72 max-w-full" />
-          <Skeleton class="mt-9 h-12 w-56" />
-          <Skeleton class="mt-4 h-4 w-72 max-w-full" />
-          <span class="sr-only">Detecting your operating system…</span>
+<div class="wrap downloads">
+  <section aria-label="Recommended download" class="recommendation">
+    <div class="label flex items-center gap-3">
+      <span class="dot"></span>
+      {selected ? "Desktop download" : "Grabbr for desktop"}
+    </div>
+    {#if selected}
+      <h1 class="display">Grabbr for<br />{selected.osLabel}<span>.</span></h1>
+      {#if variants.length > 1}
+        <div class="variants" role="group" aria-label="Choose architecture">
+          {#each variants as variant (variant.id)}
+            <button
+              type="button"
+              aria-pressed={selected.id === variant.id}
+              onclick={() => (choice = variant)}
+            >
+              {variant.archLabel}
+            </button>
+          {/each}
         </div>
-      {:else if detection.isMobile}
-        <img src={grabbrIcon} alt="" width="56" height="56" class="size-14 rounded-md" />
-        <p class="text-muted-foreground mt-8 font-mono text-[11px] tracking-[0.25em] uppercase">
-          Mobile device detected
-        </p>
-        <h1
-          class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
-        >
-          Desktop only.
-        </h1>
-        <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
-          Grabbr runs on macOS, Windows, and Linux. Send this link to your computer and install it
-          there.
-        </p>
+      {/if}
 
-        <div class="mt-9 flex flex-wrap items-center gap-3">
-          <Button variant="brand" size="lg" onclick={copyDownloadLink}>
-            <Icon icon={copied ? Tick02Icon : Link02Icon} data-icon="inline-start" />
-            {copied ? "Link copied" : "Copy link"}
-          </Button>
-          {#if canShare}
-            <Button variant="outline" size="lg" onclick={shareDownloadLink}>
-              <Icon icon={Share03Icon} data-icon="inline-start" />
-              Share
-            </Button>
-          {/if}
-        </div>
-      {:else if selectedBuild}
-        <img src={grabbrIcon} alt="" width="56" height="56" class="size-14 rounded-md" />
+      {#if detection && !detection.archConfirmed && variants.length > 1}
+        <p class="note mt-3">Check which processor you have before downloading.</p>
+      {:else if detection?.os === "windows" && detection.arch === "arm64"}
+        <p class="note">On Windows ARM64, this x64 version runs through emulation.</p>
+      {/if}
 
-        <h1
-          class="mt-6 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
-        >
-          {selectedBuild.osLabel}
-        </h1>
-
-        {#if osVariants.length > 1}
-          <div
-            class="border-input bg-card mt-7 inline-flex max-w-full items-center gap-1 border p-1"
-            role="group"
-            aria-label="Choose architecture"
-          >
-            {#each osVariants as variant (variant.id)}
-              <button
-                type="button"
-                aria-pressed={selectedBuild.id === variant.id}
-                onclick={() => (selectedBuild = variant)}
-                class="px-4 py-2 font-mono text-[11px] tracking-[0.1em] uppercase transition-colors duration-150 {selectedBuild.id ===
-                variant.id
-                  ? 'bg-brand text-brand-foreground font-bold'
-                  : 'text-muted-foreground hover:text-foreground'}"
-              >
-                {variant.shortLabel}
-              </button>
-            {/each}
-          </div>
-          {#if !detection.archConfirmed}
-            <p class="text-muted-foreground mt-3 font-mono text-[11px]">
-              We could not confirm your chip. Switch above if this looks wrong.
-            </p>
-          {/if}
+      <div class="mt-7 flex flex-wrap items-center gap-x-4 gap-y-3">
+        {#if loading}
+          <span class="action primary" role="status">Finding installer…</span>
+        {:else if selected.downloadUrl === LATEST_RELEASE_URL}
+          <a class="action primary" href={LATEST_RELEASE_URL}>
+            Open latest release <Icon icon={ArrowUpRight01Icon} size={22} />
+          </a>
         {:else}
-          <p class="text-muted-foreground mt-5 font-mono text-sm">{selectedBuild.requirement}</p>
-        {/if}
-
-        <div class="mt-9 flex flex-wrap items-center gap-4">
-          <Button href={selectedBuild.downloadUrl} variant="brand" size="lg">
-            <Icon icon={Download01Icon} data-icon="inline-start" />
+          <a
+            class="action primary"
+            href={selected.downloadUrl}
+            aria-label="Download Grabbr for {selected.osLabel} {selected.archLabel}"
+          >
+            <Icon icon={Download01Icon} size={22} />
             Download Grabbr
-          </Button>
-          {#if sizesLoaded}
-            <span class="text-muted-foreground font-mono text-xs tracking-[0.08em] uppercase">
-              {selectedBuild.formatLabel} · {selectedBuild.size}
-            </span>
-          {:else}
-            <Skeleton class="h-3.5 w-24 rounded-sm" aria-hidden="true" />
-          {/if}
-        </div>
-
-        <p class="text-muted-foreground mt-3 max-w-md font-mono text-[11px] break-all">
-          {selectedBuild.filename}
-        </p>
-        <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
-          {selectedBuild.installHint}
-        </p>
-        {#if detection.os === "windows" && detection.arch === "arm64"}
-          <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
-            No native Windows ARM64 installer is published yet. This x64 build runs via Windows
-            emulation.
+          </a>
+        {/if}
+        <span class="file" aria-live="polite">
+          {selected.formatLabel}
+          {selected.downloadUrl === LATEST_RELEASE_URL ? "" : ` · ${selected.size}`}
+        </span>
+      </div>
+      <div class="instructions">
+        {#if selected.downloadUrl !== LATEST_RELEASE_URL}
+          <p class="file mb-3">{selected.filename}</p>
+        {:else if !loading}
+          <p class="mb-3">
+            Look for the {selected.osLabel}
+            {selected.archLabel}
+            {selected.formatLabel} file in the GitHub release assets.
           </p>
         {/if}
-        {#if selectedBuild.os === "macos" || selectedBuild.os === "windows"}
-          <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
-            Builds are unsigned, so {selectedBuild.os === "macos"
+        <p>{selected.installHint}</p>
+        {#if selected.os !== "linux"}
+          <p class="mt-2">
+            Grabbr is unsigned. {selected.os === "macos"
               ? "macOS Gatekeeper"
               : "Windows SmartScreen"} may show a warning on first launch.
           </p>
         {/if}
+      </div>
+    {:else if detection?.isMobile}
+      <h1 class="display">Send it to<br />your desktop<span>.</span></h1>
+      <p class="lead">Open this link on a Mac, Windows PC, or Linux computer to download Grabbr.</p>
+      <ShareLink />
+    {:else}
+      <h1 class="display">Download<br />Grabbr<span>.</span></h1>
+      {#if detection}
+        <p class="lead">
+          {detection.os === "unknown"
+            ? "We couldn’t detect your system. Choose an installer from the list or try again."
+            : "There’s no matching installer for this processor. Check the available 64-bit builds."}
+        </p>
+        <button class="action outline-action mt-7" type="button" onclick={detect}>
+          <Icon icon={RefreshIcon} size={20} /> Detect again
+        </button>
       {:else}
-        <img src={grabbrIcon} alt="" width="56" height="56" class="size-14 rounded-md" />
-        <p class="text-muted-foreground mt-8 font-mono text-[11px] tracking-[0.25em] uppercase">
-          Platform not detected
-        </p>
-        <h1
-          class="mt-3 font-mono text-[clamp(2.6rem,6vw,4.5rem)] leading-[1.0] font-bold tracking-[-0.02em] uppercase"
-        >
-          Choose your system.
-        </h1>
-        <p class="text-muted-foreground mt-5 max-w-md leading-relaxed">
-          Your browser did not give up its operating system. Pick the installer for your computer
-          from the list, or try detecting again.
-        </p>
-        <div class="mt-9">
-          <Button variant="outline" size="lg" onclick={redetect}>
-            <Icon icon={RefreshIcon} data-icon="inline-start" />
-            Detect again
-          </Button>
-        </div>
+        <p class="lead" role="status">Choose the installer for your computer.</p>
       {/if}
+    {/if}
+  </section>
+
+  <section aria-labelledby="all-platforms">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 id="all-platforms">All platforms</h2>
+      <a class="text-link" href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+        Releases <Icon icon={ArrowUpRight01Icon} size={20} />
+      </a>
     </div>
-
-    <!-- All builds -->
-    <div aria-labelledby="all-platforms-heading" class="lg:col-span-5">
-      <div class="flex items-center gap-3">
-        <h2
-          id="all-platforms-heading"
-          class="font-mono text-sm font-bold tracking-[0.15em] uppercase"
-        >
-          All platforms
-        </h2>
-      </div>
-
-      <div class="mt-5 flex flex-col gap-2.5">
-        {#each allBuilds as build (build.id)}
-          {const isDetected = $derived(detectedId === build.id)}
-          <a
-            href={build.downloadUrl}
-            data-detected={isDetected ? "true" : undefined}
-            class="group bg-card flex items-center gap-3 border px-4 py-3.5 transition-[border-color,background-color] duration-150 ease-out {isDetected
-              ? 'border-foreground'
-              : 'border-input hover:border-foreground/60'}"
-          >
-            <OsIcon
-              os={build.os}
-              class="text-muted-foreground group-hover:text-foreground size-5 shrink-0 transition-colors"
-            />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-medium">
-                {build.osLabel} · {build.archLabel}
-              </span>
-              <span class="text-muted-foreground mt-0.5 block truncate font-mono text-[11px]">
-                {build.formatLabel} · {build.requirement} ·
-                {#if sizesLoaded}
-                  {build.size}
-                {:else}
-                  <Skeleton
-                    class="inline-block h-3 w-8 rounded-sm align-[-2px]"
-                    aria-hidden="true"
-                  />
-                {/if}
-              </span>
-            </span>
-            {#if isDetected}
-              <span
-                class="bg-brand text-brand-foreground shrink-0 px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-[0.08em] uppercase"
-              >
-                Detected
-              </span>
+    <ul aria-busy={loading}>
+      {#each builds as build (build.id)}
+        {const fallback = $derived(build.downloadUrl === LATEST_RELEASE_URL)}
+        <li>
+          <a href={build.downloadUrl} class="build">
+            <OsIcon os={build.os} size={27} />
+            <div class="min-w-0">
+              <h3>{build.osLabel} <span>{build.archLabel}</span></h3>
+              <p>{build.requirement} · {build.formatLabel}{fallback ? "" : ` · ${build.size}`}</p>
+            </div>
+            {#if build.id === detected?.id && detection?.archConfirmed && detection.arch === build.arch}
+              <span class="label detected">Detected</span>
             {/if}
-            <Icon
-              icon={Download01Icon}
-              class="text-muted-foreground group-hover:text-foreground size-4 shrink-0 transition-colors"
-            />
+            <span class="arrow">
+              <span class="sr-only">{fallback ? "Open on GitHub" : "Download"}</span>
+              <Icon icon={fallback ? ArrowUpRight01Icon : Download01Icon} size={21} />
+            </span>
           </a>
-        {/each}
+        </li>
+      {/each}
+    </ul>
+    {#if releaseMissing && !loading}
+      <div class="note mt-4 flex flex-wrap items-center justify-between gap-2" role="status">
+        <p>Installer links open the latest release on GitHub.</p>
+        {#if detection}
+          <button type="button" class="text-link" onclick={loadBuilds}>
+            <Icon icon={RefreshIcon} size={16} /> Retry
+          </button>
+        {/if}
       </div>
-    </div>
-  </div>
-</section>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .downloads {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: clamp(2.5rem, 6vw, 6rem);
+    align-items: start;
+    padding-block: clamp(4rem, 7.3vw, 7rem);
+  }
+
+  .dot {
+    width: 0.625rem;
+    height: 0.625rem;
+    background: var(--orange);
+    border-radius: 50%;
+  }
+  h1 {
+    font-size: clamp(4rem, 7.1vw, 6.375rem);
+    margin-block: 0.26em 0.34em;
+  }
+  h1 span {
+    color: var(--accent);
+  }
+  .lead,
+  .note,
+  .file,
+  .instructions,
+  .build p {
+    color: var(--muted);
+  }
+  .lead {
+    font-size: 1.2rem;
+    letter-spacing: -0.025em;
+    line-height: 1.55;
+    max-width: 25rem;
+  }
+  .variants {
+    display: inline-flex;
+    gap: 0.25rem;
+    border: 1px solid var(--rule);
+    padding: 0.25rem;
+    border-radius: 99px;
+  }
+  .variants button {
+    padding: 0.6rem 1.25rem;
+    border-radius: 99px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-size: 0.95rem;
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+  .variants button[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--paper);
+  }
+  .instructions {
+    margin-top: 1.375rem;
+    max-width: 26rem;
+    font-size: 0.94rem;
+    line-height: 1.5;
+  }
+  .file {
+    font: 500 0.8rem/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .note {
+    font-size: 0.9rem;
+  }
+
+  h2 {
+    font-size: 2rem;
+    font-weight: 730;
+    letter-spacing: -0.055em;
+    line-height: 1.15;
+  }
+  .text-link {
+    font-size: 0.925rem;
+  }
+  ul {
+    border-top: 1px solid var(--ink);
+    margin-top: 1.5rem;
+  }
+  li {
+    border-bottom: 1px solid var(--rule);
+  }
+  .build {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding: 1.35rem 0.25rem;
+  }
+  .build > div {
+    flex: 1;
+  }
+  .build > :global(*) {
+    flex-shrink: 0;
+  }
+  .build h3 {
+    font-size: 1.16rem;
+    font-weight: 690;
+    letter-spacing: -0.035em;
+  }
+  h3 span {
+    font-size: 0.95em;
+    font-weight: 480;
+    color: var(--muted);
+    margin-left: 0.25em;
+  }
+  .build p {
+    margin-top: 0.1rem;
+    font-size: 0.84rem;
+  }
+  .arrow {
+    width: 2.55rem;
+    height: 2.55rem;
+    border-radius: 50%;
+    border: 1px solid var(--rule);
+    display: grid;
+    place-items: center;
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease;
+  }
+  .detected {
+    font-size: 0.625rem;
+    padding: 0.2rem 0.4rem;
+    border-radius: 0.3rem;
+    background: color-mix(in srgb, var(--orange) 16%, var(--paper));
+    color: var(--focus);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .build:hover .arrow {
+      background: var(--orange);
+      border-color: var(--orange);
+      color: #191815;
+    }
+    .variants button[aria-pressed="false"]:hover {
+      background: var(--soft);
+    }
+  }
+  @media (max-width: 68rem) {
+    .build {
+      gap: 0.75rem;
+    }
+    .detected {
+      font-size: 0.58rem;
+    }
+    .build p {
+      font-size: 0.78rem;
+    }
+  }
+  @media (max-width: 56rem) {
+    .downloads {
+      grid-template-columns: minmax(0, 1fr);
+      padding-block: 3.5rem;
+      gap: 4rem;
+    }
+    h1 {
+      font-size: clamp(2.5rem, 12.65vw, 5.25rem);
+    }
+    .build {
+      padding-block: 1.2rem;
+    }
+    h2 {
+      font-size: 1.75rem;
+    }
+  }
+  @media (max-width: 32rem) {
+    .downloads {
+      padding-block: 2.75rem;
+      gap: 3rem;
+    }
+    .lead {
+      font-size: 1.08rem;
+    }
+    .build {
+      padding-inline: 0;
+      gap: 0.7rem;
+    }
+    .build h3 {
+      font-size: 1.04rem;
+    }
+    .arrow {
+      border: none;
+      width: 1.6rem;
+    }
+    .detected {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .variants button {
+      padding-inline: 1rem;
+    }
+  }
+</style>

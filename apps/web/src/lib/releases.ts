@@ -17,8 +17,8 @@ export interface PlatformBuild {
 }
 
 export const REPO_URL = "https://github.com/dhrvjgd/grabbr" as const;
-export const RELEASES_URL = "https://github.com/dhrvjgd/grabbr/releases" as const;
-const LATEST_RELEASE_URL = "https://github.com/dhrvjgd/grabbr/releases/latest" as const;
+export const RELEASES_URL = `${REPO_URL}/releases` as const;
+export const LATEST_RELEASE_URL = `${RELEASES_URL}/latest` as const;
 
 export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
   {
@@ -61,7 +61,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     size: "—",
     formatLabel: ".exe",
     requirement: "Windows 10 or 11",
-    installHint: "Run the installer to install Grabbr.",
+    installHint: "Open the .exe file and follow the setup prompts.",
   },
   {
     id: "linux-x64",
@@ -76,7 +76,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     formatLabel: ".AppImage",
     requirement: "64-bit Linux",
     installHint:
-      "Make the AppImage executable and run it, install the .deb from Releases, or use grabbr-bin on AUR.",
+      "Make the AppImage executable and run it, or install the .deb package from GitHub Releases.",
   },
   {
     id: "linux-arm64",
@@ -91,7 +91,7 @@ export const PLATFORM_BUILDS: readonly PlatformBuild[] = [
     formatLabel: ".AppImage",
     requirement: "ARM64 Linux",
     installHint:
-      "Make the AppImage executable and run it, install the .deb from Releases, or use grabbr-bin on AUR.",
+      "Make the AppImage executable and run it, or install the .deb package from GitHub Releases.",
   },
 ] as const;
 
@@ -125,61 +125,28 @@ export interface ReleaseAsset {
 export const formatAssetSize = (bytes: number): string =>
   bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} KB`;
 
-const ASSET_MATCHERS: ReadonlyArray<{
-  readonly id: PlatformBuild["id"];
-  readonly matches: (name: string) => boolean;
-}> = [
-  {
-    id: "macos-arm64",
-    matches: (n) =>
-      n.endsWith(".dmg") &&
-      (n.includes("mac") || n.includes("darwin")) &&
-      (n.includes("arm64") || n.includes("aarch64")),
-  },
-  {
-    id: "macos-x64",
-    matches: (n) =>
-      n.endsWith(".dmg") &&
-      (n.includes("mac") || n.includes("darwin")) &&
-      (n.includes("x64") || n.includes("intel") || n.includes("x86_64")) &&
-      !n.includes("arm64") &&
-      !n.includes("aarch64"),
-  },
-  {
-    id: "windows-x64",
-    matches: (n) => n.endsWith(".exe") && n.includes("win") && !n.includes("arm"),
-  },
-  {
-    id: "linux-x64",
-    matches: (n) =>
-      n.endsWith(".appimage") &&
-      n.includes("linux") &&
-      (n.includes("x64") || n.includes("amd64") || n.includes("x86_64")) &&
-      !n.includes("arm64") &&
-      !n.includes("aarch64"),
-  },
-  {
-    id: "linux-arm64",
-    matches: (n) =>
-      n.endsWith(".appimage") &&
-      n.includes("linux") &&
-      (n.includes("arm64") || n.includes("aarch64")),
-  },
-];
-
-/**
- * Replaces fallback filename/size/download URL with the real latest-release
- * assets when they can be matched by platform token. Unmatched builds keep
- * their fallback values so the page never renders empty.
- */
+// electron-builder inserts the version after the product name. Compare the
+// remaining filename exactly so a different platform or helper cannot match.
 export const buildsFromReleaseAssets = (
-  assets: ReadonlyArray<ReleaseAsset>,
-): readonly PlatformBuild[] =>
-  PLATFORM_BUILDS.map((build) => {
-    const matcher = ASSET_MATCHERS.find((entry) => entry.id === build.id);
-    const asset = matcher
-      ? assets.find((candidate) => matcher.matches(candidate.name.toLowerCase()))
-      : undefined;
+  assets: readonly ReleaseAsset[],
+): readonly PlatformBuild[] => {
+  const installers = new Map<string, ReleaseAsset>();
+  for (const asset of assets) {
+    if (typeof asset?.name !== "string" || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
+      continue;
+    }
+    if (typeof asset.browser_download_url !== "string") continue;
+    try {
+      const url = new URL(asset.browser_download_url);
+      if (url.protocol !== "https:" || !url.pathname.endsWith(`/${asset.name}`)) continue;
+    } catch {
+      continue;
+    }
+    const name = asset.name.replace(/^Grabbr-\d+\.\d+\.\d+-/i, "Grabbr-");
+    installers.set(name.toLowerCase(), asset);
+  }
+  return PLATFORM_BUILDS.map((build) => {
+    const asset = installers.get(build.filename.toLowerCase());
     if (!asset) return build;
     return {
       ...build,
@@ -188,20 +155,47 @@ export const buildsFromReleaseAssets = (
       size: formatAssetSize(asset.size),
     };
   });
+};
 
-export const fetchLatestBuilds = async (
-  fetchFn: typeof fetch = fetch,
-): Promise<readonly PlatformBuild[]> => {
+type FetchRelease = (url: string, init: RequestInit) => Promise<Response>;
+
+const loadLatestBuilds = async (fetchFn: FetchRelease): Promise<readonly PlatformBuild[]> => {
   try {
     const response = await fetchFn("https://api.github.com/repos/dhrvjgd/grabbr/releases/latest", {
       headers: { Accept: "application/vnd.github+json" },
       signal: AbortSignal.timeout(8_000),
     });
     if (!response.ok) return PLATFORM_BUILDS;
-    const data = (await response.json()) as { assets?: ReadonlyArray<ReleaseAsset> };
-    if (!data.assets?.length) return PLATFORM_BUILDS;
-    return buildsFromReleaseAssets(data.assets);
+    const data = (await response.json()) as { assets?: readonly ReleaseAsset[] } | null;
+    if (!Array.isArray(data?.assets)) return PLATFORM_BUILDS;
+    return buildsFromReleaseAssets(
+      data.assets.filter(
+        (asset: ReleaseAsset) =>
+          typeof asset?.browser_download_url === "string" &&
+          asset.browser_download_url.startsWith(`${RELEASES_URL}/download/`),
+      ),
+    );
   } catch {
     return PLATFORM_BUILDS;
   }
+};
+
+const RELEASE_TTL_MS = 5 * 60_000;
+const cache = new WeakMap<
+  FetchRelease,
+  { expiresAt: number; request: Promise<readonly PlatformBuild[]> }
+>();
+
+export const fetchLatestBuilds = (
+  fetchFn: FetchRelease = fetch,
+): Promise<readonly PlatformBuild[]> => {
+  const cached = cache.get(fetchFn);
+  if (cached && Date.now() < cached.expiresAt) return cached.request;
+
+  const request = loadLatestBuilds(fetchFn).then((builds) => {
+    if (builds.every((build) => build.downloadUrl === LATEST_RELEASE_URL)) cache.delete(fetchFn);
+    return builds;
+  });
+  cache.set(fetchFn, { expiresAt: Date.now() + RELEASE_TTL_MS, request });
+  return request;
 };

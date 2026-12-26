@@ -1,46 +1,58 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
   import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
 
-  import Icon from "#lib/components/icon.svelte";
-  import { REPO_URL } from "#lib/releases.js";
+  import { RELEASES_URL, REPO_URL } from "#lib/releases.js";
+
+  import Icon from "./icon.svelte";
 </script>
 
-<footer class="overflow-hidden">
-  <div class="mx-auto w-full max-w-7xl px-5 pt-10 sm:px-10">
-    <div class="flex flex-col items-center gap-4 pb-10">
-      <nav aria-label="Footer" class="flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
-        <a
-          href={REPO_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 font-mono text-[11px] tracking-[0.12em] uppercase transition-colors"
-        >
-          GitHub
-          <Icon icon={ArrowUpRight01Icon} class="size-3 opacity-60" />
-        </a>
-        <a
-          href="https://dhrvjgd.tech"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 font-mono text-[11px] tracking-[0.12em] uppercase transition-colors"
-        >
-          dhrvjgd.tech
-          <Icon icon={ArrowUpRight01Icon} class="size-3 opacity-60" />
-        </a>
-      </nav>
-      <p class="text-muted-foreground/75 max-w-xl text-center text-[11px] leading-relaxed">
-        Grabbr is not affiliated with, endorsed by, or sponsored by YouTube, Google LLC, Instagram,
-        or Meta Platforms, Inc. All product names and trademarks belong to their respective owners.
-        Users are responsible for complying with applicable laws and the terms of service of the
-        sites they access.
-      </p>
-    </div>
+<footer class="wrap">
+  <div class="flex flex-wrap items-center justify-between gap-x-10 gap-y-5">
+    <span
+      >Made by <a
+        class="text-link"
+        href="https://dhrvjgd.tech"
+        target="_blank"
+        rel="noopener noreferrer">Dhruv Jangid<Icon icon={ArrowUpRight01Icon} size={18} /></a
+      ></span
+    >
+    <nav class="flex flex-wrap gap-x-6 gap-y-3" aria-label="Footer">
+      <a class="text-link" href="{resolve('/')}#features">Features</a>
+      <a class="text-link" href="{resolve('/')}#faq">FAQ</a>
+      <a class="text-link" href={RELEASES_URL} target="_blank" rel="noopener noreferrer"
+        >Releases<Icon icon={ArrowUpRight01Icon} size={18} /></a
+      >
+      <a class="text-link" href={REPO_URL} target="_blank" rel="noopener noreferrer"
+        >GitHub<Icon icon={ArrowUpRight01Icon} size={18} /></a
+      >
+    </nav>
   </div>
-
-  <p
-    aria-hidden="true"
-    class="text-foreground/10 pointer-events-none -mb-[0.23em] text-center font-mono text-[19vw] leading-none font-bold tracking-[-0.04em] uppercase select-none"
-  >
-    Grabbr
+  <p>
+    Grabbr is independent and has no affiliation with the sites it supports. All trademarks belong
+    to their respective owners. Only download media you have permission to save and follow each
+    site's terms and applicable laws.
   </p>
 </footer>
+
+<style>
+  footer {
+    border-top: 1px solid var(--rule);
+    padding-block: 2.25rem;
+    font-size: 0.925rem;
+    letter-spacing: -0.02em;
+  }
+
+  p {
+    color: var(--muted);
+    font-size: 0.8rem;
+    line-height: 1.55;
+    margin-top: 1.35rem;
+    max-width: 55rem;
+    letter-spacing: 0;
+  }
+
+  span .text-link {
+    vertical-align: bottom;
+  }
+</style>
