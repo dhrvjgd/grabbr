@@ -6,33 +6,39 @@
   import { preferences } from "#lib/preferences.svelte";
 
   const mergeOutputFormat = $derived(preferences.data.video.custom.videoFormat.mergeOutputFormat);
-  const isBest = $derived(preferences.data.video.preset === "best");
 
   const CONTAINERS = [
     {
       value: VideoMergeOutputFormatEnum.MP4,
       name: "MP4",
       title: "MPEG-4 Part 14",
-      compatibility: "Universal",
-      flexibility: "Good",
+      compatibility: "Plays everywhere",
+      bestFor: "Everyday playback and sharing",
     },
     {
       value: VideoMergeOutputFormatEnum.MKV,
       name: "MKV",
       title: "Matroska Video",
-      compatibility: "Moderate",
-      flexibility: "Excellent",
+      compatibility: "VLC and modern players",
+      bestFor: "Multiple subtitles and audio tracks",
+    },
+    {
+      value: VideoMergeOutputFormatEnum.WEBM,
+      name: "WEBM",
+      title: "WebM (VP9/AV1 + Opus)",
+      compatibility: "Browsers and modern players",
+      bestFor: "Smaller files for browsers and modern apps",
     },
   ] as const;
 </script>
 
 <div class="space-y-1.5">
-  <div class={["font-medium", isBest && "opacity-50"]}>Container</div>
+  <div class="font-medium">Container</div>
   <ToggleGroup
     type="single"
+    size="sm"
     spacing={1}
     class="max-w-full flex-wrap"
-    disabled={isBest}
     value={mergeOutputFormat}
     onValueChange={(value) => {
       if (!value) return;
@@ -46,15 +52,9 @@
       <Tooltip>
         <TooltipTrigger>
           {#snippet child({ props })}
-            {const { tabindex: _tabindex, ...triggerProps } = $derived(props)}
-            <span
-              {...isBest ? triggerProps : props}
-              class={isBest ? "inline-flex cursor-not-allowed" : "inline-flex"}
-            >
-              <ToggleGroupItem value={container.value} disabled={isBest}>
-                {container.name}
-              </ToggleGroupItem>
-            </span>
+            <ToggleGroupItem {...props} value={container.value}>
+              {container.name}
+            </ToggleGroupItem>
           {/snippet}
         </TooltipTrigger>
         <TooltipContent>
@@ -62,7 +62,7 @@
             {container.title}
           </p>
           <p>Compatibility: {container.compatibility}</p>
-          <p>Flexibility: {container.flexibility}</p>
+          <p>Best for: {container.bestFor}</p>
         </TooltipContent>
       </Tooltip>
     {/each}

@@ -29,10 +29,11 @@ describe("SystemEncoders", () => {
   test("parses PCI vendor IDs across platforms and maps to encoders", () => {
     const linuxOut = [
       "00:02.0 0300: 8086:9a49 (rev 01)",
-      "01:00.0 0302: 10de:25a0 (rev a1)",
+      "01:00.0 0301: 1002:73df (rev c1)",
+      "01:00.1 0302: 10de:25a0 (rev a1)",
       "02:00.0 0200: 10ec:8168 (rev 15)",
     ].join("\n");
-    expect(parseLinuxVendorIds(linuxOut)).toEqual([0x8086, 0x10de]);
+    expect(parseLinuxVendorIds(linuxOut)).toEqual([0x8086, 0x1002, 0x10de]);
 
     const linuxWithDomainOut = [
       "0000:00:02.0 0300: 8086:a7a8 (rev 04)",
@@ -41,8 +42,9 @@ describe("SystemEncoders", () => {
     ].join("\n");
     expect(parseLinuxVendorIds(linuxWithDomainOut)).toEqual([0x8086, 0x10de]);
 
-    const winOut = "PNPDeviceID\r\nPCI\\VEN_1002&DEV_73DF&SUBSYS_0000\r\n";
-    expect(parseWindowsVendorIds(winOut)).toEqual([0x1002]);
+    const winOut =
+      "PNPDeviceID\r\nPCI\\VEN_1002&DEV_73DF&SUBSYS_0000\r\nPCI\\ven_10de&DEV_25A0\r\n";
+    expect(parseWindowsVendorIds(winOut)).toEqual([0x1002, 0x10de]);
 
     const macOut = JSON.stringify({
       SPDisplaysDataType: [{ spdisplays_vendor_id: "0x1002" }],
@@ -64,8 +66,16 @@ describe("SystemEncoders", () => {
     ).toEqual([FFmpegEncoderEnum.CPU, FFmpegEncoderEnum.NVIDIA, FFmpegEncoderEnum.INTEL]);
 
     expect(
-      mapVendorIdsForPlatform([0x1002, 0x8086], "linux", { hasLinuxAmfRuntime: true }),
-    ).toEqual([FFmpegEncoderEnum.CPU, FFmpegEncoderEnum.AMD, FFmpegEncoderEnum.INTEL]);
+      mapVendorIdsForPlatform([0x1002, 0x8086], "linux", {
+        hasLinuxAmfRuntime: true,
+        hasVaapiDevice: true,
+      }),
+    ).toEqual([
+      FFmpegEncoderEnum.CPU,
+      FFmpegEncoderEnum.AMD,
+      FFmpegEncoderEnum.INTEL,
+      FFmpegEncoderEnum.VAAPI,
+    ]);
 
     expect(mapVendorIdsForPlatform([0x1002, 0x10de, 0x8086], "win32")).toEqual([
       FFmpegEncoderEnum.CPU,
@@ -120,19 +130,24 @@ describe("SystemEncoders", () => {
       ),
     );
 
+    const emptySysfs = mkdtempSync(join(tmpdir(), "grabbr-empty-sysfs-"));
+    const emptyDri = mkdtempSync(join(tmpdir(), "grabbr-empty-dri-"));
+    tempDirs.push(emptySysfs, emptyDri);
+    const isolatedLayer = SystemEncoders.makeLayer({ sysfsDir: emptySysfs, driDir: emptyDri }).pipe(
+      Layer.provide(failingSpawner),
+    );
+
     const result = await Effect.runPromise(
       SystemEncoders.use(
         (svc) => svc.detectWithStatus ?? Effect.succeed({ encoders: [FFmpegEncoderEnum.CPU] }),
-      ).pipe(Effect.provide(SystemEncoders.layer.pipe(Layer.provide(failingSpawner)))),
+      ).pipe(Effect.provide(isolatedLayer)),
     );
 
     expect(result.encoders).toEqual([FFmpegEncoderEnum.CPU]);
     expect(result.error).toBeTruthy();
 
     const encoders = await Effect.runPromise(
-      SystemEncoders.use((svc) => svc.detectSupportedEncoders).pipe(
-        Effect.provide(SystemEncoders.layer.pipe(Layer.provide(failingSpawner))),
-      ),
+      SystemEncoders.use((svc) => svc.detectSupportedEncoders).pipe(Effect.provide(isolatedLayer)),
     );
 
     expect(encoders).toEqual([FFmpegEncoderEnum.CPU]);

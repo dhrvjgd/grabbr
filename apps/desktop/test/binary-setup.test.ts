@@ -291,7 +291,7 @@ describe("BinarySetup", () => {
     });
   });
 
-  test("useExistingFfmpeg validates sibling ffprobe, saves toolchain.json, and prunes stale config", async () => {
+  test("useExistingFfmpeg validates sibling ffprobe, saves toolchain.json, and keeps config on transient absence", async () => {
     const workDir = makeTempDir();
     const userDataDir = join(workDir, "userData");
     const binDir = join(userDataDir, "bin");
@@ -325,15 +325,68 @@ describe("BinarySetup", () => {
       expect(status.ffprobePath).toBe(customFfprobe);
       expect(status.ffmpegVersion).toBe("8.2.0");
 
-      // Delete custom binaries and confirm stale toolchain.json is pruned on next status check.
+      // Delete custom binaries and confirm toolchain.json is preserved while falling back to managed FFmpeg.
       rmSync(customDir, { recursive: true, force: true });
       const fallbackStatus = await Effect.runPromise(
         BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
       );
-      expect(existsSync(join(userDataDir, "toolchain.json"))).toBe(false);
+      expect(existsSync(join(userDataDir, "toolchain.json"))).toBe(true);
       expect(fallbackStatus.ffmpeg).toBe(true);
       expect(fallbackStatus.ffmpegSource).toBe("managed");
       expect(fallbackStatus.ffmpegPath).toBe(join(sharedDir, "ffmpeg"));
+    });
+  });
+
+  test("setupFfmpeg with forceDownload updates an existing ffmpeg directory and reports hdrTonemapFilter", async () => {
+    const workDir = makeTempDir();
+    const srcDir = join(workDir, "src");
+    writeFileSync(
+      join(mkdirSync(srcDir, { recursive: true }) ?? srcDir, "ffmpeg"),
+      '#!/bin/sh\nif [ "$1" = "-filters" ] || [ "$2" = "-filters" ]; then echo \' zscale V->V\'; else echo \'ffmpeg version 9.2\'; fi\n',
+    );
+    chmodSync(join(srcDir, "ffmpeg"), 0o755);
+    writeFakeBinary(srcDir, "ffprobe", "ffprobe version 9.2");
+    const archive = join(workDir, "ffmpeg-92.tar.xz");
+    expect(
+      Bun.spawnSync(["tar", "-cJf", archive, "-C", srcDir, "ffmpeg", "ffprobe"]).exitCode,
+    ).toBe(0);
+
+    const { server, url } = serveBytes(await Bun.file(archive).bytes());
+    servers.push(server);
+
+    const userDataDir = join(workDir, "userData");
+    const binDir = join(userDataDir, "bin");
+    const existingDir = join(workDir, "ffmpeg");
+    writeFakeBinary(existingDir, "ffmpeg", "ffmpeg version 8.0");
+    writeFakeBinary(existingDir, "ffprobe", "ffprobe version 8.0");
+
+    const layer = makeLayer(binDir, { userDataDir, ffmpegBinDir: existingDir, ffmpegUrl: url });
+    await withIsolatedPath(makePathWithTar(workDir), async () => {
+      const status = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          yield* setup.setupFfmpeg({ targetDir: existingDir, forceDownload: true });
+          return yield* setup.getStatus;
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(status.ffmpegVersion).toBe("9.2");
+      expect(status.hdrTonemapFilter).toBe("zscale");
+    });
+  });
+
+  test("getStatus ignores non-executable yt-dlp files", async () => {
+    const workDir = makeTempDir();
+    const binDir = join(workDir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "yt-dlp"), fakeBinary("yt-dlp"));
+    chmodSync(join(binDir, "yt-dlp"), 0o644);
+
+    const layer = makeLayer(binDir);
+    await withIsolatedPath(join(workDir, "empty-path"), async () => {
+      const status = await Effect.runPromise(
+        BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(layer)),
+      );
+      expect(status.ytDlp).toBe(false);
     });
   });
 

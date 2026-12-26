@@ -14,9 +14,7 @@
     [FormatSortFieldEnum.SIZE]: "File Size",
   };
 
-  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
   const formatSort = $derived(preferences.data.video.custom.videoFormat.formatSort);
-  const active = $derived(isVideoCustom);
 
   const fullOrder = $derived(normalizeFormatSortOrder(formatSort.order));
   const activeRules = $derived(
@@ -52,14 +50,17 @@
 </script>
 
 <div class="space-y-1.5">
-  <div class={["text-sm font-medium", !active && "opacity-50"]}>Priority Order</div>
+  <div>
+    <div class="text-sm font-medium">Priority Order</div>
+    {#if !hasMultipleRules}
+      <p class="text-muted-foreground text-xs">
+        All sorting rules are Auto. Default yt-dlp order applies.
+      </p>
+    {/if}
+  </div>
 
-  {#if !hasMultipleRules}
-    <p class={["text-muted-foreground text-xs", !active && "opacity-50"]}>
-      All sorting rules are Auto — default yt-dlp order applies.
-    </p>
-  {:else}
-    <div class={["flex flex-col gap-1", !active && "opacity-50"]}>
+  {#if hasMultipleRules}
+    <div class="flex flex-col gap-1">
       {#each activeRules as field, index (field)}
         <div
           class="bg-muted/60 border-border/70 flex items-center justify-between rounded-md border px-2.5 py-1 text-xs"
@@ -70,7 +71,7 @@
               type="button"
               class="text-muted-foreground hover:text-foreground cursor-pointer rounded p-0.5 disabled:pointer-events-none disabled:opacity-30"
               aria-label={`Move ${FIELD_LABELS[field]} up`}
-              disabled={!active || index === 0}
+              disabled={index === 0}
               onclick={() => moveRule(index, -1)}
             >
               <HugeiconsIcon icon={ArrowUp01Icon} size={13} />
@@ -79,7 +80,7 @@
               type="button"
               class="text-muted-foreground hover:text-foreground cursor-pointer rounded p-0.5 disabled:pointer-events-none disabled:opacity-30"
               aria-label={`Move ${FIELD_LABELS[field]} down`}
-              disabled={!active || index === activeRules.length - 1}
+              disabled={index === activeRules.length - 1}
               onclick={() => moveRule(index, 1)}
             >
               <HugeiconsIcon icon={ArrowDown01Icon} size={13} />

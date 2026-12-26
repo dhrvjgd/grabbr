@@ -68,7 +68,8 @@ export const BootstrapPreferencesLayer = Layer.effect(
       }
 
       const selectedEncoder = current.video.custom.postProcessing.postProcessorArgs.encoder;
-      if (!result.encoders.includes(selectedEncoder)) {
+      // Only downgrade the saved encoder when detection succeeded cleanly, never on transient errors.
+      if (!result.error && !result.encoders.includes(selectedEncoder)) {
         yield* repo
           .set("video.custom.postProcessing.postProcessorArgs.encoder", FFmpegEncoderEnum.CPU)
           .pipe(Effect.ignore);
@@ -96,6 +97,7 @@ export const makeCoreAppLayer = (options?: {
   readonly desktopBridgeLayer?: Layer.Layer<DesktopBridge>;
   readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
   readonly pauseViaInterrupt?: boolean;
+  readonly stagingRegistryPath?: string;
   readonly systemEncodersLayer?: Layer.Layer<SystemEncoders>;
 }) => {
   const spawner = options?.spawnerLayer ?? NodeChildProcessSpawnerLayer;
@@ -120,10 +122,20 @@ export const makeCoreAppLayer = (options?: {
   const binarySetup = options?.binarySetupLayer
     ? options.binarySetupLayer.pipe(Layer.provideMerge(baseServices))
     : BinarySetup.layer.pipe(Layer.provideMerge(baseServices));
-  const downloadManager = DownloadManager.makeLayer({
-    checkOnline: options?.checkOnline,
-    pauseViaInterrupt: options?.pauseViaInterrupt,
-  }).pipe(Layer.provideMerge(systemEncoders), Layer.provideMerge(binarySetup));
+  const useCustomDownloadManager =
+    options?.checkOnline !== undefined ||
+    options?.pauseViaInterrupt !== undefined ||
+    options?.stagingRegistryPath !== undefined ||
+    options?.dbPath !== undefined;
+  const downloadManager = (
+    useCustomDownloadManager
+      ? DownloadManager.makeLayer({
+          checkOnline: options?.checkOnline,
+          pauseViaInterrupt: options?.pauseViaInterrupt,
+          stagingRegistryPath: options?.stagingRegistryPath,
+        })
+      : DownloadManager.layer
+  ).pipe(Layer.provideMerge(systemEncoders), Layer.provideMerge(binarySetup));
   const ytdlpService = YtDlpService.layer.pipe(Layer.provideMerge(downloadManager));
 
   return BootstrapPreferencesLayer.pipe(Layer.provideMerge(ytdlpService));

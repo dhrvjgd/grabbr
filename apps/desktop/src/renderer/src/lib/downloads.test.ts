@@ -62,29 +62,65 @@ beforeEach(() => {
 });
 
 describe("sourceForUrl", () => {
-  it("classifies YouTube, Instagram, and unknown hosts", () => {
+  it("classifies YouTube, Instagram, known sites, and external hosts", () => {
     expect(sourceForUrl("https://www.youtube.com/watch?v=abc")).toBe("YouTube");
     expect(sourceForUrl("youtu.be/abc")).toBe("YouTube");
     expect(sourceForUrl("https://www.instagram.com/reel/xyz/")).toBe("Instagram");
-    expect(sourceForUrl("https://example.com/video")).toBe("External");
+    expect(sourceForUrl("https://vimeo.com/123456")).toBe("Vimeo");
+    expect(sourceForUrl("https://x.com/user/status/1")).toBe("X");
+    expect(sourceForUrl("https://example.com/video")).toBe("example.com");
   });
 });
 
 describe("summaryForPreferences", () => {
-  it("summarizes audio/video presets and custom args", () => {
+  it("summarizes audio and video settings", () => {
     let prefs = clonePrefs();
-    expect(summaryForPreferences(prefs)).toBe("Best MP3");
+    expect(summaryForPreferences(prefs)).toBe("MP3");
 
-    prefs = withByPath(prefs, "audio.preset", "custom");
     prefs = withByPath(prefs, "audio.custom.postProcessing.audioFormat", "flac");
     expect(summaryForPreferences(prefs)).toBe("FLAC");
 
-    let videoPrefs = clonePrefs();
-    videoPrefs = withByPath(videoPrefs, "type", "video");
-    expect(summaryForPreferences(videoPrefs)).toBe("Best");
+    const videoPrefs = withByPath(clonePrefs(), "type", "video");
+    expect(summaryForPreferences(videoPrefs)).toBe("Best MP4");
+  });
 
-    videoPrefs = withByPath(videoPrefs, "base.general.customArgs", "--format bv+ba/best");
-    expect(summaryForPreferences(videoPrefs)).toBe("Custom Args");
+  it("reflects per-download overrides in the summary", () => {
+    const prefs = clonePrefs();
+    expect(
+      summaryForPreferences(prefs, {
+        type: "video",
+        videoFormat: "bv[height<=720]+ba/b[height<=720]/best",
+        mergeOutputFormat: "mkv",
+        audioLang: "ja",
+        subtitleMode: "save",
+        convertSubs: "srt",
+        clipStart: "0:10",
+        clipEnd: "0:45",
+      }),
+    ).toBe("720p MKV · JA · SRT · 00:10-00:45");
+
+    expect(
+      summaryForPreferences(withByPath(prefs, "video.custom.videoFormat.audioLang", "en"), {
+        type: "video",
+        audioLang: null,
+      }),
+    ).toBe("Best MP4");
+
+    expect(
+      summaryForPreferences(prefs, {
+        type: "video",
+        videoFormat: "bv[height<=2160]+ba/b[height<=2160]/best",
+        mergeOutputFormat: "mkv",
+      }),
+    ).toBe("2160p MKV");
+
+    expect(
+      summaryForPreferences(prefs, {
+        type: "video",
+        subtitleMode: "embed_save",
+        convertSubs: "vtt",
+      }),
+    ).toBe("Best MP4 · VTT");
   });
 });
 
@@ -114,6 +150,30 @@ describe("downloads state", () => {
     expect(item?.status).toBe("failed");
     expect(item?.error).toBe("bad url");
     expect(item?.url).toBe("https://www.youtube.com/watch?v=abc");
+  });
+
+  it("preserves overrides and playlistItems when applyRetry merges an early error", () => {
+    downloads.add(
+      makeItem({
+        id: "old-id",
+        status: "failed",
+        playlistItems: "1,3",
+        overrides: { type: "video", clipStart: "00:10", clipEnd: "00:20" },
+      }),
+    );
+    downloads.applyError({ id: "new-id", name: "Error", msg: "boom" });
+    downloads.applyRetry("old-id", "new-id", {
+      mediaType: "video",
+      summary: "Best MP4 · 00:10-00:20",
+    });
+
+    const merged = downloads.items.find((entry) => entry.id === "new-id");
+    expect(merged?.playlistItems).toBe("1,3");
+    expect(merged?.overrides).toEqual({
+      type: "video",
+      clipStart: "00:10",
+      clipEnd: "00:20",
+    });
   });
 
   it("keeps zero-history downloads pruned when the start response arrives late", () => {
@@ -164,7 +224,53 @@ describe("downloads state", () => {
     expect(downloads.activeCountExcluding("a")).toBe(1);
 
     downloads.clearCompleted();
+    expect(downloads.items.map((item) => item.id)).toEqual(["a", "b", "d"]);
+
+    downloads.clearFailed();
     expect(downloads.items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  it("handles pause/progress guards, late add preserving live fields, and case-insensitive dedupe", () => {
+    downloads.add(makeItem({ id: "live-1", downloadedBytes: 50, totalBytes: 100 }));
+    downloads.applyProgress({
+      id: "live-1",
+      downloadedBytes: 80,
+      totalBytesEstimate: 100,
+      speed: 1000,
+      eta: 2,
+    });
+    downloads.applyPaused({ id: "live-1" });
+    expect(downloads.items[0]?.status).toBe("paused");
+    expect(downloads.items[0]?.speed).toBeUndefined();
+    expect(downloads.items[0]?.eta).toBeUndefined();
+
+    // Progress updates while paused are ignored.
+    downloads.applyProgress({ id: "live-1", downloadedBytes: 95, totalBytesEstimate: 100 });
+    expect(downloads.items[0]?.downloadedBytes).toBe(80);
+
+    // Late add preserves existing live fields instead of clobbering status/progress.
+    downloads.add(makeItem({ id: "live-1", status: "downloading", downloadedBytes: 0 }));
+    expect(downloads.items[0]?.status).toBe("paused");
+    expect(downloads.items[0]?.downloadedBytes).toBe(80);
+
+    // Prune respects completedAt over insertion order.
+    downloads.items.splice(0, downloads.items.length);
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    downloads.add(makeItem({ id: "old-done", status: "done", completedAt: 100 }));
+    downloads.add(makeItem({ id: "new-done", status: "done", completedAt: 200 }));
+    expect(downloads.items.map((i) => i.id)).toEqual(["new-done"]);
+
+    // Case-insensitive dedupeFilePath removes prior matching done entry.
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 10);
+    downloads.items.splice(0, downloads.items.length);
+    downloads.add(makeItem({ id: "d1", status: "done", filePath: "/tmp/Video.MP4" }));
+    downloads.add(makeItem({ id: "d2", status: "exists", filePath: "/tmp/video.mp4" }));
+    downloads.applyRetry("d2", "d3", {
+      mediaType: "video",
+      summary: "Best",
+      dedupeFilePath: "/tmp/video.mp4",
+    });
+    expect(downloads.items.map((i) => i.id)).toEqual(["d3"]);
   });
 });
 

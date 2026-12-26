@@ -1,12 +1,13 @@
 export const formatBytes = (bytes: number): string => {
-  if (bytes < 1000) return `${bytes} B`;
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1000) return `${Math.round(bytes)} B`;
   if (bytes < 1e6) return `${(bytes / 1e3).toFixed(1)} KB`;
   if (bytes < 1e9) return `${(bytes / 1e6).toFixed(1)} MB`;
   return `${(bytes / 1e9).toFixed(2)} GB`;
 };
 
 export const formatSpeed = (speed?: number): string => {
-  if (speed === undefined) return "";
+  if (speed === undefined || !Number.isFinite(speed) || speed <= 0) return "";
   return speed >= 1e6
     ? `${(speed / 1e6).toFixed(1)} MB/s`
     : speed >= 1e3
@@ -15,7 +16,7 @@ export const formatSpeed = (speed?: number): string => {
 };
 
 export const formatEta = (eta?: number): string => {
-  if (eta === undefined) return "";
+  if (eta === undefined || !Number.isFinite(eta) || eta < 0) return "";
   const seconds = Math.round(eta);
   if (seconds < 60) return `${seconds}s left`;
   if (seconds < 3600) {
@@ -27,10 +28,11 @@ export const formatEta = (eta?: number): string => {
 };
 
 export const formatDuration = (duration?: number): string => {
-  if (!duration) return "";
-  const hours = Math.floor(duration / 3600);
-  const minutes = Math.floor((duration % 3600) / 60);
-  const seconds = Math.floor(duration % 60);
+  if (duration === undefined || !Number.isFinite(duration) || duration <= 0) return "";
+  const totalSeconds = Math.floor(duration);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
   return hours > 0
     ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
     : `${minutes}:${String(seconds).padStart(2, "0")}`;

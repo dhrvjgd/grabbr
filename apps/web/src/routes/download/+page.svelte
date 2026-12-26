@@ -95,7 +95,7 @@
     try {
       await navigator.share({
         title: "Download Grabbr",
-        text: "Grabbr media downloader for YouTube and Instagram",
+        text: "Grabbr desktop media downloader built on yt-dlp and FFmpeg",
         url: window.location.href,
       });
     } catch {
@@ -213,6 +213,22 @@
         <p class="text-muted-foreground mt-3 max-w-md font-mono text-[11px] break-all">
           {selectedBuild.filename}
         </p>
+        <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
+          {selectedBuild.installHint}
+        </p>
+        {#if detection.os === "windows" && detection.arch === "arm64"}
+          <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
+            No native Windows ARM64 installer is published yet. This x64 build runs via Windows
+            emulation.
+          </p>
+        {/if}
+        {#if selectedBuild.os === "macos" || selectedBuild.os === "windows"}
+          <p class="text-muted-foreground mt-2 max-w-md text-xs leading-relaxed">
+            Builds are unsigned, so {selectedBuild.os === "macos"
+              ? "macOS Gatekeeper"
+              : "Windows SmartScreen"} may show a warning on first launch.
+          </p>
+        {/if}
       {:else}
         <img src={grabbrIcon} alt="" width="56" height="56" class="size-14 rounded-md" />
         <p class="text-muted-foreground mt-8 font-mono text-[11px] tracking-[0.25em] uppercase">
@@ -252,7 +268,7 @@
           {const isDetected = $derived(detectedId === build.id)}
           <a
             href={build.downloadUrl}
-            aria-current={isDetected ? "true" : undefined}
+            data-detected={isDetected ? "true" : undefined}
             class="group bg-card flex items-center gap-3 border px-4 py-3.5 transition-[border-color,background-color] duration-150 ease-out {isDetected
               ? 'border-foreground'
               : 'border-input hover:border-foreground/60'}"

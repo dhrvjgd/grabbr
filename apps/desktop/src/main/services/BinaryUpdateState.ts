@@ -14,7 +14,7 @@ export class BinaryUpdateStateService extends Context.Service<
     BinaryUpdateStateService,
     Effect.gen(function* () {
       const stateRef = yield* Ref.make<BinaryUpdateState>({ ytDlp: "idle", ffmpeg: "idle" });
-      const pubsub = yield* PubSub.bounded<BinaryUpdateState>({ capacity: 32, replay: 0 });
+      const pubsub = yield* PubSub.sliding<BinaryUpdateState>({ capacity: 32 });
       yield* Effect.addFinalizer(() => PubSub.shutdown(pubsub));
 
       const update = (fn: (current: BinaryUpdateState) => BinaryUpdateState) =>

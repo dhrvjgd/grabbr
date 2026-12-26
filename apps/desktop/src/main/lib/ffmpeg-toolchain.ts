@@ -1,5 +1,5 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
-import { mkdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { mkdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -66,18 +66,32 @@ export const readSavedToolchainConfigSync = (userDataDir: string): SavedToolchai
   }
 };
 
+const canonicalComparePath = (filePath: string): string => {
+  const normalized = resolve(filePath);
+  return process.platform === "win32" || process.platform === "darwin"
+    ? normalized.toLowerCase()
+    : normalized;
+};
+
 export const saveToolchainConfig = async (
   userDataDir: string,
   ffmpegPath: string,
   ffprobePath: string,
 ): Promise<void> => {
   await mkdir(userDataDir, { recursive: true });
-  const payload: SavedToolchainConfig = { ffmpegPath, ffprobePath };
-  await writeFile(
-    getSavedToolchainConfigPath(userDataDir),
-    JSON.stringify(payload, null, 2),
-    "utf8",
-  );
+  const targetPath = getSavedToolchainConfigPath(userDataDir);
+  const tempPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const payload: SavedToolchainConfig = {
+    ffmpegPath: resolve(ffmpegPath),
+    ffprobePath: resolve(ffprobePath),
+  };
+  await writeFile(tempPath, JSON.stringify(payload, null, 2), "utf8");
+  try {
+    await rename(tempPath, targetPath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 };
 
 export const clearSavedToolchainConfig = async (userDataDir: string): Promise<void> => {
@@ -85,9 +99,9 @@ export const clearSavedToolchainConfig = async (userDataDir: string): Promise<vo
 };
 
 export const isExecutableFileSync = (candidate: string): boolean => {
-  if (!existsSync(candidate)) return false;
-  if (process.platform === "win32") return true;
   try {
+    if (!statSync(candidate).isFile()) return false;
+    if (process.platform === "win32") return true;
     accessSync(candidate, constants.X_OK);
     return true;
   } catch {
@@ -121,11 +135,11 @@ export const resolveFfmpegSelection = async (
   let ffprobePath: string;
 
   if (info.isDirectory()) {
-    ffmpegPath = join(trimmed, ffmpegBin);
-    ffprobePath = join(trimmed, ffprobeBin);
+    ffmpegPath = resolve(join(trimmed, ffmpegBin));
+    ffprobePath = resolve(join(trimmed, ffprobeBin));
   } else if (info.isFile()) {
-    ffmpegPath = trimmed;
-    ffprobePath = join(dirname(trimmed), ffprobeBin);
+    ffmpegPath = resolve(trimmed);
+    ffprobePath = resolve(join(dirname(ffmpegPath), ffprobeBin));
   } else {
     return {
       ok: false,
@@ -137,6 +151,9 @@ export const resolveFfmpegSelection = async (
   if (!ffmpegStat?.isFile()) {
     return { ok: false, message: `Could not find ${ffmpegBin} in ${dirname(ffmpegPath)}.` };
   }
+  if (!isExecutableFileSync(ffmpegPath)) {
+    return { ok: false, message: `${ffmpegBin} is not executable: ${ffmpegPath}` };
+  }
 
   const ffprobeStat = await stat(ffprobePath).catch(() => null);
   if (!ffprobeStat?.isFile()) {
@@ -144,6 +161,9 @@ export const resolveFfmpegSelection = async (
       ok: false,
       message: `Found ${ffmpegBin}, but ${ffprobeBin} is missing in ${dirname(ffmpegPath)}.`,
     };
+  }
+  if (!isExecutableFileSync(ffprobePath)) {
+    return { ok: false, message: `${ffprobeBin} is not executable: ${ffprobePath}` };
   }
 
   return { ok: true, ffmpegPath, ffprobePath };
@@ -161,10 +181,10 @@ export const cleanupLegacyFfmpegBinDir = async (
   },
 ): Promise<void> => {
   const resolvedActiveFfmpeg = activePaths?.ffmpegPath
-    ? resolve(activePaths.ffmpegPath)
+    ? canonicalComparePath(activePaths.ffmpegPath)
     : undefined;
   const resolvedActiveFfprobe = activePaths?.ffprobePath
-    ? resolve(activePaths.ffprobePath)
+    ? canonicalComparePath(activePaths.ffprobePath)
     : undefined;
 
   const ffmpegBin = ffmpegExeName("ffmpeg");
@@ -178,7 +198,7 @@ export const cleanupLegacyFfmpegBinDir = async (
     join(legacyBinDir, `.${ffmpegBin}.staging`),
     join(legacyBinDir, `.${ffprobeBin}.staging`),
   ]) {
-    const resolvedFile = resolve(file);
+    const resolvedFile = canonicalComparePath(file);
     if (resolvedFile === resolvedActiveFfmpeg || resolvedFile === resolvedActiveFfprobe) {
       continue;
     }

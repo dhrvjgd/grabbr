@@ -6,7 +6,11 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   BUN_VERSION: "1.5.0"
@@ -15,6 +19,7 @@ jobs:
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
 
     strategy:
       fail-fast: false
@@ -45,6 +50,9 @@ jobs:
 
       - name: Typecheck
         run: bun run check-types
+
+      - name: Lint
+        run: bun run lint
 
       - name: Run Tests
         if: runner.os != 'Windows'
@@ -81,11 +89,15 @@ jobs:
             apps/desktop/dist/*.blockmap
             apps/desktop/dist/latest*.yml
           if-no-files-found: error
+          retention-days: 7
 
   release:
     name: Create Draft Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
 
     steps:
       - name: Check out Git repository
@@ -102,12 +114,17 @@ jobs:
           path: release-artifacts
 
       - name: Merge & Verify Update Manifests
-        run: bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          EXPECTED_VERSION="${TAG_NAME#v}"
+          bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist --expected-version "${EXPECTED_VERSION}"
 
       - name: Release
         uses: softprops/action-gh-release@v3
         with:
           draft: true
+          generate_release_notes: true
           files: release-dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,24 +1,50 @@
-name: CI
+name: Test & Verify
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   BUN_VERSION: "1.5.0"
 
 jobs:
-  check:
-    name: Typecheck and test (${{ matrix.os }})
+  verify:
+    name: Test, Verify & Build (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - label: Linux x64
+            os: ubuntu-latest
+            build-script: build:linux
+            artifact-name: grabbr-linux-x64
+          - label: Linux arm64
+            os: ubuntu-24.04-arm
+            build-script: build:linux
+            artifact-name: grabbr-linux-arm64
+          - label: macOS arm64
+            os: macos-26
+            build-script: build:mac
+            artifact-name: grabbr-macos-arm64
+          - label: macOS x64
+            os: macos-26-intel
+            build-script: build:mac
+            artifact-name: grabbr-macos-x64
+          - label: Windows x64
+            os: windows-latest
+            build-script: build:win
+            artifact-name: grabbr-windows-x64
 
     steps:
       - name: Check out Git repository
@@ -55,3 +81,37 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: apps/web
         run: bun run test
+
+      - name: Build web app
+        if: matrix.os == 'ubuntu-latest'
+        run: bun run build:web
+
+      - name: Build desktop app
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: bun run ${{ matrix.build-script }}
+
+      - name: List build artifacts
+        if: runner.os != 'Windows'
+        run: ls -lh apps/desktop/dist
+
+      - name: List Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-ChildItem apps/desktop/dist | Format-Table Name, Length, FullName
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: |
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.deb
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.zip
+            apps/desktop/dist/*.blockmap
+            apps/desktop/dist/latest*.yml
+          if-no-files-found: error
+          retention-days: 7

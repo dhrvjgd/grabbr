@@ -1,5 +1,5 @@
 pkgbase = grabbr-bin
-	pkgdesc = Desktop YouTube and Instagram downloader built on Electron, yt-dlp, and FFmpeg
+	pkgdesc = Desktop media downloader built on Electron, yt-dlp, and FFmpeg
 	pkgver = 0.5.1
 	pkgrel = 1
 	url = https://github.com/dhrvjgd/grabbr

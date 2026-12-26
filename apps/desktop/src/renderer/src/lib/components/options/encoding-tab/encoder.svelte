@@ -10,17 +10,19 @@
     FFmpegEncoderEnum.NVIDIA,
     FFmpegEncoderEnum.AMD,
     FFmpegEncoderEnum.INTEL,
+    FFmpegEncoderEnum.VIDEOTOOLBOX,
+    FFmpegEncoderEnum.VAAPI,
   ] as const;
 
-  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
-  const enabled = $derived(
-    isVideoCustom && preferences.data.video.custom.postProcessing.postProcessorArgs.enabled,
-  );
+  const enabled = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs.enabled);
   const currentEncoder = $derived(
     preferences.data.video.custom.postProcessing.postProcessorArgs.encoder,
   );
   const supportedEncoders = $derived(preferences.data.supportedEncoders);
   const detectionError = $derived(preferences.data.encoderDetectionError);
+  const selectedUnsupported = $derived(
+    currentEncoder !== FFmpegEncoderEnum.CPU && !supportedEncoders.includes(currentEncoder),
+  );
 
   const labelForEncoder = (enc: FFmpegEncoderEnum): string => {
     switch (enc) {
@@ -30,6 +32,10 @@
         return "AMD";
       case FFmpegEncoderEnum.INTEL:
         return "Intel";
+      case FFmpegEncoderEnum.VIDEOTOOLBOX:
+        return "Apple";
+      case FFmpegEncoderEnum.VAAPI:
+        return "VAAPI";
       case FFmpegEncoderEnum.CPU:
         return "CPU";
     }
@@ -39,14 +45,14 @@
     enc === FFmpegEncoderEnum.CPU || supportedEncoders.includes(enc);
 
   const tooltipForUnsupported = (enc: FFmpegEncoderEnum): string =>
-    detectionError || `Unavailable: no ${labelForEncoder(enc)} GPU detected`;
+    detectionError || `Unavailable: ${labelForEncoder(enc)} encoder not detected on this system`;
 </script>
 
 <div class="space-y-1.5">
-  <div class={["space-y-0.5", !enabled && "opacity-50"]}>
+  <div class={[!enabled && "opacity-50"]}>
     <div class="text-sm font-medium">Encoder</div>
-    <p class="text-muted-foreground text-xs leading-relaxed">
-      Dedicated GPU is recommended; otherwise use CPU. Avoid integrated GPU.
+    <p class="text-muted-foreground text-xs leading-tight">
+      Hardware encoders are much faster; CPU gives the best compression.
     </p>
   </div>
   <ToggleGroup
@@ -88,4 +94,10 @@
       {/if}
     {/each}
   </ToggleGroup>
+  {#if selectedUnsupported}
+    <p class="text-xs text-amber-600 dark:text-amber-400">
+      {labelForEncoder(currentEncoder)} is not currently detected; switch to CPU or verify your FFmpeg
+      build.
+    </p>
+  {/if}
 </div>

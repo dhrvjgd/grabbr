@@ -32,10 +32,15 @@ const readBrowserWebglRenderer = (): string | null => {
     const canvas = document.createElement("canvas");
     const gl = (canvas.getContext("webgl") ??
       canvas.getContext("experimental-webgl")) as WebGLRenderingContext | null;
-    const debugInfo = gl?.getExtension("WEBGL_debug_renderer_info");
-    if (gl && debugInfo) {
-      const value = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
-      return typeof value === "string" ? value : null;
+    if (!gl) return null;
+    try {
+      const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+      if (debugInfo) {
+        const value = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
+        return typeof value === "string" ? value : null;
+      }
+    } finally {
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   } catch {
     // WebGL blocked or unavailable.

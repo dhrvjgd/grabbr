@@ -23,18 +23,23 @@ import {
   isPlaylistUrl,
   isValidUrl,
   normalizeMediaUrl,
+  sourceForUrl,
   validateExternalHttpUrl,
 } from "../src/url";
 import {
+  applyAudioLanguageToFormat,
+  buildDownloadSectionArg,
+  formatLanguageLabel,
   FormatSortAudioCodecEnum,
   FormatSortFieldEnum,
   FormatSortHdrEnum,
-  hasJsRuntimeFlag,
-  hasUnbalancedQuotes,
+  normalizeAudioLanguage,
+  normalizeClipTimestamp,
   normalizeFormatSortOrder,
+  normalizeSubtitleLangs,
   normalizeVideoFormatSelector,
-  parseCustomYtDlpArgs,
-  stripJsRuntimeFlags,
+  parseTimestampToSeconds,
+  sanitizeCliArgsForDisplay,
   VideoCodecEnum,
 } from "../src/ytdlp";
 
@@ -58,6 +63,20 @@ describe("Media URL validation", () => {
       "https://instagram.com/p/C12345",
       "https://m.instagram.com/tv/C12345",
       "https://instagr.am/p/C12345",
+      "https://www.instagram.com/share/reel_abc/",
+      "https://www.youtube.com/watch/?v=dQw4w9WgXcQ",
+      "https://www.youtube.com/@SomeCreator",
+      "https://www.youtube.com/channel/UC123",
+      "https://www.youtube-nocookie.com/embed/videoseries?list=PL123",
+      "https://music.youtube.com/browse/MPREb_123",
+      "https://studio.youtube.com/video/abc123/edit",
+      "https://vimeo.com/123456",
+      "https://x.com/user/status/123456",
+      "https://www.tiktok.com/@user/video/123456",
+      "https://www.twitch.tv/videos/123456",
+      "https://soundcloud.com/artist/track",
+      "http://localhost:3000/video.mp4",
+      "youtube.com:443/watch?v=dQw4w9WgXcQ",
     ];
 
     for (const url of validUrls) {
@@ -69,15 +88,28 @@ describe("Media URL validation", () => {
 
   test("accepts playlist URLs and distinguishes them from single videos", () => {
     expect(isValidUrl("https://www.youtube.com/playlist?list=PL123abc")).toBe(true);
+    expect(isValidUrl("https://www.youtube.com/playlist/?list=PL123abc")).toBe(true);
     expect(isValidUrl("https://www.youtube.com/watch?list=PL123abc")).toBe(true);
     expect(isValidUrl("https://www.youtube.com/playlist")).toBe(false);
     expect(isValidUrl("https://www.youtube.com/playlist?list=")).toBe(false);
 
     expect(isPlaylistUrl("https://www.youtube.com/playlist?list=PL123abc")).toBe(true);
+    expect(isPlaylistUrl("https://www.youtube.com/playlist/?list=PL123abc")).toBe(true);
+    expect(isPlaylistUrl("https://www.youtube.com/embed/videoseries?list=PL123abc")).toBe(true);
     expect(isPlaylistUrl("https://www.youtube.com/watch?list=PL123abc")).toBe(true);
     expect(isPlaylistUrl("https://www.youtube.com/watch?v=abc&list=PL123abc")).toBe(false);
     expect(isPlaylistUrl("https://www.youtube.com/watch?v=abc")).toBe(false);
     expect(isPlaylistUrl("https://www.instagram.com/reel/C12345/")).toBe(false);
+  });
+
+  test("sourceForUrl labels known platforms and falls back to hostname", () => {
+    expect(sourceForUrl("https://youtu.be/abc")).toBe("YouTube");
+    expect(sourceForUrl("https://www.instagram.com/reel/1/")).toBe("Instagram");
+    expect(sourceForUrl("https://vimeo.com/123")).toBe("Vimeo");
+    expect(sourceForUrl("https://twitter.com/a/status/1")).toBe("X");
+    expect(sourceForUrl("https://www.tiktok.com/@a/video/1")).toBe("TikTok");
+    expect(sourceForUrl("https://www.reddit.com/r/all/comments/1/")).toBe("Reddit");
+    expect(sourceForUrl("https://cdn.example.org/video.mp4")).toBe("cdn.example.org");
   });
 
   test("normalizes scheme-less supported URLs", async () => {
@@ -101,13 +133,16 @@ describe("Media URL validation", () => {
       "https://www.youtube.com/watch?v=",
       "https://youtu.be/",
       "https://www.youtube.com/shorts/",
-      "https://www.youtube.com/channel/UC123",
+      "https://youtu.be/extra/segment",
       "https://www.youtube-nocookie.com/watch?v=dQw4w9WgXcQ",
       "https://www.instagram.com/username/",
       "https://www.instagram.com/reel/",
       "https://www.instagram.com/reels/",
+      "https://www.instagram.com/reels/audio/123/",
       "https://www.instagram.com/stories/user/123/",
-      "https://vimeo.com/123456",
+      "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+      "https://example.com/thumb.webp",
+      "https://example.com/image.png?size=large",
     ];
 
     for (const url of invalidUrls) {
@@ -180,10 +215,10 @@ describe("Preferences schema and immutable path helpers", () => {
     // Svelte $state proxies cannot be passed to structuredClone.
     const proxied = new Proxy(structuredClone(DefaultPreferences), {});
 
-    const updated = withByPath(proxied, "audio.preset", "custom");
+    const updated = withByPath(proxied, "audio.custom.postProcessing.audioFormat", "flac");
 
-    expect(getByPath(updated, "audio.preset")).toBe("custom");
-    expect(getByPath(proxied, "audio.preset")).toBe("best");
+    expect(getByPath(updated, "audio.custom.postProcessing.audioFormat")).toBe("flac");
+    expect(getByPath(proxied, "audio.custom.postProcessing.audioFormat")).toBe("mp3");
     // Result must be plain data, not another proxy wrapping the source.
     expect(Reflect.getPrototypeOf(updated)).toBe(Object.prototype);
     expect(getByPath(updated, "supportedEncoders")).toEqual(["cpu"]);
@@ -212,7 +247,7 @@ describe("Preferences schema and immutable path helpers", () => {
     expect(isReadOnlyPreferencePath("appVersion")).toBe(true);
     expect(isReadOnlyPreferencePath("supportedEncoders")).toBe(true);
     expect(isReadOnlyPreferencePath("encoderDetectionError")).toBe(true);
-    expect(isReadOnlyPreferencePath("audio.preset")).toBe(false);
+    expect(isReadOnlyPreferencePath("audio.custom.postProcessing.audioFormat")).toBe(false);
   });
 
   test("upgrades legacy height-capped video format selectors", () => {
@@ -265,55 +300,23 @@ describe("Preferences schema and immutable path helpers", () => {
     ]);
   });
 
-  test("parses custom yt-dlp arguments with quotes, escapes, and quote validation", () => {
-    expect(parseCustomYtDlpArgs("")).toEqual([]);
-    expect(parseCustomYtDlpArgs("   ")).toEqual([]);
+  test("sanitizes credential flags for display and deletes keys via withByPath", () => {
     expect(
-      parseCustomYtDlpArgs(
-        '--concurrent-fragments 4 --sub-langs "en.*,ja" --sponsorblock-mark all',
-      ),
-    ).toEqual([
-      "--concurrent-fragments",
-      "4",
-      "--sub-langs",
-      "en.*,ja",
-      "--sponsorblock-mark",
-      "all",
-    ]);
-    expect(parseCustomYtDlpArgs(`--paths 'C:\\Media\\YouTube' -o "a \\"b\\" c"`)).toEqual([
-      "--paths",
-      "C:\\Media\\YouTube",
-      "-o",
-      'a "b" c',
-    ]);
-    expect(parseCustomYtDlpArgs('--limit-rate 5M\n--sub-langs "en.*,ja"\n  --embed-subs')).toEqual([
-      "--limit-rate",
-      "5M",
-      "--sub-langs",
-      "en.*,ja",
-      "--embed-subs",
-    ]);
-    expect(hasUnbalancedQuotes('--limit-rate "5M')).toBe(true);
-    expect(hasUnbalancedQuotes("--limit-rate '5M")).toBe(true);
-    expect(hasUnbalancedQuotes('--sub-langs "en.*"')).toBe(false);
-    expect(hasJsRuntimeFlag(["--js-runtimes", "deno"])).toBe(true);
-    expect(hasJsRuntimeFlag(["--js-runtimes=bun"])).toBe(true);
-    expect(hasJsRuntimeFlag(["--no-js-runtimes"])).toBe(true);
-    expect(hasJsRuntimeFlag(["--limit-rate", "5M"])).toBe(false);
-    expect(
-      stripJsRuntimeFlags([
-        "--limit-rate",
-        "5M",
-        "--js-runtimes",
-        "deno",
-        "--js-runtimes=bun",
-        "--no-js-runtimes",
-        "--js-runtimes",
-        "--embed-subs",
-        "--",
-        "--no-js-runtimes",
+      sanitizeCliArgsForDisplay([
+        "--password",
+        "secret",
+        "--proxy",
+        "http://alice:pw@127.0.0.1:8080",
       ]),
-    ).toEqual(["--limit-rate", "5M", "--embed-subs", "--", "--no-js-runtimes"]);
+    ).toEqual(["--password", "[redacted]", "--proxy", "http://[redacted]@127.0.0.1:8080"]);
+
+    // withByPath deletes undefined properties and clones values.
+    const removed = withByPath(
+      withByPath(DefaultPreferences, "base.general.compatOptions", "no-keep-subs"),
+      "base.general.compatOptions",
+      undefined,
+    );
+    expect("compatOptions" in removed.base.general).toBe(false);
   });
 });
 
@@ -358,11 +361,105 @@ describe("Binary version parsing and minimum checks", () => {
         gitDate: "20261215",
       }),
     ).toBe(true);
+    expect(parseFfmpegVersion("ffmpeg version 7:7.1.1-1ubuntu1 Copyright")).toEqual({
+      label: "7.1.1",
+      kind: "release",
+      release: "7.1.1",
+    });
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version 7:7.1.1-1ubuntu1", {
+        release: "7.1",
+        gitDate: null,
+      }),
+    ).toBe(true);
     expect(
       isFfmpegVersionSatisfied("ffmpeg version N-123456-gabcdef0-20261201", {
         release: "7.1",
         gitDate: null,
       }),
     ).toBe(true);
+    expect(
+      isFfmpegVersionSatisfied("ffmpeg version N-123456-gabcdef0-20261201", {
+        release: "7.1",
+        gitDate: "invalid",
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("Audio language, subtitle language, and clip section helpers", () => {
+  test("defaults playlistFolder to true", () => {
+    expect(DefaultPreferences.base.filesystem.playlistFolder).toBe(true);
+  });
+
+  test("normalizes audio language tags while preserving case and rejecting injection", () => {
+    expect(normalizeAudioLanguage(" en-US ")).toBe("en-US");
+    expect(normalizeAudioLanguage("zh-Hans")).toBe("zh-Hans");
+    expect(normalizeAudioLanguage("hi")).toBe("hi");
+    expect(normalizeAudioLanguage("")).toBeUndefined();
+    expect(normalizeAudioLanguage("en]ba")).toBeUndefined();
+    expect(normalizeAudioLanguage("en/ja")).toBeUndefined();
+  });
+
+  test("applies audio language to known selectors with safe fallbacks", () => {
+    expect(applyAudioLanguageToFormat("bestaudio/best", "en")).toBe(
+      "ba[language=en]/ba[language^=en-]/bestaudio/best",
+    );
+    expect(applyAudioLanguageToFormat("bestaudio/best", "pt-BR")).toBe(
+      "ba[language=pt-BR]/bestaudio/best",
+    );
+    expect(applyAudioLanguageToFormat("bv+ba/best", "ja")).toBe(
+      "bv+(ba[language=ja]/ba[language^=ja-]/ba)/b[language=ja]/b[language^=ja-]/best",
+    );
+    expect(applyAudioLanguageToFormat("bv[height<=1080]+ba/best", "en-US")).toBe(
+      "bv[height<=1080]+(ba[language=en-US]/ba)/b[height<=1080][language=en-US]/b[height<=1080]/best",
+    );
+    expect(applyAudioLanguageToFormat("custom_format", "en")).toBe("custom_format");
+    expect(applyAudioLanguageToFormat("bv+ba/best", null)).toBe("bv+ba/best");
+  });
+
+  test("normalizes comma-separated subtitle languages", () => {
+    expect(normalizeSubtitleLangs(" en, es , en.*, en ")).toBe("en,es,en.*");
+    expect(normalizeSubtitleLangs("   ")).toBeUndefined();
+    expect(normalizeSubtitleLangs(";;,!!")).toBeUndefined();
+    expect(normalizeSubtitleLangs("en, bad;lang, ja")).toBe("en,ja");
+  });
+
+  test("parses and validates clip timestamps and sections", () => {
+    expect(parseTimestampToSeconds("90")).toBe(90);
+    expect(parseTimestampToSeconds("1:30")).toBe(90);
+    expect(parseTimestampToSeconds("01:02:03.5")).toBe(3723.5);
+    expect(parseTimestampToSeconds("1:99")).toBeUndefined();
+    expect(normalizeClipTimestamp("90.5")).toBe("01:30.5");
+    expect(normalizeClipTimestamp("3661")).toBe("01:01:01");
+
+    expect(buildDownloadSectionArg("", "")).toEqual({});
+    expect(buildDownloadSectionArg("10", "45")).toEqual({
+      section: "*00:10-00:45",
+      label: "00-10 to 00-45",
+      startSeconds: 10,
+      endSeconds: 45,
+    });
+    expect(buildDownloadSectionArg("1:05", "")).toEqual({
+      section: "*01:05-inf",
+      label: "01-05 to end",
+      startSeconds: 65,
+      endSeconds: undefined,
+    });
+    expect(buildDownloadSectionArg("", "2:00")).toEqual({
+      section: "*00:00-02:00",
+      label: "00-00 to 02-00",
+      startSeconds: undefined,
+      endSeconds: 120,
+    });
+    expect(buildDownloadSectionArg("2:00", "1:00").error).toBeTruthy();
+    expect(buildDownloadSectionArg("", "0").error).toBeTruthy();
+    expect(buildDownloadSectionArg("abc", "").error).toBeTruthy();
+  });
+
+  test("formats language labels gracefully", () => {
+    expect(formatLanguageLabel("en")).toBe("English");
+    expect(formatLanguageLabel("en-orig")).toBe("English (original)");
+    expect(formatLanguageLabel("zz-custom")).toBe("zz-custom");
   });
 });

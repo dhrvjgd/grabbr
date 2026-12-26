@@ -72,7 +72,7 @@ export const parseFfmpegVersion = (raw: string): ParsedFfmpegVersion | null => {
     };
   }
 
-  const releaseMatch = /^n?(\d+\.\d+(?:\.\d+)?)/i.exec(token);
+  const releaseMatch = /^(?:\d+:)?n?(\d+\.\d+(?:\.\d+)?)/i.exec(token);
   if (releaseMatch) {
     return {
       label: releaseMatch[1]!,
@@ -102,12 +102,14 @@ export const isFfmpegVersionSatisfied = (
 
   if (parsed.kind === "release") {
     if (!min.release) return true;
-    const minRelease = /^n?(\d+\.\d+(?:\.\d+)?)/i.exec(min.release)?.[1];
+    const minRelease = /^(?:\d+:)?n?(\d+\.\d+(?:\.\d+)?)/i.exec(min.release)?.[1];
     if (!minRelease) return true;
     return compareNumericVersion(parsed.release, minRelease) >= 0;
   }
 
   // Git build (e.g. yt-dlp/FFmpeg-Builds master-latest): compare YYYYMMDD when both are present.
   if (!min.gitDate || !parsed.gitDate) return true;
-  return parsed.gitDate >= min.gitDate.replace(/[^0-9]/g, "");
+  const normalizedMinDate = min.gitDate.replace(/[^0-9]/g, "");
+  if (!/^\d{8}$/.test(normalizedMinDate) || !/^\d{8}$/.test(parsed.gitDate)) return true;
+  return parsed.gitDate >= normalizedMinDate;
 };

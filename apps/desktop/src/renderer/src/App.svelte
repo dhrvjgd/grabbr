@@ -1,13 +1,14 @@
 <script lang="ts">
-  import type { BinariesStatus } from "@grabbr/contracts/rpc";
-  import { MediaTypeEnum } from "@grabbr/shared/preferences";
-  import { isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
-  import { FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
+  import type { BinariesStatus, DownloadOverrides, MediaProbeResult } from "@grabbr/contracts/rpc";
+  import { DEFAULT_MAX_CONCURRENT_DOWNLOADS, MediaTypeEnum } from "@grabbr/shared/preferences";
+  import { isPlaylistUrl, isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
+  import { FilterHorizontalIcon, FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ModeWatcher } from "mode-watcher";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
 
+  import DownloadOptionsDialog from "#lib/components/download-options-dialog.svelte";
   import DownloadsList from "#lib/components/downloads-list.svelte";
   import InputUrl from "#lib/components/input-url.svelte";
   import OptionsPill, { type PillSection } from "#lib/components/options-pill.svelte";
@@ -47,18 +48,46 @@
         target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLElement && target.isContentEditable);
       const hasSelection = (window.getSelection()?.toString().length ?? 0) > 0;
-      if (isEditable || hasSelection) return;
+      const inCard = target instanceof HTMLElement && target.closest("[data-dl-card]") !== null;
+      if (isEditable || hasSelection || inCard) return;
       event.preventDefault();
     };
     document.addEventListener("contextmenu", preventContextMenu);
-    const onPasteGo = (event: KeyboardEvent) => {
-      if (isAnyBinaryUpdating() || !binariesReady || preferences.loading) return;
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
       const target = event.target;
       const isEditable =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLElement && target.isContentEditable);
+
+      if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        document.getElementById("url")?.focus();
+        return;
+      }
+      if (mod && !event.altKey && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        activeSection = "general";
+        pillOpenTrigger += 1;
+        return;
+      }
+      if (mod && !event.altKey && !event.shiftKey && ["1", "2", "3", "4"].includes(event.key)) {
+        event.preventDefault();
+        const map: Record<string, PillSection> = {
+          "1": "audio",
+          "2": "video",
+          "3": "advanced",
+          "4": "general",
+        };
+        activeSection = map[event.key]!;
+        pillOpenTrigger += 1;
+        return;
+      }
+
+      if (isAnyBinaryUpdating() || previewLoading || !binariesReady || preferences.loading) return;
+      if (downloads.pendingReplaceItem || downloadOptionsProbe) return;
+      if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== "v") return;
       if (isEditable) return;
       void (async () => {
         try {
@@ -69,7 +98,12 @@
         }
       })();
     };
-    document.addEventListener("keydown", onPasteGo);
+    const onDragEnd = () => {
+      dragDepth = 0;
+      dragActive = false;
+    };
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("dragend", onDragEnd);
     const unregisterListeners = registerListeners();
     const rev = getBinaryUpdateStateRevision();
     void rpc.request
@@ -89,7 +123,7 @@
     const onOffline = () => {
       isOnline = false;
       toast.warning("You're offline", {
-        description: "Downloads won't work until the connection returns.",
+        description: "Downloads may fail until the connection returns.",
         richColors: true,
       });
     };
@@ -97,20 +131,27 @@
     window.addEventListener("offline", onOffline);
     if (!isOnline) {
       toast.warning("You're offline", {
-        description: "Downloads won't work until the connection returns.",
+        description: "Downloads may fail until the connection returns.",
         richColors: true,
       });
     }
     void preferences.load().then(() => {
       activeSection = preferences.data.type;
-      downloads.trimHistory(preferences.data.downloadHistoryLimit);
+      // Never prune persisted history on a failed preference load (default 100 could wipe >100 items).
+      if (!preferences.loadFailed) {
+        downloads.trimHistory(preferences.data.downloadHistoryLimit);
+      }
     });
     void (async () => {
       try {
         const status = await rpc.request.getBinariesStatus();
         initialBinariesStatus = status;
         binariesReady = status.ffmpeg && status.ytDlp;
-      } catch {
+      } catch (error) {
+        binariesCheckError =
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not check installed tools.";
         initialBinariesStatus = { ffmpeg: false, ytDlp: false };
         binariesReady = false;
       } finally {
@@ -120,7 +161,8 @@
 
     return () => {
       document.removeEventListener("contextmenu", preventContextMenu);
-      document.removeEventListener("keydown", onPasteGo);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("dragend", onDragEnd);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       unregisterListeners();
@@ -130,27 +172,60 @@
   let url = $state("");
   let binariesReady = $state(false);
   let binariesChecked = $state(false);
+  let binariesCheckError = $state("");
   let initialBinariesStatus = $state<BinariesStatus | null>(null);
   let activeSection = $state<PillSection>("audio");
+  let pillOpenTrigger = $state(0);
   let dragActive = $state(false);
   let isOnline = $state(typeof navigator === "undefined" ? true : navigator.onLine);
+  let submitting = $state(false);
+  let previewLoading = $state(false);
+  let downloadOptionsProbe = $state<MediaProbeResult | null>(null);
   let dragDepth = 0;
 
+  const isUrlDrag = (event: DragEvent): boolean => {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).some((t) => t === "text/uri-list" || t === "text/plain");
+  };
+
   const submitCandidate = (candidate: string) => {
-    if (isAnyBinaryUpdating() || !binariesReady || preferences.loading) return;
+    if (
+      isAnyBinaryUpdating() ||
+      previewLoading ||
+      !binariesReady ||
+      preferences.loading ||
+      submitting
+    ) {
+      return;
+    }
     const trimmed = candidate.trim();
     if (!trimmed) return;
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#"));
+    if (lines.length > 1) {
+      const validLines = lines.filter((l) => isValidUrl(l));
+      if (validLines.length === 0) {
+        toast.warning("No valid URLs found", { richColors: true });
+        return;
+      }
+      void addBatchDownloads(validLines);
+      return;
+    }
     if (!isValidUrl(trimmed)) {
       toast.warning("Invalid URL", { richColors: true });
       return;
     }
-    url = normalizeMediaUrl(trimmed);
-    void addDownload(url);
+    const normalized = normalizeMediaUrl(trimmed);
+    url = normalized;
+    void addDownload(normalized);
   };
 
   const onDragEnter = (event: DragEvent) => {
     event.preventDefault();
-    if (isAnyBinaryUpdating()) return;
+    if (isAnyBinaryUpdating() || previewLoading || !isUrlDrag(event)) return;
     dragDepth += 1;
     dragActive = true;
   };
@@ -167,14 +242,146 @@
     event.preventDefault();
     dragDepth = 0;
     dragActive = false;
-    if (isAnyBinaryUpdating()) return;
-    const types = event.dataTransfer;
-    const uriList = types?.getData("text/uri-list")?.trim();
+    if (isAnyBinaryUpdating() || previewLoading) return;
+    const transfer = event.dataTransfer;
+    const uriList = transfer?.getData("text/uri-list")?.trim();
     const uri = uriList?.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
-    submitCandidate(types?.getData("text/plain") ?? uri ?? "");
+    const plain = transfer?.getData("text/plain")?.trim();
+    submitCandidate(plain || uri || "");
+  };
+
+  const startSingleDownload = async (
+    rawUrl: string,
+    opts?: {
+      playlistItems?: string;
+      overrides?: DownloadOverrides;
+      clearInputIfMatches?: string;
+    },
+  ) => {
+    const normalizedUrl = normalizeMediaUrl(rawUrl);
+    const mediaType = opts?.overrides?.type ?? preferences.data.type;
+    const summary = summaryForPreferences(preferences.data, opts?.overrides);
+    const id = await rpc.request.startDownload({
+      url: normalizedUrl,
+      ...(opts?.playlistItems ? { playlistItems: opts.playlistItems } : {}),
+      ...(opts?.overrides ? { overrides: opts.overrides } : {}),
+    });
+    downloads.add({
+      id,
+      url: normalizedUrl,
+      title: normalizedUrl,
+      status:
+        downloads.activeCountExcluding(id) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
+          ? "waiting"
+          : "downloading",
+      mediaType,
+      source: sourceForUrl(normalizedUrl),
+      summary,
+      downloadedBytes: 0,
+      isPlaylist: isPlaylistUrl(normalizedUrl) || undefined,
+      ...(opts?.playlistItems ? { playlistItems: opts.playlistItems } : {}),
+      ...(opts?.overrides ? { overrides: opts.overrides } : {}),
+      vertical: false,
+    });
+    if (opts?.clearInputIfMatches && url.trim() === opts.clearInputIfMatches) {
+      url = "";
+    }
+  };
+
+  const addBatchDownloads = async (urls: ReadonlyArray<string>) => {
+    if (submitting || previewLoading || isAnyBinaryUpdating()) return;
+    submitting = true;
+    try {
+      if (!(await ensureOutputDirectory(true))) return;
+      for (const entry of urls) {
+        await startSingleDownload(entry);
+      }
+      toast.success(`Queued ${urls.length} downloads`);
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Something went wrong",
+        { richColors: true },
+      );
+    } finally {
+      submitting = false;
+    }
+  };
+
+  const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+  const PROBE_CACHE_MAX_ENTRIES = 20;
+  const probeCache = new Map<string, { result: MediaProbeResult; fetchedAt: number }>();
+
+  const probeCacheKey = (normalizedUrl: string): string =>
+    [
+      normalizedUrl,
+      preferences.data.base.videoSelection.noPlaylist ? "single" : "playlist",
+      preferences.data.base.network?.proxy ?? "",
+      preferences.data.base.filesystem.cookies ?? "",
+      preferences.data.base.filesystem.cookiesFromBrowser ?? "",
+    ].join("|");
+
+  const openPreview = async (input?: string) => {
+    if (previewLoading || submitting || isAnyBinaryUpdating()) return;
+    const rawUrl = (input ?? url).trim();
+    if (!isValidUrl(rawUrl)) {
+      toast.warning("Invalid URL", { richColors: true });
+      return;
+    }
+    const normalizedUrl = normalizeMediaUrl(rawUrl);
+    const cacheKey = probeCacheKey(normalizedUrl);
+    const cached = probeCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < PROBE_CACHE_TTL_MS) {
+      downloadOptionsProbe = cached.result;
+      return;
+    }
+    previewLoading = true;
+    try {
+      const result = await rpc.request.probeUrl({ url: normalizedUrl });
+      probeCache.delete(cacheKey);
+      probeCache.set(cacheKey, { result, fetchedAt: Date.now() });
+      while (probeCache.size > PROBE_CACHE_MAX_ENTRIES) {
+        const oldestKey = probeCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        probeCache.delete(oldestKey);
+      }
+      downloadOptionsProbe = result;
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Could not load options",
+        { richColors: true },
+      );
+    } finally {
+      previewLoading = false;
+    }
+  };
+
+  const confirmConfiguredDownload = async (payload: {
+    overrides?: DownloadOverrides;
+    playlistItems?: string;
+  }) => {
+    if (!downloadOptionsProbe || submitting) return;
+    const targetUrl = downloadOptionsProbe.url;
+    submitting = true;
+    try {
+      if (!(await ensureOutputDirectory(true))) return;
+      await startSingleDownload(targetUrl, {
+        playlistItems: payload.playlistItems,
+        overrides: payload.overrides,
+        clearInputIfMatches: url.trim(),
+      });
+      downloadOptionsProbe = null;
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : "Something went wrong",
+        { richColors: true },
+      );
+    } finally {
+      submitting = false;
+    }
   };
 
   const addDownload = async (input?: string) => {
+    if (submitting || previewLoading) return;
     if (isAnyBinaryUpdating()) {
       const label = updatingBinaryLabel();
       toast.info(`${label ?? "A tool"} is updating`, {
@@ -182,48 +389,29 @@
       });
       return;
     }
+    const rawInput = (input ?? url).trim();
+    if (!isValidUrl(rawInput)) {
+      toast.warning("Invalid URL", { richColors: true });
+      return;
+    }
+    submitting = true;
     try {
-      const rawUrl = (input ?? url).trim();
-      if (!isValidUrl(rawUrl)) {
-        toast.warning("Invalid URL", { richColors: true });
-        return;
-      }
-      const normalizedUrl = normalizeMediaUrl(rawUrl);
-
       if (!isOnline) {
-        toast.error("No internet connection", {
-          description: "Connect to the internet and try again.",
-          richColors: true,
+        toast.warning("Offline warning", {
+          description: "Your system reports offline; attempting download anyway.",
         });
-        return;
       }
-
       if (!(await ensureOutputDirectory(true))) {
         return;
       }
-
-      const mediaType = preferences.data.type;
-      const summary = summaryForPreferences(preferences.data);
-      const id = await rpc.request.startDownload({ url: normalizedUrl });
-      downloads.add({
-        id,
-        url: normalizedUrl,
-        title: normalizedUrl,
-        status: downloads.activeCountExcluding(id) >= 3 ? "waiting" : "downloading",
-        mediaType,
-        source: sourceForUrl(normalizedUrl),
-        summary,
-        downloadedBytes: 0,
-        vertical: false,
-      });
-      url = "";
+      await startSingleDownload(rawInput, { clearInputIfMatches: rawInput });
     } catch (error) {
       toast.error(
         error instanceof Error && error.message ? error.message : "Something went wrong",
-        {
-          richColors: true,
-        },
+        { richColors: true },
       );
+    } finally {
+      submitting = false;
     }
   };
 </script>
@@ -237,6 +425,7 @@
 {:else if !binariesReady}
   <SetupDialog
     initialStatus={initialBinariesStatus}
+    initialError={binariesCheckError}
     onReady={() => {
       binariesReady = true;
     }}
@@ -246,28 +435,28 @@
     <div
       class="relative flex h-dvh flex-col"
       role="region"
-      aria-label="Download area. Drop a YouTube or Instagram link here to download it."
+      aria-label="Download area. Drop a media or playlist link here to download it."
       ondragover={(event) => event.preventDefault()}
       ondragenter={onDragEnter}
       ondragleave={onDragLeave}
       ondrop={onDrop}
     >
-      {#if dragActive && !isAnyBinaryUpdating()}
+      {#if dragActive && !isAnyBinaryUpdating() && !previewLoading}
         <div
           class="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px]"
         >
           <div
             class="border-foreground/40 text-foreground rounded-2xl border-2 border-dashed bg-white/80 px-6 py-4 text-sm font-medium shadow-xl dark:bg-neutral-900/80"
           >
-            Drop a YouTube or Instagram link to download
+            Drop a media or playlist link to download
           </div>
         </div>
       {/if}
-      <div class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-36">
+      <main class="mx-auto flex min-h-0 w-full max-w-[700px] flex-1 flex-col gap-3 px-4 pt-6 pb-2">
         <DownloadsList />
-      </div>
-      <div class="pointer-events-none absolute inset-x-0 bottom-[88px] z-30 flex justify-center">
-        <div class="pointer-events-auto flex w-full max-w-[700px] flex-col gap-1.5 px-4">
+      </main>
+      <div class="z-30 flex flex-none justify-center pt-2 pb-[88px]">
+        <div class="flex w-full max-w-[700px] flex-col gap-1.5 px-4">
           {#if isAnyBinaryUpdating()}
             <p class="text-muted-foreground text-xs">
               Downloads are paused while {updatingBinaryLabel()} updates.
@@ -275,11 +464,18 @@
           {/if}
           <div class="flex items-center gap-2">
             <div class="min-w-0 flex-1">
-              <InputUrl bind:url onSubmit={addDownload} disabled={isAnyBinaryUpdating()} />
+              <InputUrl
+                bind:url
+                onSubmit={() => {
+                  void addDownload();
+                }}
+                disabled={isAnyBinaryUpdating() || previewLoading}
+              />
             </div>
             <ToggleGroup
               type="single"
               spacing={1}
+              disabled={isAnyBinaryUpdating() || previewLoading}
               class="h-8 rounded-[12px] border border-black/10 bg-white/80 p-0.5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75"
               value={preferences.data.type}
               onValueChange={(value) => {
@@ -319,18 +515,56 @@
                 <TooltipContent>Video</TooltipContent>
               </Tooltip>
             </ToggleGroup>
+            <Tooltip>
+              <TooltipTrigger>
+                {#snippet child({ props })}
+                  <span {...props} class="inline-flex shrink-0">
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="Download options"
+                      disabled={isAnyBinaryUpdating() ||
+                        previewLoading ||
+                        submitting ||
+                        !isValidUrl(url.trim())}
+                      onclick={() => void openPreview()}
+                      class="size-8 shrink-0 rounded-[12px] border-black/10 bg-white/80 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75"
+                    >
+                      {#if previewLoading}
+                        <Spinner class="size-3.5" />
+                      {:else}
+                        <HugeiconsIcon icon={FilterHorizontalIcon} size={15} />
+                      {/if}
+                    </Button>
+                  </span>
+                {/snippet}
+              </TooltipTrigger>
+              <TooltipContent>
+                {isPlaylistUrl(url.trim())
+                  ? "Per-playlist preferences"
+                  : "Per-download preferences"}
+              </TooltipContent>
+            </Tooltip>
             <Button
-              disabled={isAnyBinaryUpdating() || !isValidUrl(url.trim())}
-              onclick={() => addDownload()}
+              disabled={isAnyBinaryUpdating() ||
+                previewLoading ||
+                submitting ||
+                !isValidUrl(url.trim())}
+              onclick={() => void addDownload()}
               class="bg-foreground text-background hover:bg-foreground/90 h-8 rounded-[12px] px-3 pt-px text-[13px] leading-none shadow-sm"
             >
-              Download
+              {#if submitting}
+                <Spinner class="size-3.5" />
+              {:else}
+                Download
+              {/if}
             </Button>
           </div>
         </div>
       </div>
       <OptionsPill
         bind:activeSection
+        openTrigger={pillOpenTrigger}
         onBinariesRemoved={(status) => {
           initialBinariesStatus = status;
           if (!status.ffmpeg || !status.ytDlp) {
@@ -340,4 +574,15 @@
       />
     </div>
   </TooltipProvider>
+{/if}
+
+{#if downloadOptionsProbe}
+  <DownloadOptionsDialog
+    probe={downloadOptionsProbe}
+    {submitting}
+    onClose={() => {
+      downloadOptionsProbe = null;
+    }}
+    onConfirm={(payload) => void confirmConfiguredDownload(payload)}
+  />
 {/if}

@@ -70,8 +70,11 @@ export class BinaryResolver extends Context.Service<
             }
 
             const onPath = findExecutable(filename) ?? findExecutable(baseName);
+            const peerName = baseName === "ffmpeg" ? "ffprobe" : "ffmpeg";
+            const peerOnPath = findExecutable(exeName(peerName)) ?? findExecutable(peerName);
             searched.push(`PATH:${filename}`);
-            if (onPath) {
+            // Require both ffmpeg and ffprobe on PATH so Grabbr never mixes mismatched builds.
+            if (onPath && peerOnPath) {
               return onPath;
             }
 

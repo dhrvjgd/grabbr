@@ -61,7 +61,7 @@
     >
       <img src={grabbrIcon} alt="" width="28" height="28" class="size-7 rounded-sm" />
       <span class="font-mono text-[15px] font-bold tracking-tight uppercase">
-        Grabbr<span class="sr-only"> home</span>
+        Grabbr<span class="sr-only">&nbsp;home</span>
       </span>
     </a>
 
@@ -69,7 +69,7 @@
       <Button
         variant="ghost"
         size="icon-sm"
-        aria-label="Toggle color theme"
+        aria-label={mode.current === "light" ? "Switch to dark theme" : "Switch to light theme"}
         onclick={toggleTheme}
         class="text-muted-foreground hover:text-foreground"
       >

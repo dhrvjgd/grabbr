@@ -4,19 +4,24 @@ import type {
   DownloadErrorPayload,
   DownloadExistsPayload,
   DownloadInitPayload,
+  DownloadOverrides,
   DownloadPausedPayload,
   DownloadProgressPayload,
   DownloadResumedPayload,
   DownloadStagePayload,
   DownloadStartPayload,
 } from "@grabbr/contracts/rpc";
-import { DownloadModeEnum, MediaTypeEnum, type Preferences } from "@grabbr/shared/preferences";
-import { normalizeMediaUrl } from "@grabbr/shared/url";
 import {
-  hasCustomOutputFlag,
+  DEFAULT_MAX_CONCURRENT_DOWNLOADS,
+  DownloadModeEnum,
+  MediaTypeEnum,
+  type Preferences,
+} from "@grabbr/shared/preferences";
+import { sourceForUrl as sharedSourceForUrl } from "@grabbr/shared/url";
+import {
+  buildDownloadSectionArg,
+  normalizeAudioLanguage,
   normalizeVideoFormatSelector,
-  parseCustomYtDlpArgs,
-  stripJsRuntimeFlags,
 } from "@grabbr/shared/ytdlp";
 
 import { preferences } from "#lib/preferences.svelte";
@@ -44,53 +49,68 @@ export type DownloadItem = {
   stageSince?: number;
   filePath?: string;
   error?: string;
+  completedAt?: number;
+  isPlaylist?: boolean;
+  playlistIndex?: number;
+  playlistCount?: number;
+  playlistItems?: string;
+  overrides?: DownloadOverrides;
   vertical: boolean;
 };
 
-export const sourceForUrl = (url: string): string => {
-  try {
-    const hostname = new URL(normalizeMediaUrl(url)).hostname.toLowerCase();
-    if (
-      hostname.includes("instagram") ||
-      hostname === "instagr.am" ||
-      hostname.endsWith(".instagr.am")
-    ) {
-      return "Instagram";
-    }
-    if (hostname.includes("youtube") || hostname === "youtu.be") return "YouTube";
-    return "External";
-  } catch {
-    return "External";
-  }
-};
+export const sourceForUrl = (url: string): string => sharedSourceForUrl(url);
 
-export const summaryForPreferences = (data: Preferences): string => {
-  if (stripJsRuntimeFlags(parseCustomYtDlpArgs(data.base.general.customArgs)).length > 0) {
-    return "Custom Args";
+export const summaryForPreferences = (data: Preferences, overrides?: DownloadOverrides): string => {
+  const mediaType = overrides?.type ?? data.type;
+  const parts: string[] = [];
+
+  if (mediaType === MediaTypeEnum.AUDIO) {
+    const audioFormat = overrides?.audioFormat ?? data.audio.custom.postProcessing.audioFormat;
+    parts.push(audioFormat.toUpperCase());
+  } else {
+    const rawFormat = overrides?.videoFormat ?? data.video.custom.videoFormat.format;
+    const format = normalizeVideoFormatSelector(rawFormat);
+    const heightMatch = /height<=(\d+)/.exec(format);
+    const quality = heightMatch
+      ? `${heightMatch[1]!}p`
+      : format === "bv+ba/best"
+        ? "Best"
+        : "Custom";
+    const container =
+      overrides?.mergeOutputFormat ?? data.video.custom.videoFormat.mergeOutputFormat;
+    parts.push(`${quality} ${container.toUpperCase()}`);
   }
-  if (data.type === MediaTypeEnum.AUDIO) {
-    return data.audio.preset === "best"
-      ? "Best MP3"
-      : data.audio.custom.postProcessing.audioFormat.toUpperCase();
+
+  const rawAudioLang =
+    overrides?.audioLang !== undefined
+      ? (overrides.audioLang ?? undefined)
+      : mediaType === MediaTypeEnum.AUDIO
+        ? data.audio.custom.audioLang
+        : data.video.custom.videoFormat.audioLang;
+  const audioLang = normalizeAudioLanguage(rawAudioLang);
+  if (audioLang) {
+    parts.push(audioLang.toUpperCase());
   }
-  if (data.video.preset === "best") return "Best";
-  const format = normalizeVideoFormatSelector(data.video.custom.videoFormat.format);
-  const heightMatch = /height<=(\d+)/.exec(format);
-  const heightLabel: Record<string, string> = { "4320": "8K", "2160": "4K", "1440": "2K" };
-  const quality = heightMatch
-    ? (heightLabel[heightMatch[1]!] ?? `${heightMatch[1]}p`)
-    : format === "bv+ba/best"
-      ? "Best"
-      : "Custom";
-  return `${quality} ${data.video.custom.videoFormat.mergeOutputFormat.toUpperCase()}`;
+
+  if (
+    mediaType === MediaTypeEnum.VIDEO &&
+    (overrides?.subtitleMode === "save" || overrides?.subtitleMode === "embed_save")
+  ) {
+    parts.push(overrides.convertSubs ? overrides.convertSubs.toUpperCase() : "Subs");
+  }
+
+  if (overrides?.clipStart !== undefined || overrides?.clipEnd !== undefined) {
+    const section = buildDownloadSectionArg(overrides.clipStart, overrides.clipEnd);
+    if (section.section) {
+      parts.push(section.section.slice(1));
+    }
+  }
+
+  return parts.join(" · ");
 };
 
 export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<boolean> => {
   const { downloadMode, base } = preferences.data;
-  const customArgs = parseCustomYtDlpArgs(base.general.customArgs);
-  if (customArgs.length > 0 && hasCustomOutputFlag(customArgs)) {
-    return true;
-  }
   if (downloadMode === DownloadModeEnum.ASK) {
     if (!promptWhenAskSet && base.filesystem.output.length > 0) {
       return true;
@@ -218,7 +238,11 @@ class DownloadsState {
   }
 
   get hasCompleted(): boolean {
-    return this.items.some((item) => item.status === "done" || item.status === "failed");
+    return this.items.some((item) => item.status === "done");
+  }
+
+  get hasFailed(): boolean {
+    return this.items.some((item) => item.status === "failed");
   }
 
   private persist(): void {
@@ -227,9 +251,9 @@ class DownloadsState {
   }
 
   private pruneHistory(limit: number): void {
-    const completed = this.items.filter(
-      (item) => item.status === "done" || item.status === "failed",
-    );
+    const completed = this.items
+      .filter((item) => item.status === "done" || item.status === "failed")
+      .sort((a, b) => (a.completedAt ?? 0) - (b.completedAt ?? 0));
     const excess = Math.max(0, completed.length - limit);
     if (excess === 0) return;
 
@@ -271,18 +295,28 @@ class DownloadsState {
       duration: existing.duration ?? item.duration,
       totalBytes: existing.totalBytes ?? item.totalBytes,
       downloadedBytes: Math.max(item.downloadedBytes, existing.downloadedBytes),
+      speed: existing.speed ?? item.speed,
+      eta: existing.eta ?? item.eta,
+      stage: existing.stage ?? item.stage,
+      stagePercent: existing.stagePercent ?? item.stagePercent,
+      stageSince: existing.stageSince ?? item.stageSince,
       filePath: existing.filePath ?? item.filePath,
       error: existing.error ?? item.error,
+      completedAt: existing.completedAt ?? item.completedAt,
+      isPlaylist: existing.isPlaylist ?? item.isPlaylist,
+      playlistIndex: existing.playlistIndex ?? item.playlistIndex,
+      playlistCount: existing.playlistCount ?? item.playlistCount,
       vertical: item.vertical || existing.vertical,
     });
     this.persist();
   }
 
-  applyInit({ id, url }: DownloadInitPayload): void {
+  applyInit({ id, url, source }: DownloadInitPayload): void {
+    if (this.wasRecentlyPruned(id)) return;
     const existing = this.find(id);
     if (existing) {
       existing.url = url;
-      existing.source = sourceForUrl(url);
+      existing.source = source ?? sourceForUrl(url);
       if (existing.status === "waiting") {
         existing.status = "downloading";
       }
@@ -294,8 +328,8 @@ class DownloadsState {
       url,
       title: url,
       status: "downloading",
-      mediaType: "audio",
-      source: sourceForUrl(url),
+      mediaType: preferences.data.type,
+      source: source ?? sourceForUrl(url),
       summary: "",
       downloadedBytes: 0,
       vertical: false,
@@ -304,6 +338,7 @@ class DownloadsState {
   }
 
   applyStart(payload: DownloadStartPayload): void {
+    if (this.wasRecentlyPruned(payload.id)) return;
     const existing = this.find(payload.id);
     if (!existing) {
       this.items.push({
@@ -311,23 +346,30 @@ class DownloadsState {
         url: "",
         title: payload.name,
         status: "downloading",
-        mediaType: "audio",
-        source: "External",
+        mediaType: preferences.data.type,
+        source: payload.source ?? "External",
         summary: "",
         thumbnail: payload.thumbnail,
         duration: payload.duration,
         totalBytes: payload.totalBytes,
+        isPlaylist: payload.isPlaylist,
+        playlistIndex: payload.playlistIndex,
+        playlistCount: payload.playlistCount,
         downloadedBytes: 0,
         vertical: false,
       });
       this.persist();
       return;
     }
-    existing.title = payload.name;
+    if (payload.name) existing.title = payload.name;
+    if (payload.source) existing.source = payload.source;
     existing.stage = undefined;
     if (payload.thumbnail) existing.thumbnail = payload.thumbnail;
     if (payload.duration !== undefined) existing.duration = payload.duration;
     if (payload.totalBytes !== undefined) existing.totalBytes = payload.totalBytes;
+    if (payload.isPlaylist !== undefined) existing.isPlaylist = payload.isPlaylist;
+    if (payload.playlistIndex !== undefined) existing.playlistIndex = payload.playlistIndex;
+    if (payload.playlistCount !== undefined) existing.playlistCount = payload.playlistCount;
     if (existing.status === "waiting") existing.status = "downloading";
     this.persist();
   }
@@ -335,6 +377,19 @@ class DownloadsState {
   applyProgress(payload: DownloadProgressPayload): void {
     const existing = this.find(payload.id);
     if (!existing) return;
+    if (
+      existing.status === "paused" ||
+      existing.status === "done" ||
+      existing.status === "failed" ||
+      existing.status === "exists"
+    ) {
+      return;
+    }
+    if (payload.playlistIndex !== undefined) existing.playlistIndex = payload.playlistIndex;
+    if (payload.playlistCount !== undefined) {
+      existing.playlistCount = payload.playlistCount;
+      if (payload.playlistCount > 1) existing.isPlaylist = true;
+    }
     const streamRestarted =
       payload.downloadedBytes < existing.downloadedBytes &&
       ((payload.totalBytesEstimate !== undefined &&
@@ -362,6 +417,7 @@ class DownloadsState {
   applyStage({ id, stage, percent }: DownloadStagePayload): void {
     const existing = this.find(id);
     if (!existing) return;
+    if (existing.status === "done" || existing.status === "failed") return;
     const prevStage = existing.stage;
     existing.stage = stage || undefined;
     existing.stagePercent = stage ? percent : undefined;
@@ -375,24 +431,29 @@ class DownloadsState {
   }
 
   applyComplete(payload: DownloadCompletePayload): void {
+    if (this.wasRecentlyPruned(payload.id)) return;
     const existing = this.find(payload.id);
+    const completedAt = Date.now();
     if (!existing) {
       this.items.push({
         id: payload.id,
         url: "",
         title: payload.name,
         status: "done",
-        mediaType: "audio",
+        mediaType: preferences.data.type,
         source: "External",
         summary: "",
         downloadedBytes: 0,
         filePath: payload.filePath,
+        playlistCount: payload.playlistCount,
+        completedAt,
         vertical: false,
       });
       this.persist();
       return;
     }
     existing.status = "done";
+    existing.completedAt = completedAt;
     existing.stage = undefined;
     existing.stagePercent = undefined;
     existing.stageSince = undefined;
@@ -400,11 +461,13 @@ class DownloadsState {
     existing.eta = undefined;
     if (payload.name) existing.title = payload.name;
     existing.filePath = payload.filePath;
+    if (payload.playlistCount !== undefined) existing.playlistCount = payload.playlistCount;
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter((id) => id !== payload.id);
     this.persist();
   }
 
   applyExists(payload: DownloadExistsPayload): void {
+    if (this.wasRecentlyPruned(payload.id)) return;
     const existing = this.find(payload.id);
     if (!existing) {
       this.items.push({
@@ -412,7 +475,7 @@ class DownloadsState {
         url: payload.url,
         title: payload.name || payload.url,
         status: "exists",
-        mediaType: "audio",
+        mediaType: preferences.data.type,
         source: sourceForUrl(payload.url),
         summary: "",
         downloadedBytes: 0,
@@ -441,24 +504,28 @@ class DownloadsState {
   }
 
   applyError(payload: DownloadErrorPayload): void {
+    if (this.wasRecentlyPruned(payload.id)) return;
     const existing = this.find(payload.id);
+    const completedAt = Date.now();
     if (!existing) {
       this.items.push({
         id: payload.id,
         url: "",
         title: payload.name || "Download failed",
         status: "failed",
-        mediaType: "audio",
+        mediaType: preferences.data.type,
         source: "External",
         summary: "",
         downloadedBytes: 0,
         error: payload.msg,
+        completedAt,
         vertical: false,
       });
       this.persist();
       return;
     }
     existing.status = "failed";
+    existing.completedAt = completedAt;
     existing.stage = undefined;
     existing.stagePercent = undefined;
     existing.stageSince = undefined;
@@ -477,13 +544,27 @@ class DownloadsState {
 
   applyPaused({ id }: DownloadPausedPayload): void {
     const existing = this.find(id);
-    if (existing) existing.status = "paused";
+    if (!existing) return;
+    if (
+      existing.status === "done" ||
+      existing.status === "failed" ||
+      existing.status === "exists"
+    ) {
+      return;
+    }
+    existing.status = "paused";
+    existing.speed = undefined;
+    existing.eta = undefined;
+    existing.stageSince = undefined;
     this.persist();
   }
 
   applyResumed({ id }: DownloadResumedPayload): void {
     const existing = this.find(id);
-    if (existing && existing.status === "paused") existing.status = "downloading";
+    if (existing && existing.status === "paused") {
+      existing.status = "downloading";
+      if (existing.stage) existing.stageSince = Date.now();
+    }
     this.persist();
   }
 
@@ -498,15 +579,22 @@ class DownloadsState {
     newId: string,
     meta: { mediaType: MediaType; summary: string; dedupeFilePath?: string },
   ): void {
+    if (this.wasRecentlyPruned(newId)) return;
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter(
       (itemId) => itemId !== oldId && itemId !== newId,
     );
     if (meta.dedupeFilePath) {
+      const normalizedTarget = meta.dedupeFilePath.toLowerCase();
       this.items = this.items.filter(
         (item) =>
           item.id === oldId ||
           item.id === newId ||
-          !(item.status === "done" && item.filePath === meta.dedupeFilePath),
+          !(
+            item.status === "done" &&
+            item.filePath &&
+            (item.filePath === meta.dedupeFilePath ||
+              item.filePath.toLowerCase() === normalizedTarget)
+          ),
       );
     }
     const oldItem = this.find(oldId);
@@ -517,6 +605,8 @@ class DownloadsState {
       arrivedItem.source = oldItem.source;
       arrivedItem.mediaType = meta.mediaType;
       arrivedItem.summary = meta.summary;
+      arrivedItem.playlistItems = oldItem.playlistItems;
+      arrivedItem.overrides = oldItem.overrides;
       if (arrivedItem.title === "" || arrivedItem.title === arrivedItem.url) {
         arrivedItem.title = oldItem.url;
       }
@@ -533,7 +623,10 @@ class DownloadsState {
     target.id = newId;
     target.mediaType = meta.mediaType;
     target.summary = meta.summary;
-    target.status = this.activeCountExcluding(newId) >= 3 ? "waiting" : "downloading";
+    target.status =
+      this.activeCountExcluding(newId) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
+        ? "waiting"
+        : "downloading";
     target.downloadedBytes = 0;
     target.speed = undefined;
     target.eta = undefined;
@@ -545,19 +638,31 @@ class DownloadsState {
     target.thumbnail = undefined;
     target.duration = undefined;
     target.totalBytes = undefined;
+    target.completedAt = undefined;
+    target.playlistIndex = undefined;
+    target.playlistCount = undefined;
     target.vertical = false;
     target.title = target.url;
     this.persist();
   }
 
   clearCompleted(): void {
-    this.items = this.items.filter((item) => item.status !== "done" && item.status !== "failed");
+    const removed = this.items.filter((item) => item.status === "done");
+    for (const item of removed) this.rememberPrunedTerminal(item);
+    this.items = this.items.filter((item) => item.status !== "done");
+    this.persist();
+  }
+
+  clearFailed(): void {
+    const removed = this.items.filter((item) => item.status === "failed");
+    for (const item of removed) this.rememberPrunedTerminal(item);
+    this.items = this.items.filter((item) => item.status !== "failed");
     this.persist();
   }
 
   markVertical(id: string): void {
     const existing = this.find(id);
-    if (existing) {
+    if (existing && !existing.vertical) {
       existing.vertical = true;
       this.persist();
     }

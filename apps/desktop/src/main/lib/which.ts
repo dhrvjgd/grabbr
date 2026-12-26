@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 const isExecutableFile = (candidate: string): boolean => {
   try {
@@ -18,20 +18,23 @@ export const findExecutable = (name: string): string | null => {
   if (!pathEnv) return null;
 
   const isWindows = process.platform === "win32";
+  // Skip .BAT/.CMD shims on Windows because Node refuses to spawn them without shell: true (CVE-2024-27980).
   const pathExts = isWindows
-    ? (process.env["PATHEXT"] ?? ".COM;.EXE;.BAT;.CMD")
+    ? (process.env["PATHEXT"] ?? ".COM;.EXE")
         .split(";")
         .map((ext) => ext.trim())
-        .filter(Boolean)
+        .filter((ext) => ext && !/^\.(bat|cmd)$/i.test(ext))
     : [""];
 
   const hasExt =
     isWindows && pathExts.some((ext) => name.toLowerCase().endsWith(ext.toLowerCase()));
+  if (isWindows && /\.(bat|cmd)$/i.test(name)) return null;
   const candidates = isWindows && !hasExt ? pathExts.map((ext) => `${name}${ext}`) : [name];
 
   for (const dir of pathEnv.split(delimiter)) {
     const cleaned = dir.trim().replace(/^"(.*)"$/, "$1");
-    if (!cleaned) continue;
+    // Skip empty and relative PATH entries to avoid executing binaries from CWD.
+    if (!cleaned || !isAbsolute(cleaned)) continue;
     for (const filename of candidates) {
       const full = join(cleaned, filename);
       if (isExecutableFile(full)) {

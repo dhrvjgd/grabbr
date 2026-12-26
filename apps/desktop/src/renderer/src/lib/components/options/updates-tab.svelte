@@ -19,12 +19,11 @@
   import { Spinner } from "#lib/components/ui/spinner";
   import { downloads } from "#lib/downloads.svelte";
   import { formatBytes } from "#lib/format";
+  import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
   import {
     applyFetchedBinaryUpdateState,
     getBinaryUpdateStateRevision,
-    setFfmpegUpdateState,
-    setYtDlpUpdateState,
     updateState,
   } from "#lib/update-state.svelte";
 
@@ -42,12 +41,19 @@
   const ytDlpChecking = $derived(updateState.ytDlp === "checking");
   const ytDlpUpdating = $derived(updateState.ytDlp === "updating");
   const ffmpegUpdating = $derived(updateState.ffmpeg === "updating");
+  const ffmpegRemoving = $derived(updateState.ffmpeg === "removing");
   let pickingExistingFfmpeg = $state(false);
   let removingBinaries = $state(false);
+  let checkingAppUpdate = $state(false);
   let confirmRemoveOpen = $state(false);
   let lastPickedFolder = $state<string | undefined>(undefined);
   const anyBusy = $derived(
-    ytDlpChecking || ytDlpUpdating || ffmpegUpdating || pickingExistingFfmpeg || removingBinaries,
+    ytDlpChecking ||
+      ytDlpUpdating ||
+      ffmpegUpdating ||
+      ffmpegRemoving ||
+      pickingExistingFfmpeg ||
+      removingBinaries,
   );
 
   let ytdlpVersion = $state(cachedYtdlpVersion ?? localStorage.getItem(YTDLP_VERSION_KEY) ?? "...");
@@ -59,8 +65,10 @@
   let ffprobePath = $state<string | null>(cachedFfprobePath);
   let ytDlpSource = $state<"managed" | "system" | null>(cachedYtDlpSource);
   let managedSizeBytes = $state(cachedManagedSizeBytes);
+  let hdrFilterAvailable = $state<boolean | undefined>(undefined);
   let ffmpegProgress = $state<BinarySetupProgressPayload | null>(null);
-  let prevYtDlpState = $state(updateState.ytDlp);
+  let prevYtDlpState = updateState.ytDlp;
+  let prevFfmpegState = updateState.ffmpeg;
 
   const hasManagedBinaries = $derived(ytDlpSource === "managed" || managedSizeBytes > 0);
 
@@ -73,8 +81,6 @@
 
   const ytDlpDisabledReason = $derived.by(() => {
     if (removingBinaries) return "Removing downloaded yt-dlp...";
-    if (ytDlpChecking) return "Checking for yt-dlp updates...";
-    if (ytDlpUpdating) return "Updating yt-dlp...";
     if (ffmpegUpdating || pickingExistingFfmpeg) return "Wait for the FFmpeg change to finish.";
     if (hasActiveDownloads) return "Finish or cancel active downloads to update yt-dlp.";
     return null;
@@ -82,8 +88,6 @@
 
   const ffmpegDisabledReason = $derived.by(() => {
     if (removingBinaries) return "Removing downloaded yt-dlp...";
-    if (pickingExistingFfmpeg) return "Checking selected FFmpeg...";
-    if (ffmpegUpdating) return "Downloading FFmpeg...";
     if (ytDlpChecking) return "Wait for the yt-dlp update check to finish.";
     if (ytDlpUpdating) return "Wait for the yt-dlp update to finish.";
     if (hasActiveDownloads) return "Finish or cancel active downloads to change FFmpeg location.";
@@ -102,15 +106,19 @@
   });
 
   const applyBinariesStatus = (status: BinariesStatus): void => {
+    cachedFfmpegVersion = status.ffmpegVersion ?? null;
+    ffmpegVersion = status.ffmpegVersion ?? "—";
     if (status.ffmpegVersion) {
-      cachedFfmpegVersion = status.ffmpegVersion;
-      ffmpegVersion = status.ffmpegVersion;
       localStorage.setItem(FFMPEG_VERSION_KEY, status.ffmpegVersion);
+    } else {
+      localStorage.removeItem(FFMPEG_VERSION_KEY);
     }
+    cachedYtdlpVersion = status.ytDlpVersion ?? null;
+    ytdlpVersion = status.ytDlpVersion ?? "—";
     if (status.ytDlpVersion) {
-      cachedYtdlpVersion = status.ytDlpVersion;
-      ytdlpVersion = status.ytDlpVersion;
       localStorage.setItem(YTDLP_VERSION_KEY, status.ytDlpVersion);
+    } else {
+      localStorage.removeItem(YTDLP_VERSION_KEY);
     }
     cachedFfmpegSource = status.ffmpegSource ?? null;
     ffmpegSource = cachedFfmpegSource;
@@ -122,6 +130,8 @@
     ytDlpSource = cachedYtDlpSource;
     cachedManagedSizeBytes = status.managedBinariesSizeBytes ?? 0;
     managedSizeBytes = cachedManagedSizeBytes;
+    hdrFilterAvailable =
+      status.hdrTonemapFilter === undefined ? undefined : status.hdrTonemapFilter === "zscale";
   };
 
   const resetCaches = (): void => {
@@ -162,33 +172,31 @@
       })
       .catch(() => undefined);
 
-    if (
-      cachedYtdlpVersion === null ||
-      cachedFfmpegSource === null ||
-      cachedFfmpegPath === null ||
-      cachedYtDlpSource === null
-    ) {
-      void refreshBinariesStatus();
-    }
+    void refreshBinariesStatus();
 
     return () => {
       offProgress();
     };
   });
 
-  // Refresh displayed versions and sources after a background auto-update finishes.
+  // Refresh displayed versions and sources after a background update finishes.
   $effect(() => {
-    const current = updateState.ytDlp;
-    if (prevYtDlpState === "updating" && current === "idle") {
+    const currentYt = updateState.ytDlp;
+    if (prevYtDlpState === "updating" && currentYt === "idle") {
       void refreshBinariesStatus();
     }
-    prevYtDlpState = current;
+    prevYtDlpState = currentYt;
+
+    const currentFf = updateState.ffmpeg;
+    if (prevFfmpegState !== "idle" && currentFf === "idle") {
+      void refreshBinariesStatus();
+    }
+    prevFfmpegState = currentFf;
   });
 
   const updateYtdlp = async () => {
     if (anyBusy || hasActiveDownloads) return;
     confirmRemoveOpen = false;
-    setYtDlpUpdateState("updating");
     try {
       const { version, alreadyLatest } = await rpc.request.ytdlpUpdate();
       cachedYtdlpVersion = version;
@@ -207,10 +215,6 @@
         id: "ytdlp-update",
         richColors: true,
       });
-    } finally {
-      if (updateState.ytDlp === "updating") {
-        setYtDlpUpdateState("idle");
-      }
     }
   };
 
@@ -236,14 +240,13 @@
     lastPickedFolder = targetDir;
 
     ffmpegProgress = null;
-    setFfmpegUpdateState("updating");
     try {
       const { version } = await rpc.request.ffmpegUpdate({ targetDir });
       cachedFfmpegVersion = version;
       ffmpegVersion = version;
       localStorage.setItem(FFMPEG_VERSION_KEY, version);
       await refreshBinariesStatus();
-      toast.success(`FFmpeg ready (${version})`, { id: "ffmpeg-update" });
+      toast.success(`FFmpeg updated (${version})`, { id: "ffmpeg-update" });
     } catch (error) {
       console.error(error);
       toast.error(error instanceof Error ? error.message : "Something went wrong", {
@@ -252,9 +255,20 @@
       });
     } finally {
       ffmpegProgress = null;
-      if (updateState.ffmpeg === "updating") {
-        setFfmpegUpdateState("idle");
-      }
+    }
+  };
+
+  const checkAppUpdate = async () => {
+    if (checkingAppUpdate) return;
+    checkingAppUpdate = true;
+    try {
+      await rpc.request.checkAppUpdate();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not check for updates", {
+        richColors: true,
+      });
+    } finally {
+      checkingAppUpdate = false;
     }
   };
 
@@ -326,31 +340,70 @@
 </script>
 
 <div class="space-y-4">
-  <div class="space-y-2">
-    <div class="font-medium">yt-dlp</div>
-    <ul class="text-muted-foreground ml-5 list-disc space-y-0.5 text-xs">
-      <li>Sources: YouTube, Instagram</li>
-      <li>Version: <span class="text-foreground font-mono">{ytdlpVersion}</span></li>
-    </ul>
+  <div class="space-y-1.5">
+    <div class="flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <div class="font-medium">yt-dlp</div>
+        <p class="text-muted-foreground font-mono text-xs">{ytdlpVersion}</p>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        {#if confirmRemoveOpen}
+          <Button
+            variant="destructive"
+            size="sm"
+            onclick={removeDownloadedTools}
+            disabled={anyBusy || hasActiveDownloads}
+          >
+            {#if removingBinaries}
+              <Spinner data-icon="inline-start" />
+              Removing...
+            {:else}
+              Confirm
+            {/if}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => {
+              confirmRemoveOpen = false;
+            }}
+            disabled={removingBinaries}
+          >
+            Cancel
+          </Button>
+        {:else}
+          <Button size="sm" onclick={updateYtdlp} disabled={anyBusy || hasActiveDownloads}>
+            {#if ytDlpChecking}
+              <Spinner data-icon="inline-start" />
+              Checking...
+            {:else if ytDlpUpdating}
+              <Spinner data-icon="inline-start" />
+              Updating...
+            {:else}
+              Update
+            {/if}
+          </Button>
+          {#if hasManagedBinaries}
+            <Button
+              variant="outline"
+              size="sm"
+              title={managedSizeBytes > 0
+                ? `Delete local yt-dlp (${formatBytes(managedSizeBytes)}). Shared FFmpeg and system copies aren't touched.`
+                : "Delete local yt-dlp. Shared FFmpeg and system copies aren't touched."}
+              onclick={() => {
+                confirmRemoveOpen = true;
+              }}
+              disabled={anyBusy || hasActiveDownloads}
+            >
+              Remove
+            </Button>
+          {/if}
+        {/if}
+      </div>
+    </div>
     {#if ytDlpDisabledReason}
       <p class="text-muted-foreground text-xs">{ytDlpDisabledReason}</p>
     {/if}
-    <Button
-      class="mt-1"
-      variant="outline"
-      onclick={updateYtdlp}
-      disabled={anyBusy || hasActiveDownloads}
-    >
-      {#if ytDlpChecking}
-        <Spinner data-icon="inline-start" />
-        Checking...
-      {:else if ytDlpUpdating}
-        <Spinner data-icon="inline-start" />
-        Updating...
-      {:else}
-        Update
-      {/if}
-    </Button>
   </div>
 
   <div class="space-y-2.5 border-t pt-4">
@@ -360,6 +413,12 @@
       <li>Version: <span class="text-foreground font-mono">{ffmpegVersion}</span></li>
       {#if ffmpegSourceLabel}
         <li>Source: <span class="text-foreground">{ffmpegSourceLabel}</span></li>
+      {/if}
+      {#if hdrFilterAvailable !== undefined}
+        <li>
+          HDR-to-SDR filter (zscale):
+          <span class="text-foreground">{hdrFilterAvailable ? "Available" : "Missing"}</span>
+        </li>
       {/if}
     </ul>
     {#if ffmpegPath}
@@ -385,7 +444,7 @@
         <Button
           variant="ghost"
           size="sm"
-          class="shrink-0 text-xs"
+          class="shrink-0"
           onclick={() => void revealFfmpeg(ffmpegPath!)}
         >
           Show
@@ -422,60 +481,30 @@
         {/if}
       </Button>
     </div>
-    <p class="text-muted-foreground text-[11px] leading-relaxed">
+    <p class="text-muted-foreground text-[11px] leading-tight">
       Downloading creates an <span class="font-mono">ffmpeg</span> folder inside the location you
       choose. For existing installs, select the <span class="font-mono">ffmpeg</span> executable
       (with <span class="font-mono">ffprobe</span> in the same folder).
     </p>
   </div>
 
-  {#if hasManagedBinaries}
-    <div class="space-y-2 border-t pt-4">
-      <div class="space-y-0.5">
-        <div class="font-medium">Remove Downloaded yt-dlp</div>
-        <p class="text-muted-foreground text-xs leading-relaxed">
-          Deletes Grabbr's local copy of yt-dlp{managedSizeBytes > 0
-            ? ` (${formatBytes(managedSizeBytes)})`
-            : ""}. Shared FFmpeg and system copies aren't touched.
-        </p>
-      </div>
-      {#if confirmRemoveOpen}
-        <div class="flex flex-wrap items-center gap-2">
-          <Button
-            variant="destructive"
-            size="sm"
-            onclick={removeDownloadedTools}
-            disabled={anyBusy || hasActiveDownloads}
-          >
-            {#if removingBinaries}
-              <Spinner data-icon="inline-start" />
-              Removing...
-            {:else}
-              Confirm Remove
-            {/if}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onclick={() => {
-              confirmRemoveOpen = false;
-            }}
-            disabled={removingBinaries}
-          >
-            Cancel
-          </Button>
-        </div>
-      {:else}
-        <Button
-          variant="outline"
-          onclick={() => {
-            confirmRemoveOpen = true;
-          }}
-          disabled={anyBusy || hasActiveDownloads}
-        >
-          Remove yt-dlp
-        </Button>
-      {/if}
+  <div class="flex items-center justify-between gap-3 border-t pt-4">
+    <div class="min-w-0">
+      <div class="font-medium">Grabbr</div>
+      <p class="text-muted-foreground font-mono text-xs">{preferences.data.appVersion}</p>
     </div>
-  {/if}
+    <Button
+      size="sm"
+      class="shrink-0"
+      onclick={() => void checkAppUpdate()}
+      disabled={checkingAppUpdate}
+    >
+      {#if checkingAppUpdate}
+        <Spinner data-icon="inline-start" />
+        Checking...
+      {:else}
+        Check for Updates
+      {/if}
+    </Button>
+  </div>
 </div>

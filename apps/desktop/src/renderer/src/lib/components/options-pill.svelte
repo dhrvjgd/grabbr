@@ -15,14 +15,17 @@
   import UpdatesTab from "#lib/components/options/updates-tab.svelte";
   import VideoTab from "#lib/components/options/video-tab/index.svelte";
   import { ScrollArea } from "#lib/components/ui/scroll-area";
+  import { isAnyBinaryUpdating } from "#lib/update-state.svelte";
 
   export type PillSection = "audio" | "video" | "advanced" | "general";
 
   let {
     activeSection = $bindable<PillSection>("audio"),
+    openTrigger = 0,
     onBinariesRemoved,
   }: {
     activeSection?: PillSection;
+    openTrigger?: number;
     onBinariesRemoved?: (status: BinariesStatus) => void;
   } = $props();
 
@@ -35,12 +38,39 @@
 
   let cardOpen = $state(false);
   let hovered = $state(false);
+  let focusInside = $state(false);
   let themeTransitioning = false;
+  let suppressNextClickKey: PillSection | null = null;
   let containerEl = $state<HTMLDivElement | null>(null);
+  const EDGE_FADE_PX = 44;
   let cardEl = $state<HTMLDivElement | null>(null);
   let viewportEl = $state<HTMLElement | null>(null);
+  let contentEl = $state<HTMLDivElement | null>(null);
+  let topEdge = $state(0);
+  let bottomEdge = $state(0);
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let hoverIntentTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastTrigger = 0;
+
+  const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
+
+  const updateScrollEdges = (): void => {
+    const vp =
+      viewportEl ?? cardEl?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    if (!vp) {
+      topEdge = 0;
+      bottomEdge = 0;
+      return;
+    }
+    const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+    if (maxScroll <= 1) {
+      topEdge = 0;
+      bottomEdge = 0;
+      return;
+    }
+    topEdge = clamp01(vp.scrollTop / EDGE_FADE_PX);
+    bottomEdge = clamp01((maxScroll - vp.scrollTop) / EDGE_FADE_PX);
+  };
 
   const resetScroll = (): void => {
     const vp =
@@ -50,12 +80,47 @@
 
   $effect(() => {
     void activeSection;
+    void cardOpen;
     resetScroll();
+    const raf = requestAnimationFrame(updateScrollEdges);
+    return () => cancelAnimationFrame(raf);
+  });
+
+  $effect(() => {
+    const vp = viewportEl;
+    const content = contentEl;
+    if (!vp) return;
+
+    const onScroll = (): void => {
+      updateScrollEdges();
+    };
+    vp.addEventListener("scroll", onScroll, { passive: true });
+
+    const observer = new ResizeObserver(() => {
+      updateScrollEdges();
+    });
+    observer.observe(vp);
+    if (content) observer.observe(content);
+
+    updateScrollEdges();
+
+    return () => {
+      vp.removeEventListener("scroll", onScroll);
+      observer.disconnect();
+    };
+  });
+
+  $effect(() => {
+    if (openTrigger !== lastTrigger) {
+      lastTrigger = openTrigger;
+      openCard();
+    }
   });
 
   const activeLabel = $derived(
     SECTIONS.find((section) => section.key === activeSection)?.label ?? "",
   );
+  const updating = $derived(isAnyBinaryUpdating());
 
   const clearCloseTimer = (): void => {
     if (closeTimer) {
@@ -109,25 +174,37 @@
   const handleThemeTransition = (done: Promise<unknown>): void => {
     themeTransitioning = true;
     clearCloseTimer();
-    void done.finally(() => {
-      themeTransitioning = false;
-    });
+    void done
+      .catch(() => undefined)
+      .finally(() => {
+        themeTransitioning = false;
+        if (!hovered && !focusInside) {
+          scheduleClose();
+        }
+      });
   };
+
+  const hasOpenSelectPortal = (): boolean =>
+    typeof document !== "undefined" &&
+    document.querySelector('[data-slot="select-content"]') !== null;
 
   const handleMouseLeave = (): void => {
     hovered = false;
-    if (themeTransitioning) return;
+    if (themeTransitioning || hasOpenSelectPortal()) return;
     scheduleClose();
   };
 
   const handleFocusIn = (): void => {
+    focusInside = true;
     openCard();
   };
 
   const handleFocusOut = (event: FocusEvent): void => {
     const next = event.relatedTarget as Node | null;
     if (next && containerEl?.contains(next)) return;
-    if (hovered || themeTransitioning) return;
+    if (next instanceof Element && next.closest('[data-slot="select-content"]')) return;
+    focusInside = false;
+    if (hovered || themeTransitioning || hasOpenSelectPortal()) return;
     scheduleClose();
   };
 
@@ -154,13 +231,25 @@
 
   const handleClick = (key: PillSection): void => {
     clearHoverIntentTimer();
+    if (suppressNextClickKey === key) {
+      suppressNextClickKey = null;
+      return;
+    }
     if (cardOpen && activeSection === key) {
       closeNow();
       return;
     }
     select(key);
   };
+
+  const handleGlobalKeydown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && cardOpen) {
+      closeNow();
+    }
+  };
 </script>
+
+<svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="pointer-events-none absolute inset-x-0 bottom-8 z-40 flex justify-center">
   <div
@@ -170,19 +259,15 @@
     onmouseleave={handleMouseLeave}
     onfocusin={handleFocusIn}
     onfocusout={handleFocusOut}
-    onkeydown={(event) => {
-      if (event.key === "Escape") {
-        closeNow();
-      }
-    }}
     role="presentation"
   >
     <div
       bind:this={cardEl}
       class={[
-        "opt-card text-foreground w-[min(460px,calc(100vw-2rem))] rounded-2xl border border-black/10 bg-white/85 text-sm shadow-xl shadow-black/10 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/80 dark:shadow-2xl dark:shadow-black/50",
+        "opt-card text-foreground w-[min(520px,calc(100vw-2rem))] rounded-2xl border border-black/10 bg-white/85 text-sm shadow-xl shadow-black/10 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/80 dark:shadow-2xl dark:shadow-black/50",
         cardOpen && "opt-open",
       ]}
+      inert={!cardOpen}
       aria-hidden={!cardOpen}
     >
       <ScrollArea
@@ -190,47 +275,98 @@
         bind:viewportRef={viewportEl}
         class="h-[min(523px,calc(100dvh-8.5rem))] rounded-2xl"
         viewportClass="overscroll-contain"
+        scrollbarYClasses="z-20"
       >
-        <div class="p-4">
-          {#if activeSection === "audio"}
+        <div bind:this={contentEl} class="p-4">
+          <div role="tabpanel" hidden={activeSection !== "audio"}>
             <AudioTab />
-          {:else if activeSection === "video"}
+          </div>
+          <div role="tabpanel" hidden={activeSection !== "video"}>
             <VideoTab />
-          {:else if activeSection === "general"}
-            <div class="space-y-4">
-              <GeneralTab onThemeTransition={handleThemeTransition} />
-              <div class="border-border/70 border-t pt-4">
-                <UpdatesTab {onBinariesRemoved} />
-              </div>
+          </div>
+          <div role="tabpanel" hidden={activeSection !== "general"} class="space-y-4">
+            <GeneralTab onThemeTransition={handleThemeTransition} />
+            <div class="border-border/70 border-t pt-4">
+              <UpdatesTab {onBinariesRemoved} />
             </div>
-          {:else}
+          </div>
+          <div role="tabpanel" hidden={activeSection !== "advanced"}>
             <ExperimentalTab />
-          {/if}
+          </div>
         </div>
       </ScrollArea>
+      <div
+        class="pointer-events-none absolute inset-[-0.5px] z-10 overflow-hidden rounded-[15.5px]"
+        aria-hidden="true"
+      >
+        <div class="edge-blur edge-blur-top" style="--edge: {topEdge};">
+          <div class="edge-blur-layer edge-top-1"></div>
+          <div class="edge-blur-layer edge-top-2"></div>
+          <div class="edge-blur-layer edge-top-3"></div>
+          <div class="edge-blur-layer edge-top-4"></div>
+          <div
+            class="absolute inset-0 bg-gradient-to-b from-white/55 to-transparent dark:from-neutral-900/55"
+            style="opacity: {topEdge};"
+          ></div>
+        </div>
+        <div class="edge-blur edge-blur-bottom" style="--edge: {bottomEdge};">
+          <div class="edge-blur-layer edge-bottom-1"></div>
+          <div class="edge-blur-layer edge-bottom-2"></div>
+          <div class="edge-blur-layer edge-bottom-3"></div>
+          <div class="edge-blur-layer edge-bottom-4"></div>
+          <div
+            class="absolute inset-0 bg-gradient-to-t from-white/55 to-transparent dark:from-neutral-900/55"
+            style="opacity: {bottomEdge};"
+          ></div>
+        </div>
+      </div>
     </div>
-    <nav
+    <div
+      role="tablist"
       aria-label="Options"
-      class="pointer-events-auto flex gap-1 rounded-2xl border border-black/10 bg-white/80 p-1.5 shadow-lg shadow-black/8 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75 dark:shadow-xl dark:shadow-black/40"
+      class="pointer-events-auto flex gap-1 rounded-[15px] border border-black/10 bg-white/80 p-1 shadow-lg shadow-black/8 backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75 dark:shadow-xl dark:shadow-black/40"
     >
       {#each SECTIONS as section (section.key)}
         <button
           type="button"
+          role="tab"
+          title={section.label}
           aria-label={section.label}
-          aria-pressed={cardOpen && activeSection === section.key}
-          class="pill-btn inline-flex h-[30px] w-9 items-center justify-center rounded-[11px] {cardOpen &&
+          aria-selected={cardOpen && activeSection === section.key}
+          class="pill-btn relative inline-flex h-[30px] w-9 items-center justify-center rounded-[11px] {cardOpen &&
           activeSection === section.key
             ? 'bg-foreground text-background'
             : 'text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10'}"
           onmouseenter={() => scheduleHoverSelect(section.key)}
           onmouseleave={clearHoverIntentTimer}
-          onfocus={() => select(section.key)}
+          onfocus={() => {
+            if (!cardOpen) {
+              suppressNextClickKey = section.key;
+            }
+            select(section.key);
+          }}
           onclick={() => handleClick(section.key)}
+          onkeydown={(event) => {
+            const idx = SECTIONS.findIndex((s) => s.key === section.key);
+            if (event.key === "ArrowRight") {
+              event.preventDefault();
+              select(SECTIONS[(idx + 1) % SECTIONS.length]!.key);
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              select(SECTIONS[(idx - 1 + SECTIONS.length) % SECTIONS.length]!.key);
+            }
+          }}
         >
           <HugeiconsIcon icon={section.icon} class="size-[18px]" />
+          {#if section.key === "general" && updating}
+            <span
+              class="absolute top-1 right-1 size-1.5 rounded-full bg-amber-500"
+              aria-hidden="true"
+            ></span>
+          {/if}
         </button>
       {/each}
-    </nav>
+    </div>
     <div
       class={[
         "opt-label text-muted-foreground pointer-events-none text-xs font-medium tracking-wide whitespace-nowrap",
@@ -281,9 +417,6 @@
       background-color 0.2s ease,
       color 0.2s ease;
   }
-  .pill-btn:hover {
-    transform: scale(1.08);
-  }
   .pill-btn:active {
     transform: scale(0.94);
   }
@@ -300,5 +433,62 @@
   .opt-label.opt-label-open {
     opacity: 1;
     transform: translateX(-50%) translateY(0);
+  }
+  .edge-blur {
+    position: absolute;
+    left: -2px;
+    right: -2px;
+    height: 46px;
+    pointer-events: none;
+  }
+  .edge-blur-top {
+    top: -2px;
+  }
+  .edge-blur-bottom {
+    bottom: -2px;
+  }
+  .edge-blur-layer {
+    position: absolute;
+    inset: 0;
+  }
+  .edge-top-1 {
+    backdrop-filter: blur(calc(0.75px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to top, transparent 0%, black 35%, black 100%);
+    mask-image: linear-gradient(to top, transparent 0%, black 35%, black 100%);
+  }
+  .edge-top-2 {
+    backdrop-filter: blur(calc(2px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to top, transparent 22%, black 58%, black 100%);
+    mask-image: linear-gradient(to top, transparent 22%, black 58%, black 100%);
+  }
+  .edge-top-3 {
+    backdrop-filter: blur(calc(4px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to top, transparent 45%, black 78%, black 100%);
+    mask-image: linear-gradient(to top, transparent 45%, black 78%, black 100%);
+  }
+  .edge-top-4 {
+    backdrop-filter: blur(calc(8px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to top, transparent 68%, black 100%);
+    mask-image: linear-gradient(to top, transparent 68%, black 100%);
+  }
+  .edge-bottom-1 {
+    backdrop-filter: blur(calc(0.75px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 35%, black 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, black 35%, black 100%);
+  }
+  .edge-bottom-2 {
+    backdrop-filter: blur(calc(2px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 22%, black 58%, black 100%);
+    mask-image: linear-gradient(to bottom, transparent 22%, black 58%, black 100%);
+  }
+  .edge-bottom-3 {
+    backdrop-filter: blur(calc(4px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 45%, black 78%, black 100%);
+    mask-image: linear-gradient(to bottom, transparent 45%, black 78%, black 100%);
+  }
+  .edge-bottom-4 {
+    backdrop-filter: blur(calc(8px * var(--edge, 0)));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 68%, black 100%);
+    mask-image: linear-gradient(to bottom, transparent 68%, black 100%);
   }
 </style>

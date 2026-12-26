@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FFmpegACodecEnum } from "@grabbr/shared/ffmpeg";
+  import { FFmpegACodecEnum, getContainerCompatibility } from "@grabbr/shared/ffmpeg";
 
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { preferences } from "#lib/preferences.svelte";
@@ -13,9 +13,11 @@
     { label: "Vorbis", value: FFmpegACodecEnum.LIBVORBIS },
   ] as const;
 
-  const isVideoCustom = $derived(preferences.data.video.preset === "custom");
+  const container = $derived(preferences.data.video.custom.videoFormat.mergeOutputFormat);
+  const compat = $derived(getContainerCompatibility(container));
   const ppArgs = $derived(preferences.data.video.custom.postProcessing.postProcessorArgs);
-  const enabled = $derived(isVideoCustom && ppArgs.enabled);
+  const enabled = $derived(ppArgs.enabled);
+  const incompatible = $derived(!compat.audioCodecs.includes(ppArgs.audioCodec));
 </script>
 
 <div class="space-y-1.5">
@@ -36,7 +38,16 @@
     }}
   >
     {#each AUDIO_CODECS as codec (codec.value)}
-      <ToggleGroupItem value={codec.value}>{codec.label}</ToggleGroupItem>
+      {const allowed = $derived(compat.audioCodecs.includes(codec.value))}
+      <ToggleGroupItem value={codec.value} disabled={!enabled || !allowed}>
+        {codec.label}
+      </ToggleGroupItem>
     {/each}
   </ToggleGroup>
+  {#if enabled && incompatible}
+    <p class="text-destructive text-xs">
+      {ppArgs.audioCodec} is incompatible with {container.toUpperCase()}. Pick a supported audio
+      codec or switch to MKV.
+    </p>
+  {/if}
 </div>

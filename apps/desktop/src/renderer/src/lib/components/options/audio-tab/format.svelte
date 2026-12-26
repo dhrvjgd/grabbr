@@ -8,16 +8,15 @@
   import { AUDIO_FORMATS } from "./constants";
 
   const audioFormat = $derived(preferences.data.audio.custom.postProcessing.audioFormat);
-  const isBest = $derived(preferences.data.audio.preset === "best");
 </script>
 
 <div class="space-y-1.5">
-  <div class={["font-medium", isBest && "opacity-50"]}>Format</div>
+  <div class="font-medium">Format</div>
   <ToggleGroup
     type="single"
+    size="sm"
     spacing={1}
     class="max-w-full flex-wrap"
-    disabled={isBest}
     value={audioFormat}
     onValueChange={(value) => {
       if (!value) return;
@@ -28,15 +27,9 @@
       <Tooltip>
         <TooltipTrigger>
           {#snippet child({ props })}
-            {const { tabindex: _tabindex, ...triggerProps } = $derived(props)}
-            <span
-              {...isBest ? triggerProps : props}
-              class={isBest ? "inline-flex cursor-not-allowed" : "inline-flex"}
-            >
-              <ToggleGroupItem value={format.value} disabled={isBest}>
-                {format.name}
-              </ToggleGroupItem>
-            </span>
+            <ToggleGroupItem {...props} value={format.value}>
+              {format.name}
+            </ToggleGroupItem>
           {/snippet}
         </TooltipTrigger>
         <TooltipContent>

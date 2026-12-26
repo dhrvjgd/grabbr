@@ -8,9 +8,9 @@
       "packages/*"
     ],
     "catalog": {
-      "@fontsource-variable/geist": "^5.3.1",
-      "@fontsource-variable/geist-mono": "^5.3.1",
-      "@fontsource-variable/instrument-sans": "^5.3.1",
+      "@fontsource-variable/geist": "^6.0.0",
+      "@fontsource-variable/geist-mono": "^6.0.0",
+      "@fontsource-variable/instrument-sans": "^6.0.0",
       "@hugeicons/core-free-icons": "^4.5.1",
       "@hugeicons/svelte": "^1.1.6",
       "@sveltejs/vite-plugin-svelte": "^7.4.0",
@@ -46,7 +46,6 @@
     "clean": "bun run -F '*' --if-present clean && rm -rf bun.lock node_modules apps/*/node_modules packages/*/node_modules"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^4.0.2",
     "typescript": "catalog:"
   },
   "devEngines": {

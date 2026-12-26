@@ -1,6 +1,8 @@
 import { Schema, SchemaAST } from "effect";
 
 import {
+  DEFAULT_VAAPI_CONFIG,
+  DEFAULT_VIDEOTOOLBOX_CONFIG,
   FFmpegACodecEnum,
   FFmpegEncoderEnum,
   FFmpegEncoderSchema,
@@ -62,6 +64,8 @@ export type PreferenceMap = {
 
 export type PreferenceKey = keyof PreferenceMap;
 
+export const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 3;
+
 export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSchema)({
   type: MediaTypeEnum.AUDIO,
   downloadMode: DownloadModeEnum.ASK,
@@ -69,10 +73,11 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
   supportedEncoders: [FFmpegEncoderEnum.CPU],
   appVersion: "x.x.x",
   base: {
-    general: { jsRuntimes: JsRuntimesEnum.NODE, customArgs: "" },
+    general: { jsRuntimes: JsRuntimesEnum.NODE },
     filesystem: {
       noOverwrites: true,
       noPart: false,
+      playlistFolder: true,
       restrictFilenames: true,
       output: "",
       cookies: "",
@@ -80,10 +85,9 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
     videoSelection: { noPlaylist: true },
   },
   audio: {
-    preset: "best",
     custom: {
       postProcessing: {
-        audioFormat: AudioFormatEnum.WAV,
+        audioFormat: AudioFormatEnum.MP3,
         audioQuality: AudioQualityEnum.ZERO,
         embedThumbnail: true,
         embedMetadata: true,
@@ -93,7 +97,6 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
     },
   },
   video: {
-    preset: "best",
     custom: {
       videoFormat: {
         format: "bv+ba/best",
@@ -140,6 +143,8 @@ export const DefaultPreferences: Preferences = Schema.decodeSync(PreferencesSche
             videoCodec: FFmpegVCodecQSVEnum.H264_QSV,
             globalQuality: 20,
           },
+          videotoolbox: { ...DEFAULT_VIDEOTOOLBOX_CONFIG },
+          vaapi: { ...DEFAULT_VAAPI_CONFIG },
         },
       },
     },
@@ -217,7 +222,11 @@ export const withByPath = <T extends Record<string, unknown>>(
 
   const leaf = segments[segments.length - 1];
   if (leaf !== undefined) {
-    current[leaf] = value;
+    if (value === undefined) {
+      delete current[leaf];
+    } else {
+      current[leaf] = clonePlain(value);
+    }
   }
 
   return clone as T;
