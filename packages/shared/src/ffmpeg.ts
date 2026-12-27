@@ -384,3 +384,41 @@ export const getSelectedVideoCodec = (ppa: FFmpegAPI): string => {
       return (ppa[FFmpegEncoderEnum.VAAPI] ?? DEFAULT_VAAPI_CONFIG).videoCodec;
   }
 };
+
+export const mapProbeAudioCodec = (codec?: string): FFmpegACodecEnum | "other" => {
+  const lower = (codec ?? "").toLowerCase();
+  if (!lower) return "other";
+  if (lower.includes("aac") || lower === "mp4a") return FFmpegACodecEnum.AAC;
+  if (lower.includes("mp3") || lower.includes("mp3lame")) return FFmpegACodecEnum.LIBMP3LAME;
+  if (lower.includes("opus")) return FFmpegACodecEnum.LIBOPUS;
+  if (lower.includes("vorbis")) return FFmpegACodecEnum.LIBVORBIS;
+  if (lower.includes("flac")) return FFmpegACodecEnum.FLAC;
+  return "other";
+};
+
+export const isAudioCodecCompatibleWithContainer = (container: string, codec?: string): boolean => {
+  const compat = CONTAINER_COMPATIBILITY[container.toLowerCase()];
+  if (!compat) return true;
+  const mapped = mapProbeAudioCodec(codec);
+  if (mapped === "other") return container.toLowerCase() === "mkv";
+  return compat.audioCodecs.includes(mapped);
+};
+
+export const isVideoCodecCompatibleWithContainer = (container: string, codec?: string): boolean => {
+  const compat = CONTAINER_COMPATIBILITY[container.toLowerCase()];
+  if (!compat) return true;
+  const family = videoCodecFamily(codec ?? "");
+  return compat.videoFamilies.includes(family);
+};
+
+export const getDefaultAudioCodecForContainer = (container: string): FFmpegACodecEnum => {
+  const key = container.toLowerCase();
+  if (key === "webm") return FFmpegACodecEnum.LIBOPUS;
+  return FFmpegACodecEnum.AAC;
+};
+
+export const getDefaultVideoCodecForContainer = (container: string): string => {
+  const key = container.toLowerCase();
+  if (key === "webm") return "libvpx-vp9";
+  return FFmpegVCodecCPUEnum.LIBX264;
+};

@@ -1,13 +1,14 @@
 <script lang="ts">
   import {
-    COMMON_SUBTITLE_LANG_PRESETS,
+    COMMON_LANGUAGE_OPTIONS,
     normalizeSubtitleLangs,
     SUB_EMBED_VIDEO_FMTS,
   } from "@grabbr/shared/ytdlp";
   import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
 
-  import { Input } from "#lib/components/ui/input";
+  import { Button } from "#lib/components/ui/button";
+  import { Select, SelectContent, SelectItem, SelectTrigger } from "#lib/components/ui/select";
   import { Switch } from "#lib/components/ui/switch";
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { preferences } from "#lib/preferences.svelte";
@@ -40,15 +41,25 @@
   });
 
   const savedSubLangs = $derived(subtitle?.subLangs ?? "");
-  let subLangsDraft = $state("");
-  let subLangsError = $state("");
-  let lastSavedSubLangs = "";
-  $effect(() => {
-    if (savedSubLangs !== lastSavedSubLangs) {
-      lastSavedSubLangs = savedSubLangs;
-      subLangsDraft = savedSubLangs;
-      subLangsError = "";
+  const isAllSubLangs = $derived(savedSubLangs === "all");
+  const selectedSubCodes = $derived.by(() => {
+    if (!savedSubLangs || isAllSubLangs) return [] as string[];
+    const normalized = normalizeSubtitleLangs(savedSubLangs);
+    return normalized ? normalized.split(",") : [];
+  });
+  const langLabelFor = (code: string): string =>
+    COMMON_LANGUAGE_OPTIONS.find((l) => l.code === code)?.label ?? code;
+  const extraSavedCodes = $derived(
+    selectedSubCodes.filter((code) => !COMMON_LANGUAGE_OPTIONS.some((l) => l.code === code)),
+  );
+  const selectedSubLabel = $derived.by(() => {
+    if (isAllSubLangs) return "All languages";
+    if (selectedSubCodes.length === 0) return "Default (English)";
+    if (selectedSubCodes.length === 1) return langLabelFor(selectedSubCodes[0]!);
+    if (selectedSubCodes.length === 2) {
+      return selectedSubCodes.map(langLabelFor).join(", ");
     }
+    return `${selectedSubCodes.length} selected`;
   });
 
   const writeAutoSubs = $derived(Boolean(subtitle?.writeAutoSubs && !subtitle.noWriteAutoSubs));
@@ -66,7 +77,13 @@
       embed_save: "Embed + Save",
     };
     const parts = [modeLabel[subtitleMode]];
-    if (savedSubLangs) parts.push(savedSubLangs);
+    if (isAllSubLangs) {
+      parts.push("All");
+    } else if (selectedSubCodes.length === 1) {
+      parts.push(langLabelFor(selectedSubCodes[0]!));
+    } else if (selectedSubCodes.length > 1) {
+      parts.push(`${selectedSubCodes.length} langs`);
+    }
     if (writeAutoSubs) parts.push("Auto");
     if (convertSubs !== "none") parts.push(convertSubs.toUpperCase());
     return parts.join(" · ");
@@ -109,13 +126,6 @@
   const setSubLangs = (raw: string): void => {
     const trimmed = raw.trim();
     const normalized = trimmed ? normalizeSubtitleLangs(trimmed) : undefined;
-    if (trimmed && !normalized) {
-      subLangsError = "Use comma-separated codes like en, es, ja, or all.";
-      return;
-    }
-    subLangsError = "";
-    lastSavedSubLangs = normalized ?? "";
-    subLangsDraft = normalized ?? "";
     void preferences.update("video.custom.subtitle", {
       ...subtitle,
       subLangs: normalized,
@@ -160,7 +170,7 @@
         {/if}
       </div>
       <p class="text-muted-foreground text-xs leading-tight">
-        Embed captions or save sidecar files, pick languages, and include auto-captions.
+        Embed captions or save subtitle files, pick languages, and include auto-captions.
       </p>
     </div>
     <HugeiconsIcon
@@ -202,43 +212,49 @@
       </div>
 
       {#if subtitleMode !== "off"}
-        <div class="space-y-1.5">
-          <label for="default-sub-langs" class="text-sm font-medium">Languages</label>
-          <ToggleGroup
-            type="single"
-            size="sm"
-            spacing={1}
-            class="max-w-full flex-wrap"
-            value={COMMON_SUBTITLE_LANG_PRESETS.some((p) => p.value === savedSubLangs)
-              ? savedSubLangs
-              : ""}
-            onValueChange={(value) => {
-              setSubLangs(value);
-            }}
-          >
-            {#each COMMON_SUBTITLE_LANG_PRESETS as preset (preset.label)}
-              <ToggleGroupItem value={preset.value}>{preset.label}</ToggleGroupItem>
-            {/each}
-          </ToggleGroup>
-          <Input
-            id="default-sub-langs"
-            placeholder="Custom codes, e.g. en,es,ja"
-            class="h-7 rounded-[min(var(--radius-md),12px)] font-mono text-xs"
-            bind:value={subLangsDraft}
-            onblur={() => {
-              if (subLangsDraft.trim() !== savedSubLangs) {
-                setSubLangs(subLangsDraft);
-              } else {
-                subLangsError = "";
-              }
-            }}
-            onkeydown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
-          {#if subLangsError}
-            <p class="text-destructive text-xs">{subLangsError}</p>
-          {/if}
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <div class="text-sm font-medium">Languages</div>
+            <p class="text-muted-foreground text-xs leading-tight">
+              Pick one or more languages, or {subtitleMode === "embed"
+                ? "embed"
+                : subtitleMode === "save"
+                  ? "save"
+                  : "include"} all available.
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            {#if !isAllSubLangs}
+              <Select
+                type="multiple"
+                value={selectedSubCodes}
+                onValueChange={(values) => {
+                  setSubLangs(values.join(","));
+                }}
+              >
+                <SelectTrigger aria-label="Subtitle languages" class="min-w-[150px]">
+                  <span data-slot="select-value">{selectedSubLabel}</span>
+                </SelectTrigger>
+                <SelectContent class="max-h-60">
+                  {#each COMMON_LANGUAGE_OPTIONS as lang (lang.code)}
+                    <SelectItem value={lang.code} label={lang.label} />
+                  {/each}
+                  {#each extraSavedCodes as code (code)}
+                    <SelectItem value={code} label={code} />
+                  {/each}
+                </SelectContent>
+              </Select>
+            {/if}
+            <Button
+              variant={isAllSubLangs ? "default" : "outline"}
+              size="sm"
+              onclick={() => {
+                setSubLangs(isAllSubLangs ? "" : "all");
+              }}
+            >
+              {isAllSubLangs ? "All ✓" : "All"}
+            </Button>
+          </div>
         </div>
 
         <div class="flex items-start justify-between gap-4">

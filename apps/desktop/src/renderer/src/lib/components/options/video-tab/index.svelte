@@ -2,7 +2,9 @@
   import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
 
+  import Chapters from "#lib/components/options/chapters.svelte";
   import EncodingTab from "#lib/components/options/encoding-tab/index.svelte";
+  import SaveExtras from "#lib/components/options/save-extras.svelte";
   import SortingTab from "#lib/components/options/sorting-tab/index.svelte";
   import SponsorBlock from "#lib/components/options/sponsorblock.svelte";
   import { preferences } from "#lib/preferences.svelte";
@@ -39,6 +41,10 @@
 
   <div class="border-border/70 border-t pt-3">
     <Subtitles />
+  </div>
+
+  <div class="border-border/70 border-t pt-3">
+    <Chapters scope="video" />
   </div>
 
   <div class="border-border/70 border-t pt-3">
@@ -123,5 +129,9 @@
         <EncodingTab />
       </div>
     {/if}
+  </div>
+
+  <div class="border-border/70 border-t pt-3">
+    <SaveExtras />
   </div>
 </div>

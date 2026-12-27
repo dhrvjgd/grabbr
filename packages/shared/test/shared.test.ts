@@ -29,16 +29,19 @@ import {
 import {
   applyAudioLanguageToFormat,
   buildDownloadSectionArg,
+  compileFilenamePattern,
   formatLanguageLabel,
   FormatSortAudioCodecEnum,
   FormatSortFieldEnum,
   FormatSortHdrEnum,
+  isValidPlaylistItemsRange,
   normalizeAudioLanguage,
   normalizeClipTimestamp,
   normalizeFormatSortOrder,
   normalizeSubtitleLangs,
   normalizeVideoFormatSelector,
   parseTimestampToSeconds,
+  previewFilename,
   sanitizeCliArgsForDisplay,
   VideoCodecEnum,
 } from "../src/ytdlp";
@@ -169,7 +172,7 @@ describe("Preferences schema and immutable path helpers", () => {
     expect(DefaultPreferences.downloadHistoryLimit).toBe(100);
     expect(DefaultPreferences.base.filesystem.noPart).toBe(false);
 
-    for (const validLimit of [0, 1000]) {
+    for (const validLimit of [0, 100]) {
       const validHistoryLimit = {
         ...DefaultPreferences,
         downloadHistoryLimit: validLimit,
@@ -177,7 +180,7 @@ describe("Preferences schema and immutable path helpers", () => {
       expect(() => decode(validHistoryLimit)).not.toThrow();
     }
 
-    for (const invalidLimit of [-1, 1001, 1.5]) {
+    for (const invalidLimit of [-1, 101, 1000, 1.5]) {
       const invalidHistoryLimit = {
         ...DefaultPreferences,
         downloadHistoryLimit: invalidLimit,
@@ -461,5 +464,52 @@ describe("Audio language, subtitle language, and clip section helpers", () => {
     expect(formatLanguageLabel("en")).toBe("English");
     expect(formatLanguageLabel("en-orig")).toBe("English (original)");
     expect(formatLanguageLabel("zz-custom")).toBe("zz-custom");
+  });
+});
+
+describe("Playlist ranges and filename templates", () => {
+  test("validates each range and rejects empty groups, zero indices and zero steps", () => {
+    for (const raw of ["", "1-5, 8, 12-", "1:10:2, -1", "::-1", "3:", "-4:-1"]) {
+      expect(isValidPlaylistItemsRange(raw)).toBe(true);
+    }
+    for (const raw of ["0", "-", "1,,3", "1:0", "::0", "1-2:0", "1 2", ",", "abc"]) {
+      expect(isValidPlaylistItemsRange(raw)).toBe(false);
+    }
+  });
+
+  test("conditional filename parts own their separators and cannot produce empty stems", () => {
+    expect(compileFilenamePattern(["title", "playlist_index", "height"], "_")).toBe(
+      "%(title)s%(playlist_index&_{}|)s%(height&_{}p|)s.%(ext)s",
+    );
+    expect(compileFilenamePattern(["height", "playlist_index", "title"], ".")).toBe(
+      "%(height&{}p.|)s%(playlist_index&{}.|)s%(title)s.%(ext)s",
+    );
+    expect(compileFilenamePattern(["playlist_index"])).toContain("%(title)s");
+    expect(
+      previewFilename(["playlist_index", "title", "height"], " - ", {
+        isPlaylist: true,
+        restricted: true,
+      }),
+    ).toBe("01-My_Video-1080p.mp4");
+    expect(compileFilenamePattern(["playlist_index", "title"], " - ")).toBe(
+      "%(playlist_index&{} - |)s%(title)s.%(ext)s",
+    );
+    expect(previewFilename(["title", "height"], "_", { ext: "vorbis" })).toBe("My Video.ogg");
+    expect(previewFilename(["title"], "_", { ext: "alac" })).toBe("My Video.m4a");
+    expect(previewFilename(["playlist_index"], "_", { isPlaylist: true })).toBe("01_My Video.mp4");
+  });
+
+  test("redacts both proxy passwords and browser profiles in previews", () => {
+    expect(
+      sanitizeCliArgsForDisplay([
+        "--geo-verification-proxy=http://user:pass@proxy",
+        "--cookies-from-browser",
+        "firefox:private",
+      ]),
+    ).toEqual([
+      "--geo-verification-proxy=http://[redacted]@proxy",
+      "--cookies-from-browser",
+      "[redacted]",
+    ]);
   });
 });

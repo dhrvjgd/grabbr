@@ -98,6 +98,7 @@ export const makeCoreAppLayer = (options?: {
   readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
   readonly pauseViaInterrupt?: boolean;
   readonly stagingRegistryPath?: string;
+  readonly downloadArchivePath?: string;
   readonly systemEncodersLayer?: Layer.Layer<SystemEncoders>;
 }) => {
   const spawner = options?.spawnerLayer ?? NodeChildProcessSpawnerLayer;
@@ -126,6 +127,7 @@ export const makeCoreAppLayer = (options?: {
     options?.checkOnline !== undefined ||
     options?.pauseViaInterrupt !== undefined ||
     options?.stagingRegistryPath !== undefined ||
+    options?.downloadArchivePath !== undefined ||
     options?.dbPath !== undefined;
   const downloadManager = (
     useCustomDownloadManager
@@ -133,6 +135,7 @@ export const makeCoreAppLayer = (options?: {
           checkOnline: options?.checkOnline,
           pauseViaInterrupt: options?.pauseViaInterrupt,
           stagingRegistryPath: options?.stagingRegistryPath,
+          downloadArchivePath: options?.downloadArchivePath,
         })
       : DownloadManager.layer
   ).pipe(Layer.provideMerge(systemEncoders), Layer.provideMerge(binarySetup));

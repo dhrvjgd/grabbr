@@ -11,17 +11,13 @@ import {
   ProbeUrlParamsSchema,
   requestChannel,
   SelectFileParamsSchema,
-  SetPreferenceParamsSchema,
+  SetPreferencesParamsSchema,
   SetupFfmpegParamsSchema,
   ShowItemInFolderParamsSchema,
   StartDownloadParamsSchema,
   type UpdateStatusPayload,
 } from "@grabbr/contracts/rpc";
-import {
-  isReadOnlyPreferencePath,
-  type PreferenceKey,
-  type PreferenceMap,
-} from "@grabbr/shared/preferences";
+import { isReadOnlyPreferencePath } from "@grabbr/shared/preferences";
 import { Effect, ManagedRuntime, Schema } from "effect";
 import { ipcMain } from "electron";
 
@@ -43,7 +39,7 @@ const decodeSelectFile = Schema.decodeUnknownEffect(SelectFileParamsSchema);
 const decodeShowItemInFolder = Schema.decodeUnknownEffect(ShowItemInFolderParamsSchema);
 const decodeOpenExternalUrl = Schema.decodeUnknownEffect(OpenExternalUrlParamsSchema);
 const decodePreviewCommand = Schema.decodeUnknownEffect(PreviewCommandParamsSchema);
-const decodeSetPreference = Schema.decodeUnknownEffect(SetPreferenceParamsSchema);
+const decodeSetPreferences = Schema.decodeUnknownEffect(SetPreferencesParamsSchema);
 const decodeSetupFfmpeg = Schema.decodeUnknownEffect(SetupFfmpegParamsSchema);
 const decodePickFfmpegDir = Schema.decodeUnknownEffect(PickFfmpegDirParamsSchema);
 
@@ -135,34 +131,46 @@ export const registerIpcHandlers = <E>(
         }),
       ),
 
-    setPreference: (rawParams) =>
+    setPreferences: (rawParams) =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const { key, value } = yield* decodeSetPreference(rawParams);
-          if (isReadOnlyPreferencePath(key)) {
+          const entries = yield* decodeSetPreferences(rawParams);
+          const readOnly = entries.find(({ key }) => isReadOnlyPreferencePath(key));
+          if (readOnly) {
+            const { key } = readOnly;
             return yield* new InvalidPreferenceError({
               key,
               message: `Preference key is read-only: ${key}`,
             });
           }
           const repo = yield* PreferencesRepository;
-          yield* repo.set(key as PreferenceKey, value as PreferenceMap[PreferenceKey]);
+          yield* repo.setMany(entries);
         }),
       ),
 
     clearPreferences: () => runtime.runPromise(PreferencesRepository.use((repo) => repo.reset())),
 
-    previewCommand: (rawParams) =>
-      runtime.runPromise(
+    resetDownloadArchive: () =>
+      runtime.runPromise(DownloadManager.use((manager) => manager.resetDownloadArchive)),
+
+    previewCommand: (rawParams) => {
+      if (!is.dev) {
+        return Promise.reject(new Error("Command preview is only available in development builds"));
+      }
+      return runtime.runPromise(
         Effect.gen(function* () {
           const { url } = yield* decodePreviewCommand(rawParams);
           const prefs = yield* PreferencesRepository.use((repo) => repo.getAll);
           const ffmpegPath = yield* BinaryResolver.use((r) =>
             r.resolveBinary("ffmpeg").pipe(Effect.orElseSucceed(() => "ffmpeg")),
           );
-          return formatDownloadCommandPreview(url, prefs, ffmpegPath);
+          const { app } = yield* Effect.promise(() => import("electron"));
+          return formatDownloadCommandPreview(url, prefs, ffmpegPath, {
+            archivePath: join(app.getPath("userData"), "download-archive.txt"),
+          });
         }),
-      ),
+      );
+    },
 
     startDownload: (rawParams) =>
       runtime.runPromise(
@@ -182,12 +190,12 @@ export const registerIpcHandlers = <E>(
     probeUrl: (rawParams) =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const { url } = yield* decodeProbeUrl(rawParams);
+          const { url, playlistStart, playlistEnd } = yield* decodeProbeUrl(rawParams);
           const manager = yield* DownloadManager;
           if (!manager.probeUrl) {
             throw new Error("URL preview is unavailable");
           }
-          return yield* manager.probeUrl(url);
+          return yield* manager.probeUrl(url, { playlistStart, playlistEnd });
         }),
       ),
 

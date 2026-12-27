@@ -3,6 +3,7 @@
     ConvertSubsFormat,
     DownloadOverrides,
     MediaProbeResult,
+    SponsorBlockOverrideMode,
     SubtitleMode,
   } from "@grabbr/contracts/rpc";
   import { MediaTypeEnum } from "@grabbr/shared/preferences";
@@ -11,15 +12,22 @@
     AudioQualityEnum,
     buildDownloadSectionArg,
     COMMON_LANGUAGE_OPTIONS,
+    DEFAULT_FILENAME_SEPARATOR,
+    DEFAULT_FILENAME_TOKENS,
+    type FilenameSeparator,
+    type FilenameTokenId,
+    isValidPlaylistItemsRange,
     normalizeSubtitleLangs,
     normalizeVideoFormatSelector,
     QLTY_CHNG_AUDIO_FMTS,
     SUB_EMBED_VIDEO_FMTS,
     VideoMergeOutputFormatEnum,
   } from "@grabbr/shared/ytdlp";
-  import { FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
+  import { ArrowDown01Icon, FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
+  import { SvelteSet } from "svelte/reactivity";
 
+  import FilenameBuilder from "#lib/components/filename-builder.svelte";
   import { AUDIO_FORMATS, AUDIO_QUALITIES } from "#lib/components/options/audio-tab/constants";
   import { Button } from "#lib/components/ui/button";
   import { Checkbox } from "#lib/components/ui/checkbox";
@@ -39,6 +47,7 @@
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { formatDuration } from "#lib/format";
   import { preferences } from "#lib/preferences.svelte";
+  import { rpc } from "#lib/rpc";
 
   let {
     probe,
@@ -52,17 +61,7 @@
     onConfirm: (payload: { overrides?: DownloadOverrides; playlistItems?: string }) => void;
   } = $props();
 
-  const STANDARD_VIDEO_QUALITIES = [
-    { height: 4320, value: "bv[height<=4320]+ba/b[height<=4320]/best", name: "4320p" },
-    { height: 2160, value: "bv[height<=2160]+ba/b[height<=2160]/best", name: "2160p" },
-    { height: 1440, value: "bv[height<=1440]+ba/b[height<=1440]/best", name: "1440p" },
-    { height: 1080, value: "bv[height<=1080]+ba/b[height<=1080]/best", name: "1080p" },
-    { height: 720, value: "bv[height<=720]+ba/b[height<=720]/best", name: "720p" },
-    { height: 480, value: "bv[height<=480]+ba/b[height<=480]/best", name: "480p" },
-    { height: 360, value: "bv[height<=360]+ba/b[height<=360]/best", name: "360p" },
-    { height: 240, value: "bv[height<=240]+ba/b[height<=240]/best", name: "240p" },
-    { height: 144, value: "bv[height<=144]+ba/b[height<=144]/best", name: "144p" },
-  ] as const;
+  const STANDARD_HEIGHTS = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
 
   const CONTAINERS = [
     { value: VideoMergeOutputFormatEnum.MP4, name: "MP4" },
@@ -94,6 +93,22 @@
   const defaultVideoFormat = normalizeVideoFormatSelector(
     preferences.data.video.custom.videoFormat.format,
   );
+  const qualityOptions = $derived.by(() => {
+    const heights = probe.availableHeights;
+    const options = (heights?.length ? heights : STANDARD_HEIGHTS).map((height) => ({
+      height,
+      value: `bv[height<=${height}]+ba/b[height<=${height}]/best`,
+      name: `${height}p`,
+    }));
+    if (!heights?.length) {
+      options.unshift({ height: Infinity, value: "bv+ba/best", name: "Highest" });
+    }
+    return options;
+  });
+  const initialVideoFormat = $derived.by(() => {
+    const limit = Number(/height<=(\d+)/.exec(defaultVideoFormat)?.[1] ?? Infinity);
+    return (qualityOptions.find((option) => option.height <= limit) ?? qualityOptions[0]!).value;
+  });
   const defaultContainer = preferences.data.video.custom.videoFormat.mergeOutputFormat;
   const defaultAudioFormat = preferences.data.audio.custom.postProcessing.audioFormat;
   const defaultAudioQuality = preferences.data.audio.custom.postProcessing.audioQuality;
@@ -112,19 +127,38 @@
     preferences.data.video.custom.postProcessing.convertSubs !== "none"
       ? preferences.data.video.custom.postProcessing.convertSubs
       : "none";
-  const defaultForceKeyframes = Boolean(
-    preferences.data.video.custom.postProcessing.forceKeyframesAtCuts &&
-    !preferences.data.video.custom.postProcessing.noForceKeyframesAtCuts,
-  );
   const defaultLiveFromStart = Boolean(
     preferences.data.base.general.liveFromStart && !preferences.data.base.general.noLiveFromStart,
   );
   const defaultPlaylistFolder = preferences.data.base.filesystem.playlistFolder !== false;
+  const defaultPlaylistReverse = Boolean(preferences.data.base.videoSelection.playlistReverse);
+  const defaultFilenameTokens: FilenameTokenId[] = [
+    ...(preferences.data.base.filesystem.filenameTokens ?? DEFAULT_FILENAME_TOKENS),
+  ];
+  const defaultFilenameSeparator: FilenameSeparator =
+    preferences.data.base.filesystem.filenameSeparator ?? DEFAULT_FILENAME_SEPARATOR;
+  const modeDefaults = (type: MediaTypeEnum) => {
+    const pp = preferences.data[type].custom.postProcessing;
+    return {
+      embedChapters: Boolean(pp.embedChapters && !pp.noEmbedChapters),
+      splitChapters: Boolean(pp.splitChapters && !pp.noSplitChapters),
+      removeChapters: pp.removeChapters ?? "",
+      forceKeyframesAtCuts: Boolean(pp.forceKeyframesAtCuts && !pp.noForceKeyframesAtCuts),
+    };
+  };
+  const defaults = {
+    video: modeDefaults(MediaTypeEnum.VIDEO),
+    audio: modeDefaults(MediaTypeEnum.AUDIO),
+  };
+  const drafts = $state({ video: { ...defaults.video }, audio: { ...defaults.audio } });
 
   const AUTO_LANG = "__auto__";
 
   let mode = $state<MediaTypeEnum>(defaultMode);
-  let videoFormat = $state(defaultVideoFormat);
+  const draft = $derived(drafts[mode]);
+  const currentDefaults = $derived(defaults[mode]);
+  let videoFormatOverride = $state<string | null>(null);
+  const videoFormat = $derived(videoFormatOverride ?? initialVideoFormat);
   let mergeOutputFormat = $state<VideoMergeOutputFormatEnum>(defaultContainer);
   let audioFormat = $state<AudioFormatEnum>(defaultAudioFormat);
   let audioQuality = $state<AudioQualityEnum>(defaultAudioQuality);
@@ -135,31 +169,80 @@
   let convertSubs = $state<"none" | ConvertSubsFormat>(defaultConvertSubs);
   let clipStart = $state("");
   let clipEnd = $state("");
-  let forceKeyframesAtCuts = $state(defaultForceKeyframes);
   let liveFromStart = $state(defaultLiveFromStart);
   let playlistFolder = $state(defaultPlaylistFolder);
-  let deselectedPlaylistIndices = $state<number[]>([]);
-  const selectedPlaylistIndices = $derived(
-    (probe.entries ?? [])
-      .map((entry) => entry.index)
-      .filter((index) => !deselectedPlaylistIndices.includes(index)),
+  let playlistReverse = $state(defaultPlaylistReverse);
+  let playlistRangeInput = $state("");
+  let filenameTokens = $state<FilenameTokenId[]>([...defaultFilenameTokens]);
+  let filenameSeparator = $state<FilenameSeparator>(defaultFilenameSeparator);
+  let sponsorblockMode = $state<SponsorBlockOverrideMode>("default");
+  let selectedVideoStreamId = $state("");
+  let selectedAudioStreamIds = $state<string[]>([]);
+  let namingOpen = $state(false);
+  let chaptersOpen = $state(false);
+  let exactStreamsOpen = $state(false);
+  let lastPage = $state.raw<MediaProbeResult | null>(null);
+  const loadedEntries = $derived((lastPage ?? probe).entries ?? []);
+  const nextPlaylistStart = $derived((lastPage ?? probe).nextPlaylistStart);
+  const entryCount = $derived(lastPage?.entryCount ?? probe.entryCount);
+  let loadingMoreEntries = $state(false);
+  let loadMoreError = $state("");
+  // A null selection means the whole playlist, including unseen pages. Once the
+  // user picks individual rows, loading a page must not silently add more picks.
+  let selectedIndices = $state<SvelteSet<number> | null>(null);
+  const selectionCount = $derived(selectedIndices?.size ?? loadedEntries.length);
+  const toggleEntry = (index: number, checked: boolean) => {
+    selectedIndices ??= new SvelteSet(loadedEntries.map((entry) => entry.index));
+    if (checked) selectedIndices.add(index);
+    else selectedIndices.delete(index);
+  };
+  const videoStreamOptions = $derived(
+    (probe.formats ?? []).filter((f) => f.kind === "video" || f.kind === "muxed"),
+  );
+  const audioStreamOptions = $derived((probe.formats ?? []).filter((f) => f.kind === "audio"));
+  const exactVideo = $derived.by(() => {
+    if (selectedVideoStreamId) {
+      return videoStreamOptions.find((stream) => stream.formatId === selectedVideoStreamId);
+    }
+    if (!selectedAudioStreamIds.length) return;
+    // Exact audio replaces the preset's audio, never its video. Probe results are
+    // ordered by descending quality within each stream kind.
+    const limit = qualityOptions.find((q) => q.value === videoFormat)?.height ?? Infinity;
+    return (
+      videoStreamOptions.find((stream) => (stream.height ?? Infinity) <= limit) ??
+      videoStreamOptions[0]
+    );
+  });
+  const exactFormatSelector = $derived(
+    exactVideo ? [exactVideo.formatId, ...selectedAudioStreamIds].join("+") : "",
+  );
+  const manualRange = $derived(playlistRangeInput.trim());
+  const playlistRangeError = $derived(
+    probe.isPlaylist && manualRange && !isValidPlaylistItemsRange(manualRange)
+      ? "Use ranges like 1-5, 8, 12- or ::-1."
+      : "",
   );
 
-  const qualityOptions = $derived.by(() => {
-    const heights = probe.availableHeights;
-    if (!heights || heights.length === 0) {
-      return [{ value: "bv+ba/best", name: "Best" }, ...STANDARD_VIDEO_QUALITIES];
+  const loadMorePlaylistEntries = async () => {
+    if (loadingMoreEntries || !nextPlaylistStart) return;
+    loadingMoreEntries = true;
+    loadMoreError = "";
+    try {
+      const current = loadedEntries;
+      const nextStart = nextPlaylistStart;
+      const nextEnd = nextStart + 49;
+      const page = await rpc.request.probeUrl({
+        url: probe.url,
+        playlistStart: nextStart,
+        playlistEnd: nextEnd,
+      });
+      lastPage = { ...page, entries: [...current, ...(page.entries ?? [])] };
+    } catch (error) {
+      loadMoreError = error instanceof Error ? error.message : "Could not load more items.";
+    } finally {
+      loadingMoreEntries = false;
     }
-    const matching = STANDARD_VIDEO_QUALITIES.filter((q) =>
-      heights.some((available) => available === q.height),
-    );
-    if (matching.length === 0) {
-      const maxHeight = Math.max(...heights);
-      const fallback = STANDARD_VIDEO_QUALITIES.filter((q) => q.height <= maxHeight);
-      return [{ value: "bv+ba/best", name: "Best" }, ...fallback];
-    }
-    return [{ value: "bv+ba/best", name: "Best" }, ...matching];
-  });
+  };
 
   const canEmbedSubs = $derived(SUB_EMBED_VIDEO_FMTS.includes(mergeOutputFormat));
   const effectiveSubtitleMode = $derived<SubtitleMode>(
@@ -257,12 +340,20 @@
   });
   const hasClipRange = $derived(Boolean(clipStart.trim() || clipEnd.trim()));
 
+  const filenameChanged = $derived(
+    filenameSeparator !== defaultFilenameSeparator ||
+      filenameTokens.length !== defaultFilenameTokens.length ||
+      filenameTokens.some((tok, idx) => tok !== defaultFilenameTokens[idx]),
+  );
+
   const isDirty = $derived(
     (mode === MediaTypeEnum.VIDEO
-      ? videoFormat !== defaultVideoFormat ||
+      ? videoFormat !== initialVideoFormat ||
         mergeOutputFormat !== defaultContainer ||
         audioLang !== defaultVideoAudioLang ||
         effectiveSubtitleMode !== defaultSubtitleMode ||
+        Boolean(exactFormatSelector) ||
+        sponsorblockMode !== "default" ||
         (effectiveSubtitleMode !== "off" &&
           (writeAutoSubs !== defaultWriteAutoSubs ||
             subLangsInput.trim() !== defaultSubLangs ||
@@ -270,59 +361,67 @@
       : audioFormat !== defaultAudioFormat ||
         audioQuality !== defaultAudioQuality ||
         audioLang !== defaultAudioAudioLang) ||
+      filenameChanged ||
+      draft.embedChapters !== currentDefaults.embedChapters ||
+      draft.splitChapters !== currentDefaults.splitChapters ||
+      draft.removeChapters.trim() !== currentDefaults.removeChapters ||
       (!probe.isPlaylist &&
         !probe.isLive &&
-        (hasClipRange || forceKeyframesAtCuts !== defaultForceKeyframes)) ||
+        (hasClipRange || draft.forceKeyframesAtCuts !== currentDefaults.forceKeyframesAtCuts)) ||
       (probe.isLive && liveFromStart !== defaultLiveFromStart) ||
-      (probe.isPlaylist && playlistFolder !== defaultPlaylistFolder),
+      (probe.isPlaylist &&
+        (playlistFolder !== defaultPlaylistFolder ||
+          playlistReverse !== defaultPlaylistReverse ||
+          selectedIndices !== null ||
+          Boolean(manualRange))),
   );
 
   const resetToDefaults = (): void => {
     if (mode === MediaTypeEnum.VIDEO) {
-      videoFormat = defaultVideoFormat;
+      videoFormatOverride = null;
       mergeOutputFormat = defaultContainer;
       audioLang = defaultVideoAudioLang;
       subtitleMode = defaultSubtitleMode;
       writeAutoSubs = defaultWriteAutoSubs;
       subLangsInput = defaultSubLangs;
       convertSubs = defaultConvertSubs;
+      selectedVideoStreamId = "";
+      selectedAudioStreamIds = [];
+      sponsorblockMode = "default";
     } else {
       audioFormat = defaultAudioFormat;
       audioQuality = defaultAudioQuality;
       audioLang = defaultAudioAudioLang;
     }
+    filenameTokens = [...defaultFilenameTokens];
+    filenameSeparator = defaultFilenameSeparator;
+    drafts[mode] = { ...currentDefaults };
+    selectedIndices = null;
     clipStart = "";
     clipEnd = "";
-    forceKeyframesAtCuts = defaultForceKeyframes;
     liveFromStart = defaultLiveFromStart;
     playlistFolder = defaultPlaylistFolder;
+    playlistReverse = defaultPlaylistReverse;
+    playlistRangeInput = "";
   };
 
   const buildOverrides = (): DownloadOverrides | undefined => {
-    const out: {
-      type?: MediaTypeEnum;
-      videoFormat?: string;
-      mergeOutputFormat?: VideoMergeOutputFormatEnum;
-      audioFormat?: AudioFormatEnum;
-      audioQuality?: AudioQualityEnum;
-      audioLang?: string | null;
-      subtitleMode?: SubtitleMode;
-      subLangs?: string | null;
-      writeAutoSubs?: boolean;
-      convertSubs?: ConvertSubsFormat | null;
-      clipStart?: string | null;
-      clipEnd?: string | null;
-      forceKeyframesAtCuts?: boolean;
-      liveFromStart?: boolean;
-      playlistFolder?: boolean;
-    } = {};
+    const out: { -readonly [K in keyof DownloadOverrides]: DownloadOverrides[K] } = {};
 
     if (mode !== defaultMode) out.type = mode;
 
     if (mode === MediaTypeEnum.VIDEO) {
-      if (videoFormat !== defaultVideoFormat) out.videoFormat = videoFormat;
+      if (exactFormatSelector) {
+        out.exactFormat = exactFormatSelector;
+        if (selectedAudioStreamIds.length + (exactVideo?.kind === "muxed" ? 1 : 0) > 1) {
+          out.audioMultistreams = true;
+        }
+      } else if (videoFormat !== initialVideoFormat) {
+        out.videoFormat = videoFormat;
+      }
       if (mergeOutputFormat !== defaultContainer) out.mergeOutputFormat = mergeOutputFormat;
-      if (audioLang !== defaultVideoAudioLang) out.audioLang = audioLang || null;
+      if (!exactFormatSelector && audioLang !== defaultVideoAudioLang)
+        out.audioLang = audioLang || null;
 
       if (effectiveSubtitleMode !== defaultSubtitleMode) {
         out.subtitleMode = effectiveSubtitleMode;
@@ -341,17 +440,32 @@
           out.convertSubs = convertSubs === "none" ? null : convertSubs;
         }
       }
+      if (sponsorblockMode !== "default") {
+        out.sponsorblockMode = sponsorblockMode;
+      }
     } else {
       if (audioFormat !== defaultAudioFormat) out.audioFormat = audioFormat;
       if (audioQuality !== defaultAudioQuality) out.audioQuality = audioQuality;
       if (audioLang !== defaultAudioAudioLang) out.audioLang = audioLang || null;
     }
 
+    if (filenameChanged) {
+      out.filenameTokens = [...filenameTokens];
+      out.filenameSeparator = filenameSeparator;
+    }
+    if (draft.embedChapters !== currentDefaults.embedChapters)
+      out.embedChapters = draft.embedChapters;
+    if (draft.splitChapters !== currentDefaults.splitChapters)
+      out.splitChapters = draft.splitChapters;
+    if (draft.removeChapters.trim() !== currentDefaults.removeChapters) {
+      out.removeChapters = draft.removeChapters.trim() || null;
+    }
+
     if (!probe.isPlaylist && !probe.isLive && hasClipRange) {
       out.clipStart = clipStart.trim() || null;
       out.clipEnd = clipEnd.trim() || null;
-      if (forceKeyframesAtCuts !== defaultForceKeyframes) {
-        out.forceKeyframesAtCuts = forceKeyframesAtCuts;
+      if (draft.forceKeyframesAtCuts !== currentDefaults.forceKeyframesAtCuts) {
+        out.forceKeyframesAtCuts = draft.forceKeyframesAtCuts;
       }
     }
 
@@ -359,43 +473,34 @@
       out.liveFromStart = liveFromStart;
     }
 
-    if (probe.isPlaylist && playlistFolder !== defaultPlaylistFolder) {
-      out.playlistFolder = playlistFolder;
+    if (probe.isPlaylist) {
+      if (playlistFolder !== defaultPlaylistFolder) out.playlistFolder = playlistFolder;
+      if (playlistReverse !== defaultPlaylistReverse) out.playlistReverse = playlistReverse;
     }
 
     return Object.keys(out).length > 0 ? out : undefined;
   };
 
-  const hasTruncatedPlaylist = $derived(
-    Boolean(
-      probe.isPlaylist &&
-      probe.entryCount &&
-      probe.entries &&
-      probe.entryCount > probe.entries.length,
-    ),
-  );
   const submitLabel = $derived.by(() => {
-    if (!probe.isPlaylist || !probe.entries?.length) return "Download";
-    if (hasTruncatedPlaylist && selectedPlaylistIndices.length === probe.entries.length) {
-      return `Download All ${probe.entryCount}`;
-    }
-    return `Download ${selectedPlaylistIndices.length} Selected`;
+    if (!probe.isPlaylist) return "Download";
+    if (manualRange) return "Download Range";
+    if (selectedIndices === null) return entryCount ? `Download All ${entryCount}` : "Download All";
+    return `Download ${selectionCount} Selected`;
   });
 
   const canSubmit = $derived(
     !submitting &&
       !clipValidation.error &&
       !subLangsError &&
-      (!probe.isPlaylist || !probe.entries?.length || selectedPlaylistIndices.length > 0),
+      !playlistRangeError &&
+      (!probe.isPlaylist || Boolean(manualRange) || selectedIndices === null || selectionCount > 0),
   );
 
   const handleSubmit = (): void => {
     if (!canSubmit) return;
-    const totalEntries = probe.entries?.length ?? 0;
-    const playlistItems =
-      probe.isPlaylist && totalEntries > 0 && selectedPlaylistIndices.length < totalEntries
-        ? [...selectedPlaylistIndices].sort((a, b) => a - b).join(",")
-        : undefined;
+    const playlistItems = probe.isPlaylist
+      ? manualRange || (selectedIndices && [...selectedIndices].sort((a, b) => a - b).join(","))
+      : undefined;
     onConfirm({
       overrides: buildOverrides(),
       ...(playlistItems ? { playlistItems } : {}),
@@ -409,7 +514,10 @@
     if (!next && !submitting) onClose();
   }}
 >
-  <DialogContent class="flex h-[min(585px,85vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+  <DialogContent
+    class="flex h-[min(585px,85vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
+    closeButtonClass="top-4 right-4"
+  >
     <DialogHeader class="border-border/70 flex-none border-b px-5 pt-5 pb-3.5">
       <div class="flex items-start gap-3 pr-6">
         {#if probe.thumbnail && /^https?:\/\//i.test(probe.thumbnail)}
@@ -428,7 +536,11 @@
               <span class="font-medium text-red-500">Live</span>
             {:else if probe.isPlaylist}
               <span>·</span>
-              <span>{probe.entryCount ?? probe.entries?.length ?? 0} items</span>
+              <span
+                >{entryCount === undefined
+                  ? `${loadedEntries.length} loaded`
+                  : `${entryCount} items`}</span
+              >
             {:else if probe.duration}
               <span>·</span>
               <span class="font-mono">{formatDuration(probe.duration)}</span>
@@ -488,9 +600,10 @@
                 spacing={1}
                 class="max-w-full flex-wrap"
                 value={videoFormat}
+                disabled={Boolean(selectedVideoStreamId)}
                 onValueChange={(value) => {
                   if (!value) return;
-                  videoFormat = value;
+                  videoFormatOverride = value;
                 }}
               >
                 {#each qualityOptions as quality (quality.value)}
@@ -550,7 +663,7 @@
                   audioQuality = value as AudioQualityEnum;
                 }}
               >
-                <ToggleGroupItem value="0">Best</ToggleGroupItem>
+                <ToggleGroupItem value="0">Original</ToggleGroupItem>
                 {#each AUDIO_QUALITIES as quality (quality.value)}
                   <ToggleGroupItem value={quality.value}>{quality.name}</ToggleGroupItem>
                 {/each}
@@ -558,7 +671,7 @@
             </div>
           {/if}
 
-          {#if showAudioLanguage}
+          {#if showAudioLanguage && (mode !== MediaTypeEnum.VIDEO || !exactFormatSelector)}
             <div class="border-border/70 flex items-center justify-between gap-3 border-t pt-3">
               <div class="min-w-0">
                 <label for="dl-opt-audio-lang" class="font-medium">Audio Track</label>
@@ -751,9 +864,9 @@
                 <Switch
                   aria-label="Exact cuts"
                   disabled={!hasClipRange}
-                  checked={forceKeyframesAtCuts}
+                  checked={draft.forceKeyframesAtCuts}
                   onCheckedChange={(value) => {
-                    forceKeyframesAtCuts = value;
+                    draft.forceKeyframesAtCuts = value;
                   }}
                 />
               </div>
@@ -778,6 +891,253 @@
             </div>
           {/if}
 
+          {#if mode === MediaTypeEnum.VIDEO && !probe.isPlaylist && videoStreamOptions.length > 0}
+            <div class="border-border/70 border-t pt-3">
+              <button
+                type="button"
+                class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+                aria-expanded={exactStreamsOpen}
+                onclick={() => {
+                  exactStreamsOpen = !exactStreamsOpen;
+                }}
+              >
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="shrink-0 font-medium">Pick exact streams</span>
+                  {#if exactFormatSelector}
+                    <span
+                      class="border-border text-muted-foreground truncate rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                      title={exactFormatSelector}
+                    >
+                      {exactFormatSelector}
+                    </span>
+                  {/if}
+                </div>
+                <HugeiconsIcon
+                  icon={ArrowDown01Icon}
+                  size={15}
+                  class="text-muted-foreground shrink-0 transition-transform duration-150 {exactStreamsOpen
+                    ? 'rotate-180'
+                    : ''}"
+                />
+              </button>
+              {#if exactStreamsOpen}
+                <div class="space-y-2.5 pt-2.5">
+                  <div class="space-y-1">
+                    <div class="text-muted-foreground text-xs font-medium">Video stream</div>
+                    <ScrollArea
+                      type="scroll"
+                      class="border-border rounded-lg border"
+                      viewportClass="max-h-32"
+                    >
+                      <div class="space-y-0.5 p-1">
+                        <label
+                          class="hover:bg-muted/60 flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs"
+                        >
+                          <input
+                            type="radio"
+                            name="dl-exact-video"
+                            checked={selectedVideoStreamId === ""}
+                            onchange={() => {
+                              selectedVideoStreamId = "";
+                            }}
+                          />
+                          <span>Auto (use quality preset)</span>
+                        </label>
+                        {#each videoStreamOptions as stream (stream.formatId)}
+                          <label
+                            class="hover:bg-muted/60 flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs"
+                          >
+                            <input
+                              type="radio"
+                              name="dl-exact-video"
+                              checked={selectedVideoStreamId === stream.formatId}
+                              onchange={() => {
+                                selectedVideoStreamId = stream.formatId;
+                              }}
+                            />
+                            <span class="text-muted-foreground font-mono text-[11px]"
+                              >{stream.formatId}</span
+                            >
+                            <span class="truncate">{stream.label}</span>
+                          </label>
+                        {/each}
+                      </div>
+                    </ScrollArea>
+                  </div>
+                  {#if audioStreamOptions.length > 0}
+                    <div class="space-y-1">
+                      <div class="text-muted-foreground text-xs font-medium">
+                        Audio tracks
+                        {#if exactVideo?.kind === "video" && !selectedAudioStreamIds.length}
+                          · Choose a track to include sound
+                        {:else if exactVideo?.kind === "muxed"}
+                          · The video already includes audio
+                        {/if}
+                      </div>
+                      <ScrollArea
+                        type="scroll"
+                        class="border-border rounded-lg border"
+                        viewportClass="max-h-32"
+                      >
+                        <div class="space-y-0.5 p-1">
+                          {#each audioStreamOptions as stream (stream.formatId)}
+                            <label
+                              class="hover:bg-muted/60 flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs"
+                            >
+                              <Checkbox
+                                checked={selectedAudioStreamIds.includes(stream.formatId)}
+                                onCheckedChange={(checked) => {
+                                  if (checked) {
+                                    if (!selectedAudioStreamIds.includes(stream.formatId)) {
+                                      selectedAudioStreamIds = [
+                                        ...selectedAudioStreamIds,
+                                        stream.formatId,
+                                      ];
+                                    }
+                                  } else {
+                                    selectedAudioStreamIds = selectedAudioStreamIds.filter(
+                                      (id) => id !== stream.formatId,
+                                    );
+                                  }
+                                }}
+                              />
+                              <span class="text-muted-foreground font-mono text-[11px]"
+                                >{stream.formatId}</span
+                              >
+                              <span class="truncate">{stream.label}</span>
+                            </label>
+                          {/each}
+                        </div>
+                      </ScrollArea>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if mode === MediaTypeEnum.VIDEO}
+            <div class="border-border/70 flex items-center justify-between gap-3 border-t pt-3">
+              <span class="font-medium">SponsorBlock</span>
+              <ToggleGroup
+                type="single"
+                size="sm"
+                spacing={1}
+                value={sponsorblockMode}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  sponsorblockMode = value as SponsorBlockOverrideMode;
+                }}
+              >
+                <ToggleGroupItem value="default">Default</ToggleGroupItem>
+                <ToggleGroupItem value="off">Off</ToggleGroupItem>
+                <ToggleGroupItem value="mark_all">Mark all</ToggleGroupItem>
+                <ToggleGroupItem value="remove_all">Remove all</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          {/if}
+
+          <div class="border-border/70 border-t pt-3">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+              aria-expanded={chaptersOpen}
+              onclick={() => {
+                chaptersOpen = !chaptersOpen;
+              }}
+            >
+              <span class="font-medium">Chapters</span>
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                size={15}
+                class="text-muted-foreground shrink-0 transition-transform duration-150 {chaptersOpen
+                  ? 'rotate-180'
+                  : ''}"
+              />
+            </button>
+            {#if chaptersOpen}
+              <div class="space-y-2.5 pt-2.5">
+                <div class="flex items-center justify-between gap-3">
+                  <span class="text-xs font-medium">Embed chapter markers</span>
+                  <Switch
+                    aria-label="Embed chapter markers"
+                    checked={draft.embedChapters}
+                    onCheckedChange={(value) => {
+                      draft.embedChapters = value;
+                    }}
+                  />
+                </div>
+                <div class="flex items-center justify-between gap-3">
+                  <span class="text-xs font-medium">
+                    Split into separate {mode === MediaTypeEnum.VIDEO ? "videos" : "tracks"}
+                  </span>
+                  <Switch
+                    aria-label="Split into separate files"
+                    checked={draft.splitChapters}
+                    onCheckedChange={(value) => {
+                      draft.splitChapters = value;
+                    }}
+                  />
+                </div>
+                <div class="space-y-1">
+                  <label for="dl-opt-rm-chapters" class="text-muted-foreground text-xs">
+                    Remove chapters matching
+                  </label>
+                  <Input
+                    id="dl-opt-rm-chapters"
+                    placeholder="e.g. intro|outro"
+                    class="h-7 rounded-[min(var(--radius-md),12px)] font-mono text-xs"
+                    bind:value={draft.removeChapters}
+                  />
+                </div>
+              </div>
+            {/if}
+          </div>
+
+          <div class="border-border/70 border-t pt-3">
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+              aria-expanded={namingOpen}
+              onclick={() => {
+                namingOpen = !namingOpen;
+              }}
+            >
+              <div class="flex items-center gap-1.5">
+                <span class="font-medium">Filename</span>
+                {#if filenameChanged}
+                  <span
+                    class="border-border text-muted-foreground rounded border px-1.5 py-0.5 text-[10px]"
+                  >
+                    Custom
+                  </span>
+                {/if}
+              </div>
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                size={15}
+                class="text-muted-foreground shrink-0 transition-transform duration-150 {namingOpen
+                  ? 'rotate-180'
+                  : ''}"
+              />
+            </button>
+            {#if namingOpen}
+              <div class="pt-2.5">
+                <FilenameBuilder
+                  tokens={filenameTokens}
+                  separator={filenameSeparator}
+                  isPlaylist={probe.isPlaylist}
+                  ext={mode === MediaTypeEnum.VIDEO ? mergeOutputFormat : audioFormat}
+                  clipLabel={clipValidation.label}
+                  onChange={({ tokens, separator }) => {
+                    filenameTokens = tokens;
+                    filenameSeparator = separator;
+                  }}
+                />
+              </div>
+            {/if}
+          </div>
+
           {#if probe.isPlaylist}
             <div class="border-border/70 space-y-2.5 border-t pt-3">
               <div class="flex items-start justify-between gap-3">
@@ -796,24 +1156,50 @@
                 />
               </div>
 
-              {#if probe.entries && probe.entries.length > 0}
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-sm font-medium">Reverse order</div>
+                  <p class="text-muted-foreground text-xs leading-tight">
+                    Downloads from the last item back to the first.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Reverse playlist order"
+                  checked={playlistReverse}
+                  onCheckedChange={(value) => {
+                    playlistReverse = value;
+                  }}
+                />
+              </div>
+
+              <div class="space-y-1">
+                <label for="dl-opt-playlist-range" class="text-muted-foreground text-xs">
+                  Custom range (optional — overrides checkboxes below)
+                </label>
+                <Input
+                  id="dl-opt-playlist-range"
+                  placeholder="e.g. 1-5, 8, 12- or ::-1"
+                  class="h-7 rounded-[min(var(--radius-md),12px)] font-mono text-xs"
+                  bind:value={playlistRangeInput}
+                />
+                {#if playlistRangeError}
+                  <p class="text-destructive text-xs">{playlistRangeError}</p>
+                {/if}
+              </div>
+
+              {#if loadedEntries.length > 0 || nextPlaylistStart}
                 <div class="space-y-1.5">
                   <div class="flex items-center justify-between gap-2">
                     <span class="text-muted-foreground text-xs">
-                      {#if hasTruncatedPlaylist}
-                        Items ({selectedPlaylistIndices.length} of first {probe.entries.length} shown
-                        ·
-                        {probe.entryCount} total)
-                      {:else}
-                        Items ({selectedPlaylistIndices.length} of {probe.entries.length} selected)
-                      {/if}
+                      {selectionCount} of {loadedEntries.length} loaded items selected
                     </span>
                     <div class="flex items-center gap-1.5">
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={Boolean(manualRange)}
                         onclick={() => {
-                          deselectedPlaylistIndices = [];
+                          selectedIndices = null;
                         }}
                       >
                         All
@@ -821,8 +1207,9 @@
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={Boolean(manualRange)}
                         onclick={() => {
-                          deselectedPlaylistIndices = (probe.entries ?? []).map((e) => e.index);
+                          selectedIndices = new SvelteSet<number>();
                         }}
                       >
                         None
@@ -835,24 +1222,14 @@
                     viewportClass="max-h-52"
                   >
                     <div class="space-y-0.5 p-1.5">
-                      {#each probe.entries as entry (entry.index)}
+                      {#each loadedEntries as entry (entry.index)}
                         <label
                           class="hover:bg-muted/60 flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1 text-xs"
                         >
                           <Checkbox
-                            checked={selectedPlaylistIndices.includes(entry.index)}
-                            onCheckedChange={(checked) => {
-                              if (checked) {
-                                deselectedPlaylistIndices = deselectedPlaylistIndices.filter(
-                                  (i) => i !== entry.index,
-                                );
-                              } else if (!deselectedPlaylistIndices.includes(entry.index)) {
-                                deselectedPlaylistIndices = [
-                                  ...deselectedPlaylistIndices,
-                                  entry.index,
-                                ];
-                              }
-                            }}
+                            disabled={Boolean(manualRange)}
+                            checked={selectedIndices === null || selectedIndices.has(entry.index)}
+                            onCheckedChange={(checked) => toggleEntry(entry.index, checked)}
                           />
                           <span class="text-muted-foreground w-6 shrink-0 font-mono text-[11px]">
                             {entry.index}
@@ -867,6 +1244,27 @@
                       {/each}
                     </div>
                   </ScrollArea>
+                  {#if nextPlaylistStart}
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                      {#if loadMoreError}
+                        <span class="text-destructive text-xs">{loadMoreError}</span>
+                      {:else}
+                        <span></span>
+                      {/if}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingMoreEntries}
+                        onclick={() => void loadMorePlaylistEntries()}
+                      >
+                        {#if loadingMoreEntries}
+                          <Spinner class="size-3.5" />
+                        {:else}
+                          Load more items
+                        {/if}
+                      </Button>
+                    </div>
+                  {/if}
                 </div>
               {/if}
             </div>

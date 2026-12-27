@@ -5,7 +5,7 @@
   import { preferences } from "#lib/preferences.svelte";
 
   const QUALITIES = [
-    { value: "bv+ba/best", name: "Best" },
+    { value: "bv+ba/best", name: "Highest" },
     { value: "bv[height<=4320]+ba/b[height<=4320]/best", name: "4320p" },
     { value: "bv[height<=2160]+ba/b[height<=2160]/best", name: "2160p" },
     { value: "bv[height<=1440]+ba/b[height<=1440]/best", name: "1440p" },

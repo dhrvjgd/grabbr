@@ -72,13 +72,19 @@
         pillOpenTrigger += 1;
         return;
       }
-      if (mod && !event.altKey && !event.shiftKey && ["1", "2", "3", "4"].includes(event.key)) {
+      if (
+        mod &&
+        !event.altKey &&
+        !event.shiftKey &&
+        ["1", "2", "3", "4", "5"].includes(event.key)
+      ) {
         event.preventDefault();
         const map: Record<string, PillSection> = {
-          "1": "audio",
-          "2": "video",
-          "3": "advanced",
-          "4": "general",
+          "1": "general",
+          "2": "audio",
+          "3": "video",
+          "4": "advanced",
+          "5": "updates",
         };
         activeSection = map[event.key]!;
         pillOpenTrigger += 1;
@@ -183,10 +189,14 @@
   let downloadOptionsProbe = $state<MediaProbeResult | null>(null);
   let dragDepth = 0;
 
+  const INTERNAL_DRAG_MIME = "application/x-grabbr-filename-token";
+
   const isUrlDrag = (event: DragEvent): boolean => {
     const types = event.dataTransfer?.types;
     if (!types) return false;
-    return Array.from(types).some((t) => t === "text/uri-list" || t === "text/plain");
+    const list = Array.from(types);
+    if (list.includes(INTERNAL_DRAG_MIME)) return false;
+    return list.some((t) => t === "text/uri-list" || t === "text/plain");
   };
 
   const submitCandidate = (candidate: string) => {
@@ -242,7 +252,7 @@
     event.preventDefault();
     dragDepth = 0;
     dragActive = false;
-    if (isAnyBinaryUpdating() || previewLoading) return;
+    if (isAnyBinaryUpdating() || previewLoading || !isUrlDrag(event)) return;
     const transfer = event.dataTransfer;
     const uriList = transfer?.getData("text/uri-list")?.trim();
     const uri = uriList?.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
@@ -312,13 +322,25 @@
   const probeCache = new Map<string, { result: MediaProbeResult; fetchedAt: number }>();
 
   const probeCacheKey = (normalizedUrl: string): string =>
-    [
+    JSON.stringify([
       normalizedUrl,
-      preferences.data.base.videoSelection.noPlaylist ? "single" : "playlist",
-      preferences.data.base.network?.proxy ?? "",
+      preferences.data.base.videoSelection.noPlaylist,
+      preferences.data.base.videoSelection.yesPlaylist,
+      preferences.data.base.filesystem.noCookies,
+      preferences.data.base.filesystem.noCookiesFromBrowser,
+      preferences.data.base.general.jsRuntimes,
+      preferences.data.base.general.noJsRuntimes,
+      preferences.data.base.general.noRemoteComponents,
+      preferences.data.base.network,
+      preferences.data.base.geoRestriction,
+      preferences.data.base.workarounds?.noCheckCertificates,
+      preferences.data.base.workarounds?.legacyServerConnect,
+      preferences.data.base.workarounds?.preferInsecure,
       preferences.data.base.filesystem.cookies ?? "",
       preferences.data.base.filesystem.cookiesFromBrowser ?? "",
-    ].join("|");
+      preferences.data.base.extractor?.playerClient ?? "",
+      preferences.data.base.general.remoteComponents ?? "",
+    ]);
 
   const openPreview = async (input?: string) => {
     if (previewLoading || submitting || isAnyBinaryUpdating()) return;

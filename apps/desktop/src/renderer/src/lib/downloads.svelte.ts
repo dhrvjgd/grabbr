@@ -71,11 +71,13 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
     const rawFormat = overrides?.videoFormat ?? data.video.custom.videoFormat.format;
     const format = normalizeVideoFormatSelector(rawFormat);
     const heightMatch = /height<=(\d+)/.exec(format);
-    const quality = heightMatch
-      ? `${heightMatch[1]!}p`
-      : format === "bv+ba/best"
-        ? "Best"
-        : "Custom";
+    const quality = overrides?.exactFormat
+      ? `Streams ${overrides.exactFormat}`
+      : heightMatch
+        ? `${heightMatch[1]!}p`
+        : format === "bv+ba/best"
+          ? "Highest"
+          : "Custom";
     const container =
       overrides?.mergeOutputFormat ?? data.video.custom.videoFormat.mergeOutputFormat;
     parts.push(`${quality} ${container.toUpperCase()}`);
@@ -88,7 +90,7 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
         ? data.audio.custom.audioLang
         : data.video.custom.videoFormat.audioLang;
   const audioLang = normalizeAudioLanguage(rawAudioLang);
-  if (audioLang) {
+  if (audioLang && !overrides?.exactFormat) {
     parts.push(audioLang.toUpperCase());
   }
 
@@ -111,30 +113,28 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
 
 export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<boolean> => {
   const { downloadMode, base } = preferences.data;
-  if (downloadMode === DownloadModeEnum.ASK) {
-    if (!promptWhenAskSet && base.filesystem.output.length > 0) {
-      return true;
-    }
-    const selectedPath = await rpc.request.selectFolder();
-    if (!selectedPath) {
-      return false;
-    }
-    await preferences.update("base.filesystem.output", selectedPath);
-    return true;
-  }
+  const ask = downloadMode === DownloadModeEnum.ASK && promptWhenAskSet;
+  if (!ask && base.filesystem.output) return true;
 
-  if (base.filesystem.output.length < 1) {
-    const selectedPath = await rpc.request.selectFolder();
-    if (!selectedPath) {
-      return false;
-    }
-    await preferences.update("base.filesystem.output", selectedPath);
-    return true;
-  }
-  return true;
+  const selectedPath = await rpc.request.selectFolder();
+  if (!selectedPath) return false;
+  return preferences.update("base.filesystem.output", selectedPath);
 };
 
 const STORAGE_KEY = "grabbr-downloads-v1";
+
+const resetPlaylistProgress = (item: DownloadItem, nextIndex: number | undefined): void => {
+  if (nextIndex === undefined || item.playlistIndex === nextIndex) return;
+  item.playlistIndex = nextIndex;
+  item.downloadedBytes = 0;
+  item.totalBytes = undefined;
+  item.duration = undefined;
+  item.speed = undefined;
+  item.eta = undefined;
+  item.stage = undefined;
+  item.stageSince = undefined;
+  item.stagePercent = undefined;
+};
 
 const persistDownloads = (items: ReadonlyArray<DownloadItem>): void => {
   try {
@@ -157,14 +157,24 @@ export const loadPersistedDownloads = (): DownloadItem[] => {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as DownloadItem[];
     if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
     return parsed
-      .filter(
-        (item) =>
-          item !== null &&
-          typeof item === "object" &&
-          typeof item.id === "string" &&
-          typeof item.url === "string",
-      )
+      .filter((item) => {
+        if (
+          !item ||
+          typeof item.id !== "string" ||
+          !item.id ||
+          seen.has(item.id) ||
+          typeof item.url !== "string" ||
+          typeof item.title !== "string" ||
+          typeof item.source !== "string" ||
+          (item.filePath != null && typeof item.filePath !== "string") ||
+          !["waiting", "downloading", "paused", "exists", "failed", "done"].includes(item.status)
+        )
+          return false;
+        seen.add(item.id);
+        return true;
+      })
       .map((item) =>
         item.status === "downloading" || item.status === "waiting" || item.status === "paused"
           ? {
@@ -251,12 +261,14 @@ class DownloadsState {
   }
 
   private pruneHistory(limit: number): void {
-    const completed = this.items
-      .filter((item) => item.status === "done" || item.status === "failed")
-      .sort((a, b) => (a.completedAt ?? 0) - (b.completedAt ?? 0));
-    const excess = Math.max(0, completed.length - limit);
-    if (excess === 0) return;
+    if (this.items.length <= limit) return;
+    const completed = this.items.filter(
+      (item) => item.status === "done" || item.status === "failed",
+    );
+    const excess = completed.length - limit;
+    if (excess <= 0) return;
 
+    completed.sort((a, b) => (a.completedAt ?? 0) - (b.completedAt ?? 0));
     const pruned = completed.slice(0, excess);
     for (const item of pruned) this.rememberPrunedTerminal(item);
     const oldest = new Set(pruned);
@@ -306,6 +318,7 @@ class DownloadsState {
       isPlaylist: existing.isPlaylist ?? item.isPlaylist,
       playlistIndex: existing.playlistIndex ?? item.playlistIndex,
       playlistCount: existing.playlistCount ?? item.playlistCount,
+      playlistItems: existing.playlistItems ?? item.playlistItems,
       vertical: item.vertical || existing.vertical,
     });
     this.persist();
@@ -361,14 +374,16 @@ class DownloadsState {
       this.persist();
       return;
     }
+    resetPlaylistProgress(existing, payload.playlistIndex);
     if (payload.name) existing.title = payload.name;
     if (payload.source) existing.source = payload.source;
     existing.stage = undefined;
+    existing.stageSince = undefined;
+    existing.stagePercent = undefined;
     if (payload.thumbnail) existing.thumbnail = payload.thumbnail;
     if (payload.duration !== undefined) existing.duration = payload.duration;
     if (payload.totalBytes !== undefined) existing.totalBytes = payload.totalBytes;
     if (payload.isPlaylist !== undefined) existing.isPlaylist = payload.isPlaylist;
-    if (payload.playlistIndex !== undefined) existing.playlistIndex = payload.playlistIndex;
     if (payload.playlistCount !== undefined) existing.playlistCount = payload.playlistCount;
     if (existing.status === "waiting") existing.status = "downloading";
     this.persist();
@@ -385,7 +400,7 @@ class DownloadsState {
     ) {
       return;
     }
-    if (payload.playlistIndex !== undefined) existing.playlistIndex = payload.playlistIndex;
+    resetPlaylistProgress(existing, payload.playlistIndex);
     if (payload.playlistCount !== undefined) {
       existing.playlistCount = payload.playlistCount;
       if (payload.playlistCount > 1) existing.isPlaylist = true;
@@ -461,6 +476,7 @@ class DownloadsState {
     existing.eta = undefined;
     if (payload.name) existing.title = payload.name;
     existing.filePath = payload.filePath;
+    existing.playlistIndex = undefined;
     if (payload.playlistCount !== undefined) existing.playlistCount = payload.playlistCount;
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter((id) => id !== payload.id);
     this.persist();
@@ -480,12 +496,14 @@ class DownloadsState {
         summary: "",
         downloadedBytes: 0,
         filePath: payload.filePath,
+        playlistItems: payload.playlistItem?.toString(),
         vertical: false,
       });
       this.persist();
       return;
     }
     existing.status = "exists";
+    if (payload.playlistItem !== undefined) existing.playlistItems = String(payload.playlistItem);
     existing.stage = undefined;
     existing.stagePercent = undefined;
     existing.stageSince = undefined;
@@ -575,11 +593,12 @@ class DownloadsState {
   }
 
   applyRetry(
-    oldId: string,
+    original: DownloadItem,
     newId: string,
     meta: { mediaType: MediaType; summary: string; dedupeFilePath?: string },
   ): void {
     if (this.wasRecentlyPruned(newId)) return;
+    const oldId = original.id;
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter(
       (itemId) => itemId !== oldId && itemId !== newId,
     );
@@ -597,52 +616,35 @@ class DownloadsState {
           ),
       );
     }
-    const oldItem = this.find(oldId);
+    // An early result can evict the original from history before the RPC returns.
+    // Keep the result's live state and recover the request from the caller.
     const arrivedItem = this.find(newId);
+    const retry: DownloadItem = {
+      ...(arrivedItem ?? {
+        id: newId,
+        status:
+          this.activeCountExcluding(newId) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
+            ? "waiting"
+            : "downloading",
+        downloadedBytes: 0,
+        vertical: false,
+      }),
+      url: original.url,
+      title: arrivedItem?.title || original.url,
+      source: original.source,
+      mediaType: meta.mediaType,
+      summary: meta.summary,
+      isPlaylist: arrivedItem?.isPlaylist ?? original.isPlaylist,
+      playlistItems: arrivedItem?.playlistItems ?? original.playlistItems,
+      overrides: original.overrides,
+    };
 
-    if (arrivedItem && oldItem && arrivedItem !== oldItem) {
-      arrivedItem.url = oldItem.url;
-      arrivedItem.source = oldItem.source;
-      arrivedItem.mediaType = meta.mediaType;
-      arrivedItem.summary = meta.summary;
-      arrivedItem.playlistItems = oldItem.playlistItems;
-      arrivedItem.overrides = oldItem.overrides;
-      if (arrivedItem.title === "" || arrivedItem.title === arrivedItem.url) {
-        arrivedItem.title = oldItem.url;
-      }
-      this.items = this.items
-        .filter((item) => item !== arrivedItem)
-        .map((item) => (item === oldItem ? arrivedItem : item));
-      this.persist();
-      return;
+    if (arrivedItem && this.find(oldId)) {
+      this.items = this.items.filter((item) => item.id !== newId);
     }
-
-    const target = oldItem ?? arrivedItem;
-    if (!target) return;
-
-    target.id = newId;
-    target.mediaType = meta.mediaType;
-    target.summary = meta.summary;
-    target.status =
-      this.activeCountExcluding(newId) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
-        ? "waiting"
-        : "downloading";
-    target.downloadedBytes = 0;
-    target.speed = undefined;
-    target.eta = undefined;
-    target.stage = undefined;
-    target.stagePercent = undefined;
-    target.stageSince = undefined;
-    target.error = undefined;
-    target.filePath = undefined;
-    target.thumbnail = undefined;
-    target.duration = undefined;
-    target.totalBytes = undefined;
-    target.completedAt = undefined;
-    target.playlistIndex = undefined;
-    target.playlistCount = undefined;
-    target.vertical = false;
-    target.title = target.url;
+    const index = this.items.findIndex((item) => item.id === oldId || item.id === newId);
+    if (index === -1) this.items.push(retry);
+    else this.items[index] = retry;
     this.persist();
   }
 

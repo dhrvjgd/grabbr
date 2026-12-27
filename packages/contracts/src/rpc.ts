@@ -1,7 +1,13 @@
-import { MediaTypeSchema, type PreferenceMap, type Preferences } from "@grabbr/shared/preferences";
+import {
+  MediaTypeSchema,
+  type Preferences,
+  type PreferenceUpdate,
+} from "@grabbr/shared/preferences";
 import {
   AudioFormatSchema,
   AudioQualitySchema,
+  FilenameSeparatorSchema,
+  FilenameTokenSchema,
   VideoMergeOutputFormatSchema,
 } from "@grabbr/shared/ytdlp";
 import { Schema } from "effect";
@@ -13,6 +19,14 @@ export type SubtitleMode = typeof SubtitleModeSchema.Type;
 
 export const ConvertSubsFormatSchema = Schema.Literals(["ass", "lrc", "srt", "vtt"]);
 export type ConvertSubsFormat = typeof ConvertSubsFormatSchema.Type;
+
+export const SponsorBlockOverrideModeSchema = Schema.Literals([
+  "default",
+  "off",
+  "mark_all",
+  "remove_all",
+]);
+export type SponsorBlockOverrideMode = typeof SponsorBlockOverrideModeSchema.Type;
 
 export const DownloadOverridesSchema = Schema.Struct({
   type: Schema.optional(MediaTypeSchema),
@@ -31,6 +45,16 @@ export const DownloadOverridesSchema = Schema.Struct({
   forceKeyframesAtCuts: Schema.optional(Schema.Boolean),
   liveFromStart: Schema.optional(Schema.Boolean),
   playlistFolder: Schema.optional(Schema.Boolean),
+  playlistReverse: Schema.optional(Schema.Boolean),
+  filenameTokens: Schema.optional(Schema.Array(FilenameTokenSchema)),
+  filenameSeparator: Schema.optional(FilenameSeparatorSchema),
+  embedChapters: Schema.optional(Schema.Boolean),
+  splitChapters: Schema.optional(Schema.Boolean),
+  removeChapters: Schema.optional(Schema.NullOr(Schema.String)),
+  sponsorblockMode: Schema.optional(SponsorBlockOverrideModeSchema),
+  exactFormat: Schema.optional(Schema.NullOr(Schema.String)),
+  audioMultistreams: Schema.optional(Schema.Boolean),
+  videoMultistreams: Schema.optional(Schema.Boolean),
 });
 export type DownloadOverrides = typeof DownloadOverridesSchema.Type;
 
@@ -45,12 +69,29 @@ export type StartDownloadParams = typeof StartDownloadParamsSchema.Type;
 
 export const ProbeUrlParamsSchema = Schema.Struct({
   url: Schema.String,
+  playlistStart: Schema.optional(Schema.Number),
+  playlistEnd: Schema.optional(Schema.Number),
 });
 export type ProbeUrlParams = typeof ProbeUrlParamsSchema.Type;
 
 export interface MediaProbeLanguageOption {
   readonly code: string;
   readonly label?: string;
+}
+
+export interface MediaProbeFormatOption {
+  readonly formatId: string;
+  readonly ext: string;
+  readonly kind: "video" | "audio" | "muxed";
+  readonly height?: number;
+  readonly width?: number;
+  readonly fps?: number;
+  readonly vcodec?: string;
+  readonly acodec?: string;
+  readonly tbr?: number;
+  readonly filesize?: number;
+  readonly language?: string;
+  readonly label: string;
 }
 
 export interface MediaProbeEntry {
@@ -71,11 +112,14 @@ export interface MediaProbeResult {
   readonly isPlaylist: boolean;
   readonly isLive?: boolean;
   readonly entryCount?: number;
+  readonly hasMoreEntries?: boolean;
+  readonly nextPlaylistStart?: number;
   readonly entries?: ReadonlyArray<MediaProbeEntry>;
   readonly availableHeights?: ReadonlyArray<number>;
   readonly audioLanguages?: ReadonlyArray<MediaProbeLanguageOption>;
   readonly subtitleLanguages?: ReadonlyArray<MediaProbeLanguageOption>;
   readonly autoSubtitleLanguages?: ReadonlyArray<MediaProbeLanguageOption>;
+  readonly formats?: ReadonlyArray<MediaProbeFormatOption>;
 }
 
 export const CancelDownloadParamsSchema = Schema.Struct({
@@ -103,10 +147,12 @@ export const PreviewCommandParamsSchema = Schema.Struct({
 });
 export type PreviewCommandParams = typeof PreviewCommandParamsSchema.Type;
 
-export const SetPreferenceParamsSchema = Schema.Struct({
-  key: Schema.String,
-  value: Schema.Unknown,
-});
+export const SetPreferencesParamsSchema = Schema.Array(
+  Schema.Struct({
+    key: Schema.String,
+    value: Schema.Unknown,
+  }),
+);
 
 export const BinariesStatusSchema = Schema.Struct({
   ffmpeg: Schema.Boolean,
@@ -226,6 +272,7 @@ export const DownloadExistsPayloadSchema = Schema.Struct({
   name: Schema.String,
   filePath: Schema.String,
   url: Schema.String,
+  playlistItem: Schema.optional(Schema.Number),
 });
 export type DownloadExistsPayload = typeof DownloadExistsPayloadSchema.Type;
 
@@ -314,14 +361,15 @@ export interface AppRequests {
     params: void;
     response: Preferences;
   };
-  setPreference: {
-    params: {
-      key: keyof PreferenceMap;
-      value: PreferenceMap[keyof PreferenceMap];
-    };
+  setPreferences: {
+    params: ReadonlyArray<PreferenceUpdate>;
     response: void;
   };
   clearPreferences: {
+    params: void;
+    response: void;
+  };
+  resetDownloadArchive: {
     params: void;
     response: void;
   };

@@ -85,6 +85,205 @@ export const PlayerClientSchema = Schema.Literals([
   PlayerClientEnum.MWEB,
 ]);
 
+export const YtdlpUpdateChannelEnum = {
+  STABLE: "stable",
+  NIGHTLY: "nightly",
+} as const;
+export type YtdlpUpdateChannel =
+  (typeof YtdlpUpdateChannelEnum)[keyof typeof YtdlpUpdateChannelEnum];
+
+export const YtdlpUpdateChannelSchema = Schema.Literals([
+  YtdlpUpdateChannelEnum.STABLE,
+  YtdlpUpdateChannelEnum.NIGHTLY,
+]);
+
+export const COOKIE_BROWSERS = [
+  { value: "", label: "None" },
+  { value: "brave", label: "Brave" },
+  { value: "chrome", label: "Chrome" },
+  { value: "chromium", label: "Chromium" },
+  { value: "edge", label: "Edge" },
+  { value: "firefox", label: "Firefox" },
+  { value: "opera", label: "Opera" },
+  { value: "safari", label: "Safari" },
+  { value: "vivaldi", label: "Vivaldi" },
+  { value: "whale", label: "Whale" },
+] as const;
+
+export const FilenameTokenEnum = {
+  PLAYLIST_INDEX: "playlist_index",
+  TITLE: "title",
+  UPLOADER: "uploader",
+  UPLOAD_DATE: "upload_date",
+  QUALITY: "height",
+  ID: "id",
+} as const;
+export type FilenameTokenId = (typeof FilenameTokenEnum)[keyof typeof FilenameTokenEnum];
+
+export const FilenameTokenSchema = Schema.Literals([
+  FilenameTokenEnum.PLAYLIST_INDEX,
+  FilenameTokenEnum.TITLE,
+  FilenameTokenEnum.UPLOADER,
+  FilenameTokenEnum.UPLOAD_DATE,
+  FilenameTokenEnum.QUALITY,
+  FilenameTokenEnum.ID,
+]);
+
+export const FILENAME_TOKEN_META: ReadonlyArray<{
+  readonly id: FilenameTokenId;
+  readonly label: string;
+  readonly template: string;
+  readonly sample: string;
+  readonly playlistSample: string;
+  readonly optional?: boolean;
+}> = [
+  {
+    id: FilenameTokenEnum.PLAYLIST_INDEX,
+    label: "Playlist #",
+    template: "%(playlist_index)s",
+    sample: "",
+    playlistSample: "01",
+    optional: true,
+  },
+  {
+    id: FilenameTokenEnum.TITLE,
+    label: "Title",
+    template: "%(title)s",
+    sample: "My Video",
+    playlistSample: "My Video",
+  },
+  {
+    id: FilenameTokenEnum.UPLOADER,
+    label: "Channel",
+    template: "%(uploader,channel)s",
+    sample: "Acme Studio",
+    playlistSample: "Acme Studio",
+  },
+  {
+    id: FilenameTokenEnum.UPLOAD_DATE,
+    label: "Upload Date",
+    template: "%(upload_date>%Y-%m-%d)s",
+    sample: "2026-05-12",
+    playlistSample: "2026-05-12",
+  },
+  {
+    id: FilenameTokenEnum.QUALITY,
+    label: "Quality",
+    template: "%(height&{}p|)s",
+    sample: "1080p",
+    playlistSample: "1080p",
+    optional: true,
+  },
+  {
+    id: FilenameTokenEnum.ID,
+    label: "Video ID",
+    template: "%(id)s",
+    sample: "dQw4w9WgXcQ",
+    playlistSample: "dQw4w9WgXcQ",
+  },
+];
+
+export const FILENAME_SEPARATORS = [
+  { value: " - ", label: "Dash ( - )" },
+  { value: "_", label: "Underscore (_)" },
+  { value: " ", label: "Space" },
+  { value: ".", label: "Dot (.)" },
+] as const;
+
+export const FilenameSeparatorSchema = Schema.Literals([" - ", "_", " ", "."]);
+export type FilenameSeparator = typeof FilenameSeparatorSchema.Type;
+
+export const DEFAULT_FILENAME_TOKENS: readonly FilenameTokenId[] = [
+  FilenameTokenEnum.PLAYLIST_INDEX,
+  FilenameTokenEnum.TITLE,
+];
+export const DEFAULT_FILENAME_SEPARATOR: FilenameSeparator = " - ";
+
+const TOKEN_BY_ID = new Map<FilenameTokenId, (typeof FILENAME_TOKEN_META)[number]>(
+  FILENAME_TOKEN_META.map((item) => [item.id, item]),
+);
+
+// yt-dlp removes leading/trailing whitespace in restricted replacement fields,
+// including the spaces around a dash. Pick a literal separator it will preserve.
+const filenameSeparator = (separator: FilenameSeparator, restricted: boolean) =>
+  restricted ? separator.trim() || "_" : separator;
+
+// A filename made only of optional fields would become ".mp3" on a single
+// audio download. Use the same fallback for the preview and the actual file.
+const filenameParts = (tokens: readonly FilenameTokenId[]) => {
+  const parts = tokens.flatMap((id) => TOKEN_BY_ID.get(id) ?? []);
+  if (parts.every((part) => part.optional)) parts.push(TOKEN_BY_ID.get(FilenameTokenEnum.TITLE)!);
+  return parts;
+};
+
+export const compileFilenamePattern = (
+  tokens: readonly FilenameTokenId[],
+  separator: FilenameSeparator = DEFAULT_FILENAME_SEPARATOR,
+  clipLabel?: string,
+  restricted = false,
+): string => {
+  const list = filenameParts(tokens);
+  const safeSep = filenameSeparator(separator, restricted);
+  const anchor = list.findIndex((part) => !part.optional);
+  // Attach the separator to the optional part, so it vanishes with that part.
+  const parts = list.map(({ id, template, optional }, idx) => {
+    const prefix = idx > anchor ? safeSep : "";
+    if (!optional) return prefix + template;
+    const suffix = idx < anchor ? safeSep : "";
+    const unit = id === FilenameTokenEnum.QUALITY ? "p" : "";
+    return `%(${id}&${prefix}{}${unit}${suffix}|)s`;
+  });
+
+  const stem = parts.join("");
+  return clipLabel ? `${stem} [${clipLabel}].%(ext)s` : `${stem}.%(ext)s`;
+};
+
+export const previewFilename = (
+  tokens: readonly FilenameTokenId[],
+  separator: FilenameSeparator = DEFAULT_FILENAME_SEPARATOR,
+  options?: {
+    readonly isPlaylist?: boolean;
+    readonly ext?: string;
+    readonly clipLabel?: string;
+    readonly restricted?: boolean;
+  },
+): string => {
+  const list = filenameParts(tokens);
+  const isPlaylist = options?.isPlaylist ?? false;
+  const format = options?.ext ?? "mp4";
+  const ext = format === "alac" ? "m4a" : format === "vorbis" ? "ogg" : format;
+  const parts: string[] = [];
+  for (const meta of list) {
+    if (meta.id === FilenameTokenEnum.QUALITY && !["mp4", "mkv", "webm"].includes(ext)) continue;
+    const value = isPlaylist ? meta.playlistSample : meta.sample;
+    if (value) parts.push(value);
+  }
+  const restricted = options?.restricted ?? false;
+  const stem = parts
+    .map((value) => (restricted ? value.replaceAll(" ", "_") : value))
+    .join(filenameSeparator(separator, restricted));
+  const clip = options?.clipLabel ? ` [${options.clipLabel}]` : "";
+  return `${stem}${clip}.${ext}`;
+};
+
+// yt-dlp uses one-based indices, negative offsets and inclusive start:end:step slices.
+export const normalizePlaylistItems = (raw: string): string =>
+  raw.trim().replace(/\s*([,:-])\s*/g, "$1");
+
+export const isValidPlaylistItemsRange = (raw: string): boolean => {
+  if (!raw.trim()) return true;
+  return normalizePlaylistItems(raw)
+    .split(",")
+    .every((item) => {
+      if (!item || item === "-") return false;
+      const match = /^([+-]?\d+)?(?:([:-])([+-]?\d+)?(?::([+-]?\d+))?)?$/.exec(item);
+      if (!match) return false;
+      return [match[1], match[3], match[4]].every(
+        (part) => part === undefined || (Number.isSafeInteger(Number(part)) && Number(part) !== 0),
+      );
+    });
+};
+
 export const VideoCodecEnum = {
   AV01: "av01",
   VP9_2: "vp9.2",
@@ -212,27 +411,79 @@ const CREDENTIAL_LONG_FLAGS = [
   "--video-password",
   "--netrc-cmd",
   "--cookies",
+  "--cookies-from-browser",
+  "--add-headers",
+  "--downloader-args",
   "--ap-username",
   "--ap-password",
 ] as const;
 
 export const SPONSORBLOCK_CATEGORIES = [
-  { id: "sponsor", label: "Sponsor", description: "Paid promotion, referrals, and direct ads" },
-  { id: "selfpromo", label: "Self-promo", description: "Unpaid merch, Patreon, or channel plugs" },
+  {
+    id: "sponsor",
+    label: "Sponsor",
+    description: "Paid promotion, referrals, and direct ads",
+    markOnly: false,
+  },
+  {
+    id: "selfpromo",
+    label: "Self-promo",
+    description: "Unpaid merch, Patreon, or channel plugs",
+    markOnly: false,
+  },
   {
     id: "interaction",
     label: "Interaction",
     description: "Reminders to like, subscribe, or comment",
+    markOnly: false,
   },
-  { id: "intro", label: "Intro", description: "Opening animations and filler intros" },
-  { id: "outro", label: "Outro", description: "End cards and credits" },
-  { id: "filler", label: "Filler", description: "Tangential jokes or off-topic segments" },
-  { id: "hook", label: "Hook", description: "Teaser clips before the main content" },
-  { id: "preview", label: "Preview", description: "Recaps or hooks previewing the video" },
+  {
+    id: "intro",
+    label: "Intro",
+    description: "Opening animations and filler intros",
+    markOnly: false,
+  },
+  {
+    id: "outro",
+    label: "Outro",
+    description: "End cards and credits",
+    markOnly: false,
+  },
+  {
+    id: "filler",
+    label: "Filler",
+    description: "Tangential jokes or off-topic segments",
+    markOnly: false,
+  },
+  {
+    id: "hook",
+    label: "Hook",
+    description: "Teaser clips before the main content",
+    markOnly: false,
+  },
+  {
+    id: "preview",
+    label: "Preview",
+    description: "Recaps or hooks previewing the video",
+    markOnly: false,
+  },
   {
     id: "music_offtopic",
     label: "Non-music",
     description: "Talking or skits inside music videos",
+    markOnly: false,
+  },
+  {
+    id: "poi_highlight",
+    label: "Highlight",
+    description: "Best moment timestamp (mark only)",
+    markOnly: true,
+  },
+  {
+    id: "chapter",
+    label: "Chapter",
+    description: "SponsorBlock chapter markers (mark only)",
+    markOnly: true,
   },
 ] as const;
 
@@ -286,39 +537,44 @@ export const normalizeAudioLanguage = (raw?: string | null): string | undefined 
   return trimmed;
 };
 
-/**
- * Applies a soft audio-language preference to a known yt-dlp format selector,
- * keeping full fallbacks so downloads never fail when a track lacks that tag.
- */
-export const applyAudioLanguageToFormat = (format: string, rawLang?: string | null): string => {
-  const lang = normalizeAudioLanguage(rawLang);
-  if (!lang) return format;
-  const isSpecificTag = lang.includes("-");
-  const baExpr = isSpecificTag
-    ? `ba[language=${lang}]/ba`
-    : `ba[language=${lang}]/ba[language^=${lang}-]/ba`;
-  const bFilters = isSpecificTag
-    ? [`[language=${lang}]`]
-    : [`[language=${lang}]`, `[language^=${lang}-]`];
-
-  if (format === "bestaudio/best") {
-    return isSpecificTag
-      ? `ba[language=${lang}]/bestaudio/best`
-      : `ba[language=${lang}]/ba[language^=${lang}-]/bestaudio/best`;
-  }
+// Construct video, audio and fallback selectors together. Parsing an already
+// expanded language selector would lose its resolution cap and muxed fallbacks.
+export const applyMultistreamsToFormat = (
+  format: string,
+  options?: {
+    readonly audioMultistreams?: boolean;
+    readonly videoMultistreams?: boolean;
+    readonly audioLang?: string | null;
+  },
+): string => {
+  const { audioMultistreams, videoMultistreams, audioLang } = options ?? {};
   const normalized = normalizeVideoFormatSelector(format);
-  if (normalized === "bv+ba/best") {
-    const bFallbacks = bFilters.map((filter) => `b${filter}`).join("/");
-    return `bv+(${baExpr})/${bFallbacks}/best`;
-  }
+  const lang = audioMultistreams ? undefined : normalizeAudioLanguage(audioLang);
+  if (!lang && !audioMultistreams && !videoMultistreams) return normalized;
+
+  const filters = lang ? [`[language=${lang}]`] : [];
+  if (lang && !lang.includes("-")) filters.push(`[language^=${lang}-]`);
+  const audioChoices = audioMultistreams
+    ? ["mergeall[vcodec=none]"]
+    : filters.map((filter) => "ba" + filter);
+  if (normalized === "bestaudio/best") return [...audioChoices, normalized].join("/");
+
   const heightMatch = VIDEO_HEIGHT_SELECTOR_RE.exec(normalized);
-  if (heightMatch) {
-    const height = heightMatch[1]!;
-    const bFallbacks = bFilters.map((filter) => `b[height<=${height}]${filter}`).join("/");
-    return `bv[height<=${height}]+(${baExpr})/${bFallbacks}/b[height<=${height}]/best`;
-  }
-  return format;
+  if (!heightMatch && normalized !== "bv+ba/best") return normalized;
+  const height = heightMatch ? `[height<=${heightMatch[1]!}]` : "";
+  const video = videoMultistreams
+    ? `(mergeall[acodec=none]${height}/bv${height})`
+    : audioMultistreams
+      ? `(bv${height})`
+      : `bv${height}`;
+  const audio = audioChoices.length ? `(${[...audioChoices, "ba"].join("/")})` : "ba";
+  const fallbacks = filters.map((filter) => `b${height}${filter}`);
+  if (height) fallbacks.push(`b${height}`);
+  return [`${video}+${audio}`, ...fallbacks, "best"].join("/");
 };
+
+export const applyAudioLanguageToFormat = (format: string, audioLang?: string | null): string =>
+  applyMultistreamsToFormat(format, { audioLang });
 
 /**
  * Normalizes a comma-separated `--sub-langs` string, stripping empty entries
@@ -419,13 +675,15 @@ export const buildDownloadSectionArg = (
   };
 };
 
+let languageNames: Intl.DisplayNames | undefined;
+
 export const formatLanguageLabel = (code: string): string => {
   const trimmed = code.trim();
   if (!trimmed) return "";
   try {
     const cleanCode = trimmed.replace(/-orig$/i, "");
-    const display = new Intl.DisplayNames(["en"], { type: "language" });
-    const name = display.of(cleanCode);
+    languageNames ??= new Intl.DisplayNames(["en"], { type: "language" });
+    const name = languageNames.of(cleanCode);
     if (name && name.toLowerCase() !== cleanCode.toLowerCase()) {
       return /-orig$/i.test(trimmed) ? `${name} (original)` : name;
     }
@@ -463,10 +721,10 @@ export const sanitizeCliArgsForDisplay = (tokens: readonly string[]): string[] =
       }
       continue;
     }
-    if (flag === "--proxy") {
+    if (flag === "--proxy" || flag === "--geo-verification-proxy") {
       if (eqIndex > 0) {
         const val = token.slice(eqIndex + 1).replace(/(:\/\/)[^/@]+:[^/@]*@/, "$1[redacted]@");
-        out.push(`--proxy=${val}`);
+        out.push(`${flag}=${val}`);
       } else {
         out.push(token);
         if (i + 1 < tokens.length) {
@@ -564,6 +822,7 @@ export const BasePreferencesSchema = Schema.Struct({
     update: Schema.optional(Schema.Boolean),
     noUpdate: Schema.optional(Schema.Boolean),
     updateTo: Schema.optional(Schema.String),
+    updateChannel: Schema.optional(YtdlpUpdateChannelSchema),
     ignoreErrors: Schema.optional(Schema.Boolean),
     noAbortOnError: Schema.optional(Schema.Boolean),
     abortOnError: Schema.optional(Schema.Boolean),
@@ -604,6 +863,8 @@ export const BasePreferencesSchema = Schema.Struct({
       forceIpv4: Schema.optional(Schema.Boolean),
       forceIpv6: Schema.optional(Schema.Boolean),
       enableFileUrls: Schema.optional(Schema.Boolean),
+      userAgent: Schema.optional(Schema.String),
+      referer: Schema.optional(Schema.String),
     }),
   ),
 
@@ -616,6 +877,8 @@ export const BasePreferencesSchema = Schema.Struct({
 
   videoSelection: Schema.Struct({
     playlistItems: Schema.optional(Schema.String),
+    playlistReverse: Schema.optional(Schema.Boolean),
+    useDownloadArchive: Schema.optional(Schema.Boolean),
     minFilesize: Schema.optional(Schema.String),
     maxFilesize: Schema.optional(Schema.String),
     date: Schema.optional(Schema.String),
@@ -687,6 +950,8 @@ export const BasePreferencesSchema = Schema.Struct({
     ),
     output: Schema.String,
     outputNaPlaceholder: Schema.optional(Schema.String),
+    filenameTokens: Schema.optional(Schema.Array(FilenameTokenSchema)),
+    filenameSeparator: Schema.optional(FilenameSeparatorSchema),
     playlistFolder: Schema.optional(Schema.Boolean),
     restrictFilenames: Schema.Boolean,
     noRestrictFilenames: Schema.optional(Schema.Boolean),

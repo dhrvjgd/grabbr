@@ -34,23 +34,40 @@
 
     if (action === "mark") {
       nextMark.push(category);
-    } else if (action === "remove") {
+    } else if (action === "remove" && category !== "poi_highlight" && category !== "chapter") {
       nextRemove.push(category);
     }
 
-    if (nextMark.length === 0 && nextRemove.length === 0) {
+    const nextExtra = {
+      ...(sponsorblock?.sponsorblockApi ? { sponsorblockApi: sponsorblock.sponsorblockApi } : {}),
+      ...(sponsorblock?.sponsorblockChapterTitle
+        ? { sponsorblockChapterTitle: sponsorblock.sponsorblockChapterTitle }
+        : {}),
+    };
+
+    if (nextMark.length === 0 && nextRemove.length === 0 && Object.keys(nextExtra).length === 0) {
       void preferences.update("base.sponsorblock", undefined);
       return;
     }
 
     void preferences.update("base.sponsorblock", {
+      ...nextExtra,
       ...(nextMark.length > 0 ? { sponsorblockMark: nextMark } : {}),
       ...(nextRemove.length > 0 ? { sponsorblockRemove: nextRemove } : {}),
     });
   };
 
   const resetAll = () => {
-    void preferences.update("base.sponsorblock", undefined);
+    const nextExtra = {
+      ...(sponsorblock?.sponsorblockApi ? { sponsorblockApi: sponsorblock.sponsorblockApi } : {}),
+      ...(sponsorblock?.sponsorblockChapterTitle
+        ? { sponsorblockChapterTitle: sponsorblock.sponsorblockChapterTitle }
+        : {}),
+    };
+    void preferences.update(
+      "base.sponsorblock",
+      Object.keys(nextExtra).length > 0 ? nextExtra : undefined,
+    );
   };
 </script>
 
@@ -112,7 +129,9 @@
           >
             <ToggleGroupItem value="off">Off</ToggleGroupItem>
             <ToggleGroupItem value="mark">Mark</ToggleGroupItem>
-            <ToggleGroupItem value="remove">Remove</ToggleGroupItem>
+            {#if !cat.markOnly}
+              <ToggleGroupItem value="remove">Remove</ToggleGroupItem>
+            {/if}
           </ToggleGroup>
         </div>
       {/each}

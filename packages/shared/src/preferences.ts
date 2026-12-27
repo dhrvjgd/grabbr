@@ -47,7 +47,7 @@ export const DownloadModeSchema = Schema.Literals([DownloadModeEnum.ASK, Downloa
 export const PreferencesSchema = Schema.Struct({
   type: MediaTypeSchema,
   downloadMode: DownloadModeSchema,
-  downloadHistoryLimit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
+  downloadHistoryLimit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   supportedEncoders: Schema.Array(FFmpegEncoderSchema),
   encoderDetectionError: Schema.optional(Schema.String),
   appVersion: Schema.String,
@@ -63,6 +63,10 @@ export type PreferenceMap = {
 };
 
 export type PreferenceKey = keyof PreferenceMap;
+export type PreferenceUpdate = {
+  readonly key: PreferenceKey;
+  readonly value: PreferenceMap[PreferenceKey];
+};
 
 export const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 3;
 
@@ -198,18 +202,13 @@ const clonePlain = (value: unknown): unknown => {
   return value;
 };
 
-export const withByPath = <T extends Record<string, unknown>>(
-  obj: T,
-  path: string,
-  value: unknown,
-): T => {
+const writePath = (obj: Record<string, unknown>, path: string, value: unknown): void => {
   const segments = path.split(".");
   if (segments.some((s) => s.length === 0) || hasForbiddenSegment(segments)) {
     throw new Error(`Invalid preference path: ${path}`);
   }
 
-  const clone = clonePlain(obj) as Record<string, unknown>;
-  let current: Record<string, unknown> = clone;
+  let current = obj;
 
   for (let i = 0; i < segments.length - 1; i++) {
     const key = segments[i]!;
@@ -228,9 +227,23 @@ export const withByPath = <T extends Record<string, unknown>>(
       current[leaf] = clonePlain(value);
     }
   }
-
-  return clone as T;
 };
+
+// Build a single independent snapshot, applying parent and child writes in order.
+export const withByPaths = <T extends Record<string, unknown>>(
+  obj: T,
+  updates: ReadonlyArray<{ readonly key: string; readonly value: unknown }>,
+): T => {
+  const clone = clonePlain(obj) as T;
+  for (const { key, value } of updates) writePath(clone, key, value);
+  return clone;
+};
+
+export const withByPath = <T extends Record<string, unknown>>(
+  obj: T,
+  path: string,
+  value: unknown,
+): T => withByPaths(obj, [{ key: path, value }]);
 
 export const decodePreferences = Schema.decodeUnknownEffect(PreferencesSchema);
 

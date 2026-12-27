@@ -34,7 +34,7 @@
       );
     }}
   >
-    <ToggleGroupItem value="0">Best</ToggleGroupItem>
+    <ToggleGroupItem value="0">Original</ToggleGroupItem>
     {#each AUDIO_QUALITIES as quality (quality.value)}
       <ToggleGroupItem value={quality.value}>
         {quality.name}

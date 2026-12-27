@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { DownloadModeEnum, MediaTypeEnum } from "@grabbr/shared/preferences";
+import { DefaultPreferences, DownloadModeEnum, MediaTypeEnum } from "@grabbr/shared/preferences";
 import { Effect, Exit } from "effect";
 
 import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
@@ -22,6 +22,128 @@ describe("PreferencesRepository", () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("leaves the existing database intact on non-corruption open errors", async () => {
+    const dbPath = createTempDbPath();
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('keep')");
+    db.exec("CREATE VIEW preferences AS SELECT * FROM missing_table");
+    db.close();
+
+    const result = await Effect.runPromiseExit(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(Exit.isFailure(result)).toBe(true);
+    const check = new DatabaseSync(dbPath);
+    try {
+      expect(check.prepare("SELECT value FROM sentinel").get()?.value).toBe("keep");
+    } finally {
+      check.close();
+    }
+  });
+
+  test("parent writes never persist session cookies and clearing a nested setting survives restart", async () => {
+    const dbPath = createTempDbPath();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const repo = yield* PreferencesRepository;
+        const prefs = yield* repo.getAll;
+        yield* repo.set("base.filesystem", {
+          ...prefs.base.filesystem,
+          cookies: "/private/session.txt",
+          filenameSeparator: "_",
+        });
+        yield* repo.set("base.filesystem.filenameSeparator", undefined);
+        expect(yield* repo.get("base.filesystem.cookies")).toBe("/private/session.txt");
+      }).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+    const check = new DatabaseSync(dbPath);
+    const stored = check.prepare("SELECT value FROM preferences").all();
+    check.close();
+    expect(JSON.stringify(stored)).not.toContain("/private/session.txt");
+    const reopened = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(reopened.base.filesystem.filenameSeparator).toBeUndefined();
+    expect(reopened.base.filesystem.cookies).toBeFalsy();
+  });
+
+  test("a failed batch leaves all settings unchanged in memory and on disk", async () => {
+    const dbPath = createTempDbPath();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const repo = yield* PreferencesRepository;
+        yield* repo.setMany([
+          { key: "type", value: "video" },
+          { key: "downloadHistoryLimit", value: 42 },
+        ]);
+        const db = new DatabaseSync(dbPath);
+        db.exec(`CREATE TRIGGER reject_limit BEFORE INSERT ON preferences
+          WHEN NEW.key = 'downloadHistoryLimit' BEGIN SELECT RAISE(ABORT, 'failed write'); END`);
+        db.close();
+        for (const limit of [101, 5]) {
+          const result = yield* Effect.exit(
+            repo.setMany([
+              { key: "type", value: "audio" },
+              { key: "downloadHistoryLimit", value: limit },
+            ]),
+          );
+          expect(Exit.isFailure(result)).toBe(true);
+          expect(yield* repo.get("type")).toBe("video");
+          expect(yield* repo.get("downloadHistoryLimit")).toBe(42);
+        }
+      }).pipe(Effect.provide(PreferencesRepository.makeLayer(dbPath))),
+    );
+    const reopened = await Effect.runPromise(
+      PreferencesRepository.use((repo) => repo.getAll).pipe(
+        Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+      ),
+    );
+    expect(reopened.type).toBe("video");
+    expect(reopened.downloadHistoryLimit).toBe(42);
+  });
+
+  test("a failed cleanup of a legacy cookie path never deletes the other folder settings", async () => {
+    const dbPath = createTempDbPath();
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    db.prepare("INSERT INTO preferences VALUES (?, ?)").run(
+      "base.filesystem",
+      JSON.stringify({
+        ...DefaultPreferences.base.filesystem,
+        output: "/keep",
+        cookies: "/legacy/cookies.txt",
+      }),
+    );
+    db.exec(`CREATE TRIGGER reject_cleanup BEFORE INSERT ON preferences
+      BEGIN SELECT RAISE(ABORT, 'failed cleanup'); END`);
+    db.close();
+    const read = () =>
+      Effect.runPromiseExit(
+        PreferencesRepository.use((repo) => repo.getAll).pipe(
+          Effect.provide(PreferencesRepository.makeLayer(dbPath)),
+        ),
+      );
+    const first = await read();
+    if (Exit.isFailure(first)) throw new Error("Could not open preferences");
+    expect(first.value.base.filesystem.output).toBe("/keep");
+    expect(first.value.base.filesystem.cookies).toBeFalsy();
+    const retry = new DatabaseSync(dbPath);
+    retry.exec("DROP TRIGGER reject_cleanup");
+    retry.close();
+    const reopened = await read();
+    if (Exit.isFailure(reopened)) throw new Error("Could not reopen preferences");
+    expect(reopened.value.base.filesystem.output).toBe("/keep");
+    expect(reopened.value.base.filesystem.cookies).toBeFalsy();
+    const check = new DatabaseSync(dbPath);
+    const stored = check.prepare("SELECT value FROM preferences").all();
+    check.close();
+    expect(JSON.stringify(stored)).not.toContain("/legacy/cookies.txt");
   });
 
   test("persists updates across repository instances and resets selected keys", async () => {

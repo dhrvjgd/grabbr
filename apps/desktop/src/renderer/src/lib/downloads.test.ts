@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 const mocks = vi.hoisted(() => ({
   selectFolder: vi.fn(),
-  setPreference: vi.fn(),
+  setPreferences: vi.fn(),
   getPreferences: vi.fn(),
 }));
 
@@ -10,7 +10,7 @@ vi.mock("#lib/rpc", () => ({
   rpc: {
     request: {
       selectFolder: mocks.selectFolder,
-      setPreference: mocks.setPreference,
+      setPreferences: mocks.setPreferences,
       getPreferences: mocks.getPreferences,
       startDownload: vi.fn(async () => "mock-id"),
     },
@@ -57,7 +57,7 @@ beforeEach(() => {
   downloads.items.splice(0, downloads.items.length);
   vi.clearAllMocks();
   mocks.selectFolder.mockResolvedValue("/tmp/dl");
-  mocks.setPreference.mockResolvedValue(undefined);
+  mocks.setPreferences.mockResolvedValue(undefined);
   preferences.data = clonePrefs();
 });
 
@@ -73,6 +73,13 @@ describe("sourceForUrl", () => {
 });
 
 describe("summaryForPreferences", () => {
+  it("shows exact streams instead of unrelated default quality and language", () => {
+    const prefs = withByPath(clonePrefs(), "video.custom.videoFormat.audioLang", "en");
+    expect(summaryForPreferences(prefs, { type: "video", exactFormat: "137+251" })).toBe(
+      "Streams 137+251 MP4",
+    );
+  });
+
   it("summarizes audio and video settings", () => {
     let prefs = clonePrefs();
     expect(summaryForPreferences(prefs)).toBe("MP3");
@@ -81,7 +88,7 @@ describe("summaryForPreferences", () => {
     expect(summaryForPreferences(prefs)).toBe("FLAC");
 
     const videoPrefs = withByPath(clonePrefs(), "type", "video");
-    expect(summaryForPreferences(videoPrefs)).toBe("Best MP4");
+    expect(summaryForPreferences(videoPrefs)).toBe("Highest MP4");
   });
 
   it("reflects per-download overrides in the summary", () => {
@@ -104,7 +111,7 @@ describe("summaryForPreferences", () => {
         type: "video",
         audioLang: null,
       }),
-    ).toBe("Best MP4");
+    ).toBe("Highest MP4");
 
     expect(
       summaryForPreferences(prefs, {
@@ -120,11 +127,63 @@ describe("summaryForPreferences", () => {
         subtitleMode: "embed_save",
         convertSubs: "vtt",
       }),
-    ).toBe("Best MP4 · VTT");
+    ).toBe("Highest MP4 · VTT");
   });
 });
 
 describe("downloads state", () => {
+  it("resets stale counters, estimates and stage when moving between playlist entries", () => {
+    downloads.add(
+      makeItem({
+        downloadedBytes: 1000,
+        totalBytes: 1000,
+        playlistIndex: 1,
+        playlistCount: 6,
+        duration: 32,
+      }),
+    );
+    downloads.applyStage({ id: "id-1", stage: "Merging streams", percent: 90 });
+    downloads.applyStart({ id: "id-1", name: "Track", playlistIndex: 2, playlistCount: 6 });
+    const item = downloads.items[0]!;
+    expect(item.downloadedBytes).toBe(0);
+    expect(item.totalBytes).toBeUndefined();
+    expect(item.duration).toBeUndefined();
+    expect(item.stagePercent).toBeUndefined();
+    expect(item.stageSince).toBeUndefined();
+
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 1000, totalBytesEstimate: 1000 });
+    downloads.applyProgress({
+      id: "id-1",
+      playlistIndex: 5,
+      downloadedBytes: 700,
+      totalBytesEstimate: 1000,
+    });
+    expect(item.downloadedBytes).toBe(700);
+    downloads.applyComplete({
+      id: "id-1",
+      name: "Track",
+      filePath: "/tmp/t.mp3",
+      playlistCount: 3,
+    });
+    expect(item.playlistIndex).toBeUndefined();
+    expect(item.playlistCount).toBe(3);
+  });
+
+  it("limits a conflict retry to its source entry even when the start response arrives late", () => {
+    const item = makeItem({ playlistItems: "2,4,6" });
+    downloads.applyExists({
+      id: item.id,
+      url: item.url,
+      name: "Track",
+      filePath: "/tmp/t.mp3",
+      playlistItem: 6,
+    });
+    downloads.add(item);
+    expect(downloads.pendingReplaceItem?.playlistItems).toBe("6");
+    downloads.applyRetry(downloads.items[0]!, "retry-6", { mediaType: "audio", summary: "MP3" });
+    expect(downloads.items[0]?.playlistItems).toBe("6");
+  });
+
   it("clamps progress and resets on stream restart", () => {
     downloads.add(makeItem({ downloadedBytes: 900, totalBytes: 1000 }));
 
@@ -153,16 +212,15 @@ describe("downloads state", () => {
   });
 
   it("preserves overrides and playlistItems when applyRetry merges an early error", () => {
-    downloads.add(
-      makeItem({
-        id: "old-id",
-        status: "failed",
-        playlistItems: "1,3",
-        overrides: { type: "video", clipStart: "00:10", clipEnd: "00:20" },
-      }),
-    );
+    const original = makeItem({
+      id: "old-id",
+      status: "failed",
+      playlistItems: "1,3",
+      overrides: { type: "video", clipStart: "00:10", clipEnd: "00:20" },
+    });
+    downloads.add(original);
     downloads.applyError({ id: "new-id", name: "Error", msg: "boom" });
-    downloads.applyRetry("old-id", "new-id", {
+    downloads.applyRetry(original, "new-id", {
       mediaType: "video",
       summary: "Best MP4 · 00:10-00:20",
     });
@@ -186,11 +244,56 @@ describe("downloads state", () => {
     expect(downloads.items).toHaveLength(0);
   });
 
+  it("retains an early retry failure when the history limit evicts the original row", () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    const original = makeItem({
+      id: "failed-original",
+      status: "failed",
+      completedAt: 1,
+      playlistItems: "1,3",
+      overrides: { type: "video" },
+    });
+    downloads.add(original);
+    downloads.applyError({ id: "failed-retry", name: "Source unavailable", msg: "Offline" });
+    expect(downloads.items.map((item) => item.id)).toEqual(["failed-retry"]);
+
+    downloads.applyRetry(original, "failed-retry", { mediaType: "video", summary: "Best MP4" });
+
+    expect(downloads.activeCount).toBe(0);
+    expect(downloads.items).toHaveLength(1);
+    expect(downloads.items[0]).toMatchObject({
+      id: "failed-retry",
+      status: "failed",
+      title: "Source unavailable",
+      error: "Offline",
+      url: original.url,
+      source: original.source,
+      playlistItems: "1,3",
+      overrides: original.overrides,
+    });
+  });
+
+  it("tracks the new download when another job prunes the pending retry", () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    downloads.add(makeItem({ id: "old-retry", status: "failed", completedAt: 1 }));
+    const original = downloads.items[0]!;
+    downloads.applyComplete({ id: "other", name: "Finished", filePath: "/tmp/other.mp3" });
+    expect(downloads.items.map((item) => item.id)).toEqual(["other"]);
+
+    downloads.applyRetry(original, "pending-retry", { mediaType: "audio", summary: "MP3" });
+
+    expect(downloads.items[1]).toMatchObject({
+      id: "pending-retry",
+      status: "downloading",
+      url: original.url,
+    });
+  });
+
   it("retries by swapping in the new id and clearing transient state", () => {
     downloads.add(
       makeItem({ status: "failed", downloadedBytes: 500, error: "boom", thumbnail: "t.png" }),
     );
-    downloads.applyRetry("id-1", "id-2", { mediaType: "video", summary: "4K MP4" });
+    downloads.applyRetry(downloads.items[0]!, "id-2", { mediaType: "video", summary: "4K MP4" });
 
     const item = downloads.items[0];
     expect(item?.id).toBe("id-2");
@@ -206,7 +309,7 @@ describe("downloads state", () => {
     downloads.add(makeItem({ id: "id-old", status: "failed", error: "boom" }));
     downloads.add(makeItem({ id: "id-after", status: "done" }));
 
-    downloads.applyRetry("id-old", "id-new", { mediaType: "video", summary: "4K MP4" });
+    downloads.applyRetry(downloads.items[1]!, "id-new", { mediaType: "video", summary: "4K MP4" });
 
     expect(downloads.items.map((item) => item.id)).toEqual(["id-new", "id-after"]);
     expect(downloads.items[0]?.url).toBe("https://www.youtube.com/watch?v=abc");
@@ -265,7 +368,7 @@ describe("downloads state", () => {
     downloads.items.splice(0, downloads.items.length);
     downloads.add(makeItem({ id: "d1", status: "done", filePath: "/tmp/Video.MP4" }));
     downloads.add(makeItem({ id: "d2", status: "exists", filePath: "/tmp/video.mp4" }));
-    downloads.applyRetry("d2", "d3", {
+    downloads.applyRetry(downloads.items[1]!, "d3", {
       mediaType: "video",
       summary: "Best",
       dedupeFilePath: "/tmp/video.mp4",
@@ -312,6 +415,24 @@ describe("session persistence", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("ignores broken and duplicate history rows without losing valid downloads", () => {
+    storage.set(
+      "grabbr-downloads-v1",
+      JSON.stringify([
+        null,
+        { id: "missing", url: "https://example.org" },
+        makeItem({ id: "broken", title: 42 as never }),
+        makeItem({ id: "a", status: "done" }),
+        makeItem({ id: "a", status: "waiting" }),
+        makeItem({ id: "b", status: "failed" }),
+      ]),
+    );
+    expect(loadPersistedDownloads().map(({ id, status }) => [id, status])).toEqual([
+      ["a", "done"],
+      ["b", "failed"],
+    ]);
   });
 
   it("restores mid-flight downloads as failed with a resume hint", () => {
@@ -398,7 +519,7 @@ describe("session persistence", () => {
       filePath: "/tmp/dl/Sample_Video.mp4",
       url: "https://www.youtube.com/watch?v=abc123",
     });
-    downloads.applyRetry("dup-2", "dup-3", {
+    downloads.applyRetry(downloads.items[1]!, "dup-3", {
       mediaType: "video",
       summary: "720p MP4",
       dedupeFilePath: "/tmp/dl/Sample_Video.mp4",
@@ -411,6 +532,26 @@ describe("session persistence", () => {
 });
 
 describe("ensureOutputDirectory", () => {
+  it("does not start in a previous folder if saving the new one fails", async () => {
+    preferences.data = withByPath(clonePrefs(), "base.filesystem.output", "/old");
+    mocks.setPreferences.mockRejectedValueOnce(new Error("disk full"));
+    expect(await ensureOutputDirectory(true)).toBe(false);
+    expect(preferences.data.base.filesystem.output).toBe("/old");
+  });
+
+  it("saves linked settings in one request and rolls them back together", async () => {
+    mocks.setPreferences.mockRejectedValueOnce(new Error("disk full"));
+    const updates = [
+      { key: "base.filesystem.output", value: "/new" },
+      { key: "downloadMode", value: DownloadModeEnum.SELECT },
+    ] as const;
+    expect(await preferences.updateMany(updates)).toBe(false);
+    expect(mocks.setPreferences).toHaveBeenCalledTimes(1);
+    expect(mocks.setPreferences).toHaveBeenCalledWith(updates);
+    expect(preferences.data.base.filesystem.output).toBe("");
+    expect(preferences.data.downloadMode).toBe(DownloadModeEnum.ASK);
+  });
+
   it("prompts for a folder in SELECT mode when none is set", async () => {
     preferences.data = clonePrefs();
     preferences.data = withByPath(preferences.data, "downloadMode", DownloadModeEnum.SELECT);

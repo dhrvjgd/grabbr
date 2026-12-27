@@ -283,7 +283,7 @@ body [data-sonner-toast] [data-button]:focus-visible {
 ::view-transition-new(root),
 .dark::view-transition-new(root) {
   clip-path: circle(0% at 100% 0);
-  animation: theme-corner-reveal 1.4s cubic-bezier(0.4, 0, 0.2, 1) both;
+  animation: theme-corner-reveal 0.9s cubic-bezier(0.4, 0, 0.2, 1) both;
   mix-blend-mode: normal;
   z-index: 1;
 }

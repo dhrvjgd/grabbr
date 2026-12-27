@@ -3,14 +3,16 @@ import { dirname } from "node:path";
 
 import type { YtdlpUpdateResult } from "@grabbr/contracts/rpc";
 import { compareNumericVersion, parseYtDlpVersion } from "@grabbr/shared/binaries";
+import { type YtdlpUpdateChannel, YtdlpUpdateChannelEnum } from "@grabbr/shared/ytdlp";
 import { Context, Duration, Effect, Layer, Option, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { YtDlpError } from "../errors.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
-import { BinarySetup } from "./BinarySetup.ts";
+import { BinarySetup, resolveYtDlpRelease } from "./BinarySetup.ts";
 import { BinaryUpdateStateService } from "./BinaryUpdateState.ts";
 import { DownloadManager } from "./DownloadManager.ts";
+import { PreferencesRepository } from "./PreferencesRepository.ts";
 
 const isBinaryWritable = (filePath: string): boolean => {
   try {
@@ -33,25 +35,11 @@ export type YtDlpAutoUpdateResult =
   | { readonly status: "skipped-active" }
   | { readonly status: "skipped-error" };
 
-const defaultFetchLatestYtDlpTag = (): Effect.Effect<string | null> =>
-  Effect.promise(async () => {
-    try {
-      // Use HEAD redirect instead of unauthenticated GitHub REST API (60 req/hr/IP limit).
-      const response = await fetch("https://github.com/yt-dlp/yt-dlp/releases/latest", {
-        method: "HEAD",
-        redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
-      });
-      const location = response.headers.get("location");
-      if (!location) return null;
-      const parsed = new URL(location, "https://github.com");
-      if (parsed.hostname !== "github.com") return null;
-      const tagMatch = /\/yt-dlp\/yt-dlp\/releases\/tag\/([^/?#]+)/.exec(parsed.pathname);
-      return tagMatch?.[1] ?? null;
-    } catch {
-      return null;
-    }
-  });
+// Nightlies append a build time, while stable releases use a date and sometimes a short revision.
+const channelForVersion = (version: string): YtdlpUpdateChannel =>
+  /^\d{4}\.\d{2}\.\d{2}\.\d{5,}$/.test(version)
+    ? YtdlpUpdateChannelEnum.NIGHTLY
+    : YtdlpUpdateChannelEnum.STABLE;
 
 export class YtDlpService extends Context.Service<
   YtDlpService,
@@ -71,7 +59,10 @@ export class YtDlpService extends Context.Service<
       const maybeDownloads = yield* Effect.serviceOption(DownloadManager);
       const maybeBinarySetup = yield* Effect.serviceOption(BinarySetup);
       const maybeUpdateState = yield* Effect.serviceOption(BinaryUpdateStateService);
+      const preferences = yield* PreferencesRepository;
       const updateSemaphore = yield* Semaphore.make(1);
+
+      const getConfiguredChannel = preferences.get("base.general.updateChannel");
 
       const setYtDlpState = (next: "idle" | "checking" | "updating") =>
         Option.isSome(maybeUpdateState) ? maybeUpdateState.value.setYtDlp(next) : Effect.void;
@@ -168,7 +159,9 @@ export class YtDlpService extends Context.Service<
               }),
             );
 
-      const performUpdateBody = Effect.gen(function* () {
+      const performUpdateBody = Effect.fn("YtDlpService.performUpdate")(function* (
+        channel: YtdlpUpdateChannel = YtdlpUpdateChannelEnum.STABLE,
+      ) {
         const ytDlpPath = yield* resolveYtDlp("--update");
         // When yt-dlp resolves to an existing read-only binary on disk (skipping virtual test paths),
         // install a managed copy into userData/bin instead of failing on self-update.
@@ -180,7 +173,8 @@ export class YtDlpService extends Context.Service<
         }
 
         yield* Effect.logInfo("Starting yt-dlp update...");
-        const updateResult = yield* runCommandText(["--update"], "5 minutes").pipe(Effect.result);
+        const updateArgs = ["--update-to", channel];
+        const updateResult = yield* runCommandText(updateArgs, "5 minutes").pipe(Effect.result);
         if (updateResult._tag === "Failure") {
           if (NON_UPDATABLE_RE.test(updateResult.failure.message)) {
             yield* Effect.logInfo(
@@ -239,7 +233,8 @@ export class YtDlpService extends Context.Service<
             return yield* Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
                 yield* setYtDlpState("updating");
-                return yield* restore(performUpdateBody).pipe(
+                const channel = yield* getConfiguredChannel;
+                return yield* restore(performUpdateBody(channel)).pipe(
                   Effect.ensuring(
                     Effect.gen(function* () {
                       yield* setYtDlpState("idle");
@@ -272,12 +267,17 @@ export class YtDlpService extends Context.Service<
               }
 
               let lockAcquired = false;
-              const fetchLatestTag = options?.fetchLatestTag ?? defaultFetchLatestYtDlpTag;
+              const channel = yield* getConfiguredChannel;
+              const latestTag = options?.fetchLatestTag
+                ? options.fetchLatestTag()
+                : Effect.promise(
+                    async (signal) => (await resolveYtDlpRelease(channel, signal)).tag,
+                  );
 
               const work = Effect.gen(function* () {
                 yield* setYtDlpState("checking");
                 const [localRes, remoteTag] = yield* Effect.all(
-                  [getVersion.pipe(Effect.option), fetchLatestTag()],
+                  [getVersion.pipe(Effect.option), latestTag],
                   { concurrency: "unbounded" },
                 );
                 if (Option.isNone(localRes) || !remoteTag) {
@@ -288,7 +288,10 @@ export class YtDlpService extends Context.Service<
                 if (!localVersion || !remoteVersion) {
                   return { status: "skipped-error" as const };
                 }
-                if (compareNumericVersion(remoteVersion, localVersion) <= 0) {
+                // Only an explicit channel change can replace a newer installed build.
+                const switching =
+                  channel !== undefined && channelForVersion(localVersion) !== channel;
+                if (!switching && compareNumericVersion(remoteVersion, localVersion) <= 0) {
                   return { status: "up-to-date" as const, version: localRes.value };
                 }
 
@@ -301,12 +304,17 @@ export class YtDlpService extends Context.Service<
                 }
 
                 yield* setYtDlpState("updating");
-                const result = yield* performUpdateBody.pipe(Effect.result);
+                const result = yield* performUpdateBody(channel).pipe(Effect.result);
                 if (result._tag === "Failure") {
                   yield* Effect.logWarning("Background yt-dlp update failed", result.failure);
                   return { status: "skipped-error" as const };
                 }
-                return { status: "updated" as const, version: result.success.version };
+                return {
+                  status: result.success.alreadyLatest
+                    ? ("up-to-date" as const)
+                    : ("updated" as const),
+                  version: result.success.version,
+                };
               });
 
               return yield* work.pipe(

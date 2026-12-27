@@ -9,25 +9,34 @@ import {
   FFmpegEncoderEnum,
   FFmpegTargetEnum,
   getContainerCompatibility,
+  getDefaultAudioCodecForContainer,
+  getDefaultVideoCodecForContainer,
   getSelectedVideoCodec,
+  isAudioCodecCompatibleWithContainer,
+  isVideoCodecCompatibleWithContainer,
   validateContainerCodecPair,
 } from "@grabbr/shared/ffmpeg";
-import { type Preferences, withByPath } from "@grabbr/shared/preferences";
+import { type PreferenceKey, type Preferences, withByPaths } from "@grabbr/shared/preferences";
 import { isPlaylistUrl } from "@grabbr/shared/url";
 import {
   applyAudioLanguageToFormat,
+  applyMultistreamsToFormat,
   type AudioPreferences,
   AudioQualityEnum,
   type BasePreferences,
   buildDownloadSectionArg,
+  compileFilenamePattern,
+  DEFAULT_FILENAME_TOKENS,
   FormatSortFieldEnum,
   JsRuntimesEnum,
   normalizeAudioLanguage,
   normalizeFormatSortOrder,
+  normalizePlaylistItems,
   normalizeSubtitleLangs,
   normalizeVideoFormatSelector,
   QLTY_CHNG_AUDIO_FMTS,
   sanitizeCliArgsForDisplay,
+  SPONSORBLOCK_CATEGORIES,
   SUB_EMBED_VIDEO_FMTS,
   THUMB_EMBED_AUDIO_FMTS,
   THUMB_EMBED_VIDEO_FMTS,
@@ -121,20 +130,6 @@ export const resolveConflictingFlags = (args: ReadonlyArray<string>): string[] =
 
 const escapeYtdlpTemplate = (rawPath: string): string => rawPath.replaceAll("%", "%%");
 
-// Single videos stay `Title.ext`; playlists put items in a named folder with `1 - Title.ext`.
-const FLAT_OUTPUT_TEMPLATE = "%(playlist_index&{} - |)s%(title)s.%(ext)s";
-const PLAYLIST_OUTPUT_TEMPLATE =
-  "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s";
-
-const resolveDefaultOutputTemplate = (
-  playlistFolder: boolean | undefined,
-  clipLabel?: string,
-): string => {
-  const base = playlistFolder === false ? FLAT_OUTPUT_TEMPLATE : PLAYLIST_OUTPUT_TEMPLATE;
-  if (!clipLabel) return base;
-  return base.replace(/\.%\(ext\)s$/, ` [${clipLabel}].%(ext)s`);
-};
-
 /**
  * Applies optional per-download overrides onto a cloned copy of preferences
  * without mutating saved user defaults.
@@ -144,84 +139,77 @@ export const applyDownloadOverrides = (
   overrides?: DownloadOverrides,
 ): { readonly prefs: Preferences; readonly clipLabel?: string; readonly error?: string } => {
   if (!overrides) return { prefs: preferences };
-  let next: Preferences = withByPath(preferences, "type", overrides.type ?? preferences.type);
+  const updates: Array<{ key: PreferenceKey; value: unknown }> = [];
+  const set = (key: PreferenceKey, value: unknown) => updates.push({ key, value });
+  if (overrides.type) set("type", overrides.type);
   let clipLabel: string | undefined;
 
   if (overrides.videoFormat !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.format",
-      normalizeVideoFormatSelector(overrides.videoFormat),
-    );
+    set("video.custom.videoFormat.format", normalizeVideoFormatSelector(overrides.videoFormat));
   }
   if (overrides.mergeOutputFormat !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.mergeOutputFormat",
-      overrides.mergeOutputFormat,
-    );
+    set("video.custom.videoFormat.mergeOutputFormat", overrides.mergeOutputFormat);
   }
   if (overrides.audioFormat !== undefined) {
-    next = withByPath(next, "audio.custom.postProcessing.audioFormat", overrides.audioFormat);
+    set("audio.custom.postProcessing.audioFormat", overrides.audioFormat);
   }
   if (overrides.audioQuality !== undefined) {
-    next = withByPath(next, "audio.custom.postProcessing.audioQuality", overrides.audioQuality);
+    set("audio.custom.postProcessing.audioQuality", overrides.audioQuality);
   }
   if (overrides.audioLang !== undefined) {
     if (overrides.audioLang === null || overrides.audioLang.trim() === "") {
-      next = withByPath(next, "video.custom.videoFormat.audioLang", undefined);
-      next = withByPath(next, "audio.custom.audioLang", undefined);
+      set("video.custom.videoFormat.audioLang", undefined);
+      set("audio.custom.audioLang", undefined);
     } else {
       const normalized = normalizeAudioLanguage(overrides.audioLang);
       if (!normalized) {
-        return { prefs: next, error: "Invalid audio language code." };
+        return { prefs: preferences, error: "Invalid audio language code." };
       }
-      next = withByPath(next, "video.custom.videoFormat.audioLang", normalized);
-      next = withByPath(next, "audio.custom.audioLang", normalized);
+      set("video.custom.videoFormat.audioLang", normalized);
+      set("audio.custom.audioLang", normalized);
     }
   }
   if (overrides.subtitleMode !== undefined) {
     if (overrides.subtitleMode === "off") {
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", false);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", true);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", true);
-      next = withByPath(next, "video.custom.subtitle.writeAutoSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteAutoSubs", true);
+      set("video.custom.postProcessing.embedSubs", false);
+      set("video.custom.postProcessing.noEmbedSubs", true);
+      set("video.custom.subtitle.writeSubs", false);
+      set("video.custom.subtitle.noWriteSubs", true);
+      set("video.custom.subtitle.writeAutoSubs", false);
+      set("video.custom.subtitle.noWriteAutoSubs", true);
     } else if (overrides.subtitleMode === "embed") {
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", true);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", false);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", true);
+      set("video.custom.postProcessing.embedSubs", true);
+      set("video.custom.postProcessing.noEmbedSubs", false);
+      set("video.custom.subtitle.writeSubs", false);
+      set("video.custom.subtitle.noWriteSubs", true);
     } else {
       const embed = overrides.subtitleMode === "embed_save";
       const wantAuto =
-        overrides.writeAutoSubs ?? Boolean(next.video.custom.subtitle?.writeAutoSubs);
+        overrides.writeAutoSubs ?? Boolean(preferences.video.custom.subtitle?.writeAutoSubs);
       const wantManual = overrides.writeSubs === false && wantAuto ? false : true;
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", embed);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", !embed);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", wantManual);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", !wantManual);
+      set("video.custom.postProcessing.embedSubs", embed);
+      set("video.custom.postProcessing.noEmbedSubs", !embed);
+      set("video.custom.subtitle.writeSubs", wantManual);
+      set("video.custom.subtitle.noWriteSubs", !wantManual);
     }
   }
   if (overrides.writeAutoSubs !== undefined && overrides.subtitleMode !== "off") {
-    next = withByPath(next, "video.custom.subtitle.writeAutoSubs", overrides.writeAutoSubs);
-    next = withByPath(next, "video.custom.subtitle.noWriteAutoSubs", !overrides.writeAutoSubs);
+    set("video.custom.subtitle.writeAutoSubs", overrides.writeAutoSubs);
+    set("video.custom.subtitle.noWriteAutoSubs", !overrides.writeAutoSubs);
   }
   if (overrides.subLangs !== undefined) {
     if (overrides.subLangs === null || overrides.subLangs.trim() === "") {
-      next = withByPath(next, "video.custom.subtitle.subLangs", undefined);
+      set("video.custom.subtitle.subLangs", undefined);
     } else {
       const normalized = normalizeSubtitleLangs(overrides.subLangs);
       if (!normalized) {
-        return { prefs: next, error: "Invalid subtitle language list." };
+        return { prefs: preferences, error: "Invalid subtitle language list." };
       }
-      next = withByPath(next, "video.custom.subtitle.subLangs", normalized);
+      set("video.custom.subtitle.subLangs", normalized);
     }
   }
   if (overrides.convertSubs !== undefined) {
-    next = withByPath(
-      next,
+    set(
       "video.custom.postProcessing.convertSubs",
       overrides.convertSubs === null ? undefined : overrides.convertSubs,
     );
@@ -229,42 +217,117 @@ export const applyDownloadOverrides = (
   if (overrides.clipStart !== undefined || overrides.clipEnd !== undefined) {
     const section = buildDownloadSectionArg(overrides.clipStart, overrides.clipEnd);
     if (section.error) {
-      return { prefs: next, error: section.error };
+      return { prefs: preferences, error: section.error };
     }
-    next = withByPath(next, "base.download.downloadSections", section.section);
+    set("base.download.downloadSections", section.section);
     clipLabel = section.label;
   }
   if (overrides.forceKeyframesAtCuts !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.forceKeyframesAtCuts",
-      overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.noForceKeyframesAtCuts",
-      !overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.forceKeyframesAtCuts",
-      overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.noForceKeyframesAtCuts",
-      !overrides.forceKeyframesAtCuts,
-    );
+    set("video.custom.postProcessing.forceKeyframesAtCuts", overrides.forceKeyframesAtCuts);
+    set("video.custom.postProcessing.noForceKeyframesAtCuts", !overrides.forceKeyframesAtCuts);
+    set("audio.custom.postProcessing.forceKeyframesAtCuts", overrides.forceKeyframesAtCuts);
+    set("audio.custom.postProcessing.noForceKeyframesAtCuts", !overrides.forceKeyframesAtCuts);
   }
   if (overrides.liveFromStart !== undefined) {
-    next = withByPath(next, "base.general.liveFromStart", overrides.liveFromStart);
-    next = withByPath(next, "base.general.noLiveFromStart", !overrides.liveFromStart);
+    set("base.general.liveFromStart", overrides.liveFromStart);
+    set("base.general.noLiveFromStart", !overrides.liveFromStart);
   }
   if (overrides.playlistFolder !== undefined) {
-    next = withByPath(next, "base.filesystem.playlistFolder", overrides.playlistFolder);
+    set("base.filesystem.playlistFolder", overrides.playlistFolder);
+  }
+  if (overrides.playlistReverse !== undefined) {
+    set("base.videoSelection.playlistReverse", overrides.playlistReverse);
+  }
+  if (overrides.filenameTokens !== undefined) {
+    set("base.filesystem.filenameTokens", [...overrides.filenameTokens]);
+  }
+  if (overrides.filenameSeparator !== undefined) {
+    set("base.filesystem.filenameSeparator", overrides.filenameSeparator);
+  }
+  if (overrides.embedChapters !== undefined) {
+    set("video.custom.postProcessing.embedChapters", overrides.embedChapters);
+    set("video.custom.postProcessing.noEmbedChapters", !overrides.embedChapters);
+    set("audio.custom.postProcessing.embedChapters", overrides.embedChapters);
+    set("audio.custom.postProcessing.noEmbedChapters", !overrides.embedChapters);
+  }
+  if (overrides.splitChapters !== undefined) {
+    set("video.custom.postProcessing.splitChapters", overrides.splitChapters);
+    set("video.custom.postProcessing.noSplitChapters", !overrides.splitChapters);
+    set("audio.custom.postProcessing.splitChapters", overrides.splitChapters);
+    set("audio.custom.postProcessing.noSplitChapters", !overrides.splitChapters);
+  }
+  if (overrides.removeChapters !== undefined) {
+    const val = overrides.removeChapters?.trim() || undefined;
+    set("video.custom.postProcessing.removeChapters", val);
+    set("audio.custom.postProcessing.removeChapters", val);
+  }
+  if (overrides.sponsorblockMode && overrides.sponsorblockMode !== "default") {
+    const { sponsorblockApi, sponsorblockChapterTitle } = preferences.base.sponsorblock ?? {};
+    const config = { sponsorblockApi, sponsorblockChapterTitle };
+    if (overrides.sponsorblockMode === "off") {
+      set("base.sponsorblock", { noSponsorblock: true });
+    } else if (overrides.sponsorblockMode === "mark_all") {
+      set("base.sponsorblock", {
+        ...config,
+        sponsorblockMark: SPONSORBLOCK_CATEGORIES.map((c) => c.id),
+      });
+    } else if (overrides.sponsorblockMode === "remove_all") {
+      set("base.sponsorblock", {
+        ...config,
+        sponsorblockRemove: SPONSORBLOCK_CATEGORIES.filter((c) => !c.markOnly).map((c) => c.id),
+      });
+    }
+  }
+  if (overrides.exactFormat !== undefined) {
+    const trimmed = overrides.exactFormat?.trim();
+    if (trimmed) {
+      if (!/^[a-zA-Z0-9._+-]+(?:\/[a-zA-Z0-9._+-]+)*$/.test(trimmed)) {
+        return { prefs: preferences, error: "Invalid format selector." };
+      }
+      set("video.custom.videoFormat.format", trimmed);
+    }
+  }
+  if (overrides.audioMultistreams !== undefined) {
+    set("video.custom.videoFormat.audioMultistreams", overrides.audioMultistreams);
+    set("video.custom.videoFormat.noAudioMultistreams", !overrides.audioMultistreams);
+  }
+  if (overrides.videoMultistreams !== undefined) {
+    set("video.custom.videoFormat.videoMultistreams", overrides.videoMultistreams);
+    set("video.custom.videoFormat.noVideoMultistreams", !overrides.videoMultistreams);
   }
 
-  return { prefs: next, ...(clipLabel ? { clipLabel } : {}) };
+  return { prefs: withByPaths(preferences, updates), ...(clipLabel ? { clipLabel } : {}) };
+};
+
+export const buildNetworkArgs = ({
+  network,
+  geoRestriction,
+  workarounds,
+}: BasePreferences): string[] => {
+  const args: string[] = [];
+  if (network) {
+    if (network.proxy) args.push("--proxy", network.proxy);
+    if (network.socketTimeout) args.push("--socket-timeout", String(network.socketTimeout));
+    if (network.sourceAddress) args.push("--source-address", network.sourceAddress);
+    if (network.impersonate) args.push("--impersonate", network.impersonate);
+    if (network.forceIpv4 && !network.forceIpv6) args.push("--force-ipv4");
+    if (network.forceIpv6) args.push("--force-ipv6");
+    if (network.enableFileUrls) args.push("--enable-file-urls");
+    if (network.userAgent) args.push("--user-agent", network.userAgent);
+    if (network.referer) args.push("--referer", network.referer);
+  }
+
+  if (geoRestriction) {
+    if (geoRestriction.geoVerificationProxy) {
+      args.push("--geo-verification-proxy", geoRestriction.geoVerificationProxy);
+    }
+    if (geoRestriction.xff) args.push("--xff", geoRestriction.xff);
+  }
+
+  if (workarounds?.noCheckCertificates) args.push("--no-check-certificates");
+  if (workarounds?.legacyServerConnect) args.push("--legacy-server-connect");
+  if (workarounds?.preferInsecure) args.push("--prefer-insecure");
+  return args;
 };
 
 export const buildBaseArgs = (
@@ -274,6 +337,9 @@ export const buildBaseArgs = (
     readonly homeDir?: string;
     readonly tempDir?: string;
     readonly clipLabel?: string;
+    readonly archivePath?: string;
+    readonly bypassArchive?: boolean;
+    readonly playlistItems?: string;
   },
 ): string[] => {
   const args: string[] = [];
@@ -281,7 +347,6 @@ export const buildBaseArgs = (
   const {
     general,
     network,
-    geoRestriction,
     videoSelection,
     download,
     filesystem,
@@ -331,25 +396,17 @@ export const buildBaseArgs = (
   if (general.remoteComponents) args.push("--remote-components", general.remoteComponents);
   if (general.noRemoteComponents) args.push("--no-remote-components");
 
-  if (network) {
-    if (network.proxy) args.push("--proxy", network.proxy);
-    if (network.socketTimeout) args.push("--socket-timeout", String(network.socketTimeout));
-    if (network.sourceAddress) args.push("--source-address", network.sourceAddress);
-    if (network.impersonate) args.push("--impersonate", network.impersonate);
-    if (network.listImpersonateTargets) args.push("--list-impersonate-targets");
-    if (network.forceIpv4) args.push("--force-ipv4");
-    if (network.forceIpv6) args.push("--force-ipv6");
-    if (network.enableFileUrls) args.push("--enable-file-urls");
-  }
+  args.push(...buildNetworkArgs(base));
+  if (network?.listImpersonateTargets) args.push("--list-impersonate-targets");
 
-  if (geoRestriction) {
-    if (geoRestriction.geoVerificationProxy) {
-      args.push("--geo-verification-proxy", geoRestriction.geoVerificationProxy);
-    }
-    if (geoRestriction.xff) args.push("--xff", geoRestriction.xff);
+  const items = options?.playlistItems ?? videoSelection.playlistItems;
+  if (items?.trim()) {
+    args.push("--playlist-items", normalizePlaylistItems(items));
+    // Reverse the resulting list, including entries inside open or stepped ranges.
+    if (videoSelection.playlistReverse) args.push("--playlist-reverse");
+  } else if (videoSelection.playlistReverse) {
+    args.push("--playlist-items", "::-1");
   }
-
-  if (videoSelection.playlistItems) args.push("--playlist-items", videoSelection.playlistItems);
   if (videoSelection.minFilesize) args.push("--min-filesize", videoSelection.minFilesize);
   if (videoSelection.maxFilesize) args.push("--max-filesize", videoSelection.maxFilesize);
   if (videoSelection.date) args.push("--date", videoSelection.date);
@@ -364,14 +421,16 @@ export const buildBaseArgs = (
   if (videoSelection.yesPlaylist) args.push("--yes-playlist");
   else if (videoSelection.noPlaylist) args.push("--no-playlist");
   if (videoSelection.ageLimit) args.push("--age-limit", String(videoSelection.ageLimit));
-  if (videoSelection.downloadArchive) {
-    args.push("--download-archive", videoSelection.downloadArchive);
-  }
-  if (videoSelection.noDownloadArchive) args.push("--no-download-archive");
+  const archive =
+    videoSelection.downloadArchive ||
+    (videoSelection.useDownloadArchive ? options?.archivePath : undefined);
+  const skipArchive = videoSelection.noDownloadArchive || options?.bypassArchive;
+  if (skipArchive) args.push("--no-download-archive");
+  else if (archive) args.push("--download-archive", archive);
   if (videoSelection.maxDownloads) {
     args.push("--max-downloads", String(videoSelection.maxDownloads));
   }
-  if (videoSelection.breakOnExisting) args.push("--break-on-existing");
+  if (archive && !skipArchive && videoSelection.breakOnExisting) args.push("--break-on-existing");
   if (videoSelection.noBreakOnExisting) args.push("--no-break-on-existing");
   if (videoSelection.breakPerInput) args.push("--break-per-input");
   if (videoSelection.noBreakPerInput) args.push("--no-break-per-input");
@@ -401,7 +460,7 @@ export const buildBaseArgs = (
     if (download.resizeBuffer) args.push("--resize-buffer");
     if (download.noResizeBuffer) args.push("--no-resize-buffer");
     if (download.httpChunkSize) args.push("--http-chunk-size", download.httpChunkSize);
-    if (download.playlistRandom) args.push("--playlist-random");
+    if (download.playlistRandom && !videoSelection.playlistReverse) args.push("--playlist-random");
     if (download.lazyPlaylist) args.push("--lazy-playlist");
     if (download.noLazyPlaylist) args.push("--no-lazy-playlist");
     if (download.xattrSetFilesize) args.push("--xattr-set-filesize");
@@ -409,7 +468,8 @@ export const buildBaseArgs = (
     if (download.noHlsUseMpegts) args.push("--no-hls-use-mpegts");
     if (download.downloadSections) args.push("--download-sections", download.downloadSections);
     if (download.downloader) args.push("--downloader", download.downloader);
-    if (download.downloaderArgs) args.push("--downloader-args", download.downloaderArgs);
+    if (download.downloader && download.downloaderArgs)
+      args.push("--downloader-args", download.downloaderArgs);
   }
 
   if (filesystem.batchFile) args.push("--batch-file", filesystem.batchFile);
@@ -433,10 +493,18 @@ export const buildBaseArgs = (
     if (paths.pl_description) args.push("--paths", `pl_description:${paths.pl_description}`);
     if (paths.pl_infojson) args.push("--paths", `pl_infojson:${paths.pl_infojson}`);
   }
-  const defaultOutputTemplate = resolveDefaultOutputTemplate(
-    filesystem.playlistFolder,
-    options?.clipLabel,
-  );
+  // A slash inside a replacement is sanitized as filename text. Keep the slash
+  // literal and use "." for single videos. A prefix prevents a title of ".."
+  // from escaping the output folder.
+  const folder = filesystem.playlistFolder === false ? "" : "%(playlist_title&Playlist - {}|.)s/";
+  const defaultOutputTemplate =
+    folder +
+    compileFilenamePattern(
+      filesystem.filenameTokens?.length ? filesystem.filenameTokens : DEFAULT_FILENAME_TOKENS,
+      filesystem.filenameSeparator,
+      options?.clipLabel,
+      filesystem.restrictFilenames && !filesystem.noRestrictFilenames,
+    );
   if (useTempStaging) {
     if (options?.homeDir || !userHome) {
       args.push("--paths", `home:${effectiveHome}`);
@@ -473,8 +541,10 @@ export const buildBaseArgs = (
   if (filesystem.noMtime) args.push("--no-mtime");
   if (filesystem.writeDescription) args.push("--write-description");
   if (filesystem.noWriteDescription) args.push("--no-write-description");
-  if (filesystem.writeInfoJson) args.push("--write-info-json");
-  if (filesystem.noWriteInfoJson) args.push("--no-write-info-json");
+  const saveComments = filesystem.writeComments && !filesystem.noWriteComments;
+  if (saveComments || (filesystem.writeInfoJson && !filesystem.noWriteInfoJson))
+    args.push("--write-info-json");
+  else if (filesystem.noWriteInfoJson) args.push("--no-write-info-json");
   if (filesystem.writePlaylistMetafiles) args.push("--write-playlist-metafiles");
   if (filesystem.noWritePlaylistMetafiles) args.push("--no-write-playlist-metafiles");
   if (filesystem.cleanInfoJson) args.push("--clean-info-json");
@@ -536,9 +606,6 @@ export const buildBaseArgs = (
 
   if (workarounds) {
     if (workarounds.encoding) args.push("--encoding", workarounds.encoding);
-    if (workarounds.legacyServerConnect) args.push("--legacy-server-connect");
-    if (workarounds.noCheckCertificates) args.push("--no-check-certificates");
-    if (workarounds.preferInsecure) args.push("--prefer-insecure");
     if (workarounds.addHeaders) {
       for (const [key, value] of Object.entries(workarounds.addHeaders)) {
         args.push("--add-headers", `${key}:${value}`);
@@ -546,8 +613,9 @@ export const buildBaseArgs = (
     }
     if (workarounds.bidiWorkaround) args.push("--bidi-workaround");
     if (workarounds.sleepRequests) args.push("--sleep-requests", String(workarounds.sleepRequests));
-    if (workarounds.sleepInterval) args.push("--sleep-interval", String(workarounds.sleepInterval));
-    if (workarounds.maxSleepInterval) {
+    const minimum = workarounds.sleepInterval ?? 0;
+    if (minimum || workarounds.maxSleepInterval) args.push("--sleep-interval", String(minimum));
+    if (workarounds.maxSleepInterval && workarounds.maxSleepInterval >= minimum) {
       args.push("--max-sleep-interval", String(workarounds.maxSleepInterval));
     }
     if (workarounds.sleepSubtitles) {
@@ -795,12 +863,12 @@ const buildVideoEncoderArgs = (
     readonly containerFormat?: string;
     readonly convertHdrToSdr?: boolean;
     readonly ensure8BitSdr?: boolean;
-    readonly streamTarget: ":0" | "";
+    readonly streamTarget: `:${number}`;
   },
 ): string[] => {
   const isMp4OrMov = options.containerFormat === "mp4" || options.containerFormat === "mov";
-  const vStream = options.streamTarget ? "-c:v:0" : "-c:v";
-  const tagFlag = options.streamTarget ? "-tag:v:0" : "-tag:v";
+  const vStream = `-c:v${options.streamTarget}`;
+  const tagFlag = `-tag:v${options.streamTarget}`;
   const videoCodecArgs: string[] = [];
 
   switch (ppa.encoder) {
@@ -912,89 +980,221 @@ const buildVideoEncoderArgs = (
   return videoCodecArgs;
 };
 
-export const buildReencodeFfmpegArgs = (
-  ppa: FFmpegAPI,
-  options: {
-    readonly inputPath: string;
-    readonly outputPath: string;
-    readonly containerFormat?: string;
-    readonly convertHdrToSdr?: boolean;
-    readonly hdrFilterOptions?: HdrFilterOptions;
-    readonly mainVideoStreamIndex?: number;
-    readonly attachedPicStreamIndices?: ReadonlyArray<number>;
-    readonly hasAttachedPic?: boolean;
-    readonly vaapiDevice?: string;
-    readonly progressFile?: string;
-  },
+interface ProbeStream {
+  readonly index: number;
+  readonly codec_type: string;
+  readonly codec_name?: string;
+  readonly color_transfer?: string;
+  readonly color_primaries?: string;
+  readonly color_space?: string;
+  readonly disposition?: { readonly attached_pic?: number };
+  readonly side_data_list?: readonly { readonly dv_profile?: number }[];
+}
+
+// Input indices are absolute. FFmpeg's output options are numbered separately for
+// each stream type, in mapping order (including covers after the video tracks).
+export const inspectConversionStreams = (json: string, container: string) => {
+  const { streams } = JSON.parse(json) as { streams?: ProbeStream[] };
+  if (!Array.isArray(streams) || streams.some((s) => !Number.isInteger(s.index) || s.index < 0)) {
+    throw new Error("Invalid stream metadata");
+  }
+  const video = streams.filter((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
+  if (!video.length) throw new Error("Missing video stream");
+  const covers = streams.filter((s) => s.codec_type === "video" && s.disposition?.attached_pic);
+  const audio = streams.filter((s) => s.codec_type === "audio");
+  const subtitles = streams.filter((s) => s.codec_type === "subtitle");
+  return {
+    videos: video.map((s) => {
+      const transfer = s.color_transfer?.toLowerCase();
+      const hdr = transfer === "smpte2084" || transfer === "arib-std-b67";
+      return {
+        index: s.index,
+        transcode: !isVideoCodecCompatibleWithContainer(container, s.codec_name),
+        dolbyVisionP5: s.side_data_list?.some((sd) => sd.dv_profile === 5),
+        hdr: hdr
+          ? {
+              inputTransfer: transfer,
+              hasColorPrimaries: Boolean(s.color_primaries && s.color_primaries !== "unknown"),
+              hasColorSpace: Boolean(s.color_space && s.color_space !== "unknown"),
+              hasColorTransfer: true,
+            }
+          : undefined,
+      };
+    }),
+    covers: covers.map((s) => s.index),
+    attachments: streams.filter((s) => s.codec_type === "attachment").length,
+    mkvCovers:
+      container === "mkv"
+        ? covers.map((s) => ({
+            index: s.index,
+            ext: s.codec_name === "mjpeg" ? "jpg" : "png",
+            codec: s.codec_name === "mjpeg" || s.codec_name === "png" ? "copy" : "png",
+          }))
+        : [],
+    transcodeAudio: audio.flatMap((s, i) =>
+      isAudioCodecCompatibleWithContainer(container, s.codec_name) ? [] : [i],
+    ),
+    // MP4 timed text cannot be stream-copied into Matroska.
+    convertSubtitles: subtitles.flatMap((s, i) =>
+      container === "mkv" && s.codec_name === "mov_text" ? [i] : [],
+    ),
+  };
+};
+
+type ConversionStreams = ReturnType<typeof inspectConversionStreams>;
+
+interface ConversionOptions {
+  readonly inputPath: string;
+  readonly outputPath: string;
+  readonly mainVideoStreamIndex?: number;
+  readonly attachedPicStreamIndices?: ReadonlyArray<number>;
+  readonly streams?: ConversionStreams;
+  readonly progressFile?: string;
+}
+
+// Matroska stores cover art as attachments. Directly mapping attached pictures
+// would turn them into ordinary one-frame video tracks.
+export const buildCoverExtraction = (options: ConversionOptions) => {
+  const covers = options.streams?.mkvCovers;
+  if (!covers?.length) return undefined;
+  const args = ["-y", "-loglevel", "error", "-i", options.inputPath];
+  const paths = covers.map(({ index, ext, codec }, i) => {
+    const path = `${options.outputPath}.cover-${i}.${ext}`;
+    args.push(
+      "-map",
+      `0:${index}`,
+      "-frames:v",
+      "1",
+      "-c:v",
+      codec,
+      "-f",
+      "image2",
+      "-update",
+      "1",
+      path,
+    );
+    return path;
+  });
+  return { args, paths };
+};
+
+const buildConversionArgs = (
+  options: ConversionOptions,
+  container: string,
+  videoArgs: string[],
+  audioCodec: string,
+  inputArgs: string[] = [],
 ): string[] => {
-  const compat = getContainerCompatibility(options.containerFormat);
-  const mainIdx = options.mainVideoStreamIndex ?? 0;
-  const attachedIndices =
-    options.attachedPicStreamIndices ?? (options.hasAttachedPic ? [mainIdx === 0 ? 1 : 0] : []);
-  const isVaapi = ppa.encoder === FFmpegEncoderEnum.VAAPI;
-  const videoCodecArgs = buildVideoEncoderArgs(ppa, {
-    containerFormat: options.containerFormat,
-    convertHdrToSdr: options.convertHdrToSdr,
-    ensure8BitSdr: !options.convertHdrToSdr && ppa.keepHdr === false,
-    streamTarget: ":0",
-  });
-
-  const filters: string[] = [];
-  if (options.convertHdrToSdr) {
-    filters.push(buildHdrToSdrFilter(options.hdrFilterOptions));
-  }
-  if (isVaapi) {
-    filters.push("format=nv12,hwupload");
-  }
-
-  const subtitleArgs =
-    compat.subtitleCodec !== null ? ["-map", "0:s?", "-c:s", compat.subtitleCodec] : [];
-
-  const attachedMapArgs: string[] = [];
-  const attachedCodecArgs: string[] = [];
-  attachedIndices.forEach((srcIdx, i) => {
-    const outIdx = i + 1;
-    attachedMapArgs.push("-map", `0:${srcIdx}`);
-    attachedCodecArgs.push(`-c:v:${outIdx}`, "copy", `-disposition:v:${outIdx}`, "attached_pic");
-  });
-
+  const compat = getContainerCompatibility(container);
+  const videos = options.streams?.videos ?? [{ index: options.mainVideoStreamIndex ?? 0 }];
+  const covers = ["mp4", "mov"].includes(container)
+    ? (options.streams?.covers ?? options.attachedPicStreamIndices ?? [])
+    : [];
   const args = [
     "-y",
-    ...(isVaapi && options.vaapiDevice ? ["-vaapi_device", options.vaapiDevice] : []),
+    "-loglevel",
+    "error",
+    "-nostats",
+    ...inputArgs,
     "-i",
     options.inputPath,
-    "-map",
-    `0:${mainIdx}`,
+    ...videos.flatMap((s) => ["-map", `0:${s.index}`]),
     "-map",
     "0:a?",
-    ...attachedMapArgs,
+    ...covers.flatMap((index) => ["-map", `0:${index}`]),
     "-map_metadata",
     "0",
     "-map_chapters",
     "0",
-    ...(filters.length > 0 ? ["-filter:v:0", filters.join(",")] : []),
-    ...videoCodecArgs,
-    ...(options.convertHdrToSdr
-      ? [
-          "-color_primaries",
-          "bt709",
-          "-color_trc",
-          "bt709",
-          "-colorspace",
-          "bt709",
-          "-color_range",
-          "tv",
-        ]
-      : []),
+    ...videoArgs,
     "-c:a",
-    ppa.audioCodec,
-    ...subtitleArgs,
-    ...attachedCodecArgs,
-    ...(compat.faststart ? ["-movflags", "+faststart"] : []),
-    ...(options.progressFile ? ["-progress", options.progressFile, "-stats_period", "0.5"] : []),
-    options.outputPath,
+    audioCodec,
   ];
+  if (audioCodec === "copy") {
+    for (const i of options.streams?.transcodeAudio ?? []) {
+      args.push(`-c:a:${i}`, getDefaultAudioCodecForContainer(container));
+    }
+  }
+  if (compat.subtitleCodec) {
+    args.push("-map", "0:s?", "-c:s", compat.subtitleCodec);
+    for (const i of options.streams?.convertSubtitles ?? []) args.push(`-c:s:${i}`, "srt");
+  }
+  if (container === "mkv") {
+    args.push("-map", "0:t?", "-c:t", "copy");
+    buildCoverExtraction(options)?.paths.forEach((path, i) => {
+      const flag = `-metadata:s:t:${(options.streams?.attachments ?? 0) + i}`;
+      const ext = extname(path);
+      args.push(
+        "-attach",
+        path,
+        flag,
+        `mimetype=image/${ext === ".jpg" ? "jpeg" : "png"}`,
+        flag,
+        `filename=cover${i || ""}${ext}`,
+      );
+    });
+  }
+  covers.forEach((_, i) => {
+    const out = videos.length + i;
+    args.push(`-c:v:${out}`, "copy", `-disposition:v:${out}`, "attached_pic");
+  });
+  if (compat.faststart) args.push("-movflags", "+faststart");
+  if (options.progressFile) args.push("-progress", options.progressFile, "-stats_period", "0.5");
+  args.push(options.outputPath);
   return args;
+};
+
+export const buildReencodeFfmpegArgs = (
+  ppa: FFmpegAPI,
+  options: ConversionOptions & {
+    readonly containerFormat?: string;
+    readonly convertHdrToSdr?: boolean;
+    readonly hdrFilterOptions?: HdrFilterOptions;
+    readonly hasAttachedPic?: boolean;
+    readonly vaapiDevice?: string;
+  },
+): string[] => {
+  const mainIdx = options.mainVideoStreamIndex ?? 0;
+  const attachedPicStreamIndices =
+    options.attachedPicStreamIndices ?? (options.hasAttachedPic ? [mainIdx === 0 ? 1 : 0] : []);
+  const isVaapi = ppa.encoder === FFmpegEncoderEnum.VAAPI;
+  const videos = options.streams?.videos ?? [
+    { hdr: options.convertHdrToSdr ? (options.hdrFilterOptions ?? {}) : undefined },
+  ];
+  const videoArgs = videos.flatMap(({ hdr }, i) => {
+    const filters: string[] = [];
+    if (hdr) filters.push(buildHdrToSdrFilter(hdr));
+    if (isVaapi) filters.push("format=nv12,hwupload");
+    const encoderArgs = buildVideoEncoderArgs(ppa, {
+      containerFormat: options.containerFormat,
+      convertHdrToSdr: Boolean(hdr),
+      ensure8BitSdr: !hdr && ppa.keepHdr === false,
+      streamTarget: `:${i}`,
+    });
+    return [
+      ...(filters.length ? [`-filter:v:${i}`, filters.join(",")] : []),
+      ...encoderArgs,
+      ...(hdr
+        ? [
+            `-color_primaries:v:${i}`,
+            "bt709",
+            `-color_trc:v:${i}`,
+            "bt709",
+            `-colorspace:v:${i}`,
+            "bt709",
+            `-color_range:v:${i}`,
+            "tv",
+          ]
+        : []),
+    ];
+  });
+  return buildConversionArgs(
+    { ...options, attachedPicStreamIndices },
+    options.containerFormat ?? "mkv",
+    videoArgs,
+    ppa.audioCodec,
+    isVaapi && options.vaapiDevice ? ["-vaapi_device", options.vaapiDevice] : [],
+  );
 };
 
 export const buildPostProcessorArgs = (
@@ -1024,22 +1224,68 @@ export const buildPostProcessorArgs = (
   return `${targetOverride ?? ppa.target}${tokens.join(" ")}`;
 };
 
+export const buildContainerRemuxFfmpegArgs = (
+  options: ConversionOptions & {
+    readonly targetContainer: string;
+    readonly transcodeVideo?: boolean;
+    readonly transcodeAudio?: boolean;
+  },
+): string[] => {
+  const videos = options.streams?.videos ?? [{ transcode: options.transcodeVideo }];
+  const videoArgs = videos.flatMap(({ transcode }, i) => {
+    const flag = `-c:v:${i}`;
+    if (!transcode) return [flag, "copy"];
+    const codec = getDefaultVideoCodecForContainer(options.targetContainer);
+    return codec === "libvpx-vp9"
+      ? [flag, codec, `-crf:v:${i}`, "30", `-b:v:${i}`, "0"]
+      : [
+          flag,
+          codec,
+          `-preset:v:${i}`,
+          "medium",
+          `-crf:v:${i}`,
+          "20",
+          `-pix_fmt:v:${i}`,
+          "yuv420p",
+        ];
+  });
+  return buildConversionArgs(
+    options,
+    options.targetContainer,
+    videoArgs,
+    options.transcodeAudio ? getDefaultAudioCodecForContainer(options.targetContainer) : "copy",
+  );
+};
+
 export const buildVideoArgs = (
   video: VideoPreferences,
-  options?: { readonly progressFile?: string },
+  options?: { readonly progressFile?: string; readonly hasExactFormat?: boolean },
 ): string[] => {
   const args: string[] = [];
 
   const { videoFormat, subtitle, postProcessing } = video.custom;
 
-  args.push(
-    "--format",
-    applyAudioLanguageToFormat(
-      normalizeVideoFormatSelector(videoFormat.format),
-      videoFormat.audioLang,
-    ),
-  );
-  const sortValue = buildFormatSortValue(videoFormat.formatSort);
+  const effectiveFormat = options?.hasExactFormat
+    ? videoFormat.format
+    : applyMultistreamsToFormat(videoFormat.format, {
+        audioLang: videoFormat.audioLang,
+        audioMultistreams:
+          Boolean(videoFormat.audioMultistreams) && !videoFormat.noAudioMultistreams,
+        videoMultistreams:
+          Boolean(videoFormat.videoMultistreams) && !videoFormat.noVideoMultistreams,
+      });
+
+  args.push("--format", effectiveFormat);
+  let sortValue = buildFormatSortValue(videoFormat.formatSort);
+  if (
+    !sortValue &&
+    !options?.hasExactFormat &&
+    !videoFormat.formatSort.ext &&
+    !(videoFormat.formatSort.vcodecEnabled ?? videoFormat.formatSort.enabled)
+  ) {
+    if (videoFormat.mergeOutputFormat === "mp4") sortValue = "ext:mp4:m4a";
+    else if (videoFormat.mergeOutputFormat === "webm") sortValue = "ext:webm";
+  }
   if (sortValue) {
     args.push("--format-sort", sortValue);
   }
@@ -1056,7 +1302,15 @@ export const buildVideoArgs = (
   if (videoFormat.checkAllFormats) args.push("--check-all-formats");
   if (videoFormat.noCheckFormats) args.push("--no-check-formats");
   if (videoFormat.listFormats) args.push("--list-formats");
-  args.push("--merge-output-format", videoFormat.mergeOutputFormat);
+  // Allow a lossless intermediate when the selected tracks cannot be merged
+  // directly into the requested container. DownloadManager converts it after move.
+  const container = videoFormat.mergeOutputFormat;
+  const encodingDuringMerge =
+    postProcessing.postProcessorArgs.enabled && postProcessing.postProcessorArgs.keepHdr !== false;
+  args.push(
+    "--merge-output-format",
+    container === "mkv" || encodingDuringMerge ? container : `${container}/mkv`,
+  );
 
   const canEmbedSubs = SUB_EMBED_VIDEO_FMTS.includes(videoFormat.mergeOutputFormat);
   const willEmbedSubs = postProcessing.embedSubs && canEmbedSubs && !postProcessing.noEmbedSubs;
@@ -1108,7 +1362,7 @@ export const buildVideoArgs = (
   if (postProcessing.exec) args.push("--exec", postProcessing.exec);
   if (postProcessing.noExec) args.push("--no-exec");
   if (postProcessing.convertSubs) args.push("--convert-subs", postProcessing.convertSubs);
-  if (postProcessing.convertThumbnails) {
+  if (postProcessing.convertThumbnails && postProcessing.convertThumbnails !== "none") {
     args.push("--convert-thumbnails", postProcessing.convertThumbnails);
   }
   if (postProcessing.splitChapters) args.push("--split-chapters");
@@ -1259,33 +1513,6 @@ const insertBeforeDoubleDash = (
   return [...args.slice(0, idx), ...extra, ...args.slice(idx)];
 };
 
-const replacePlaylistItemsFlag = (args: ReadonlyArray<string>, items: string): string[] => {
-  const out: string[] = [];
-  let doubleDashIndex = -1;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--") {
-      doubleDashIndex = out.length;
-      out.push(...args.slice(i));
-      break;
-    }
-    if (arg === "--playlist-items" || arg === "-I") {
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--playlist-items=")) {
-      continue;
-    }
-    out.push(arg);
-  }
-  if (doubleDashIndex >= 0) {
-    out.splice(doubleDashIndex, 0, "--playlist-items", items);
-  } else {
-    out.push("--playlist-items", items);
-  }
-  return out;
-};
-
 export const buildDownloadArgs = (
   url: string,
   preferences: Preferences,
@@ -1299,13 +1526,15 @@ export const buildDownloadArgs = (
     readonly playlistItems?: string;
     readonly clipLabel?: string;
     readonly progressFile?: string;
+    readonly archivePath?: string;
+    readonly hasExactFormat?: boolean;
   },
 ): string[] => {
   const defaultArgs = [
     "--print",
-    'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
+    'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
     "--print",
-    "after_move:after_move:%(filepath)j",
+    'after_move:after_move:{"path":%(filepath)j,"playlistIndex":%(playlist_index|null)j,"duration":%(duration|null)j}',
     "--ffmpeg-location",
     ffmpegPath,
     "--newline",
@@ -1319,29 +1548,38 @@ export const buildDownloadArgs = (
     homeDir: options?.homeDir,
     tempDir: options?.tempDir,
     clipLabel: options?.clipLabel,
+    archivePath: options?.archivePath,
+    bypassArchive: Boolean(options?.overwrite || options?.outputTemplate),
+    playlistItems: options?.playlistItems,
   });
   const typeArgs =
     preferences.type === "audio"
       ? buildAudioArgs(preferences.audio)
-      : buildVideoArgs(preferences.video, { progressFile: options?.progressFile });
+      : buildVideoArgs(preferences.video, {
+          progressFile: options?.progressFile,
+          hasExactFormat: options?.hasExactFormat,
+        });
 
+  const thumbFormat = preferences.video.custom.postProcessing.convertThumbnails;
+  if (
+    preferences.type === "audio" &&
+    preferences.base.thumbnail?.writeThumbnail &&
+    !preferences.base.thumbnail.noWriteThumbnail &&
+    thumbFormat &&
+    thumbFormat !== "none"
+  ) {
+    typeArgs.push("--convert-thumbnails", thumbFormat);
+  }
   const combinedArgs = [...defaultArgs, ...baseArgs, ...typeArgs];
   // A playlist URL means the whole playlist, even when the
   // "no playlist" preference is on (it governs single-video links
   // that happen to carry a list parameter).
   const playlistResolved = isPlaylistUrl(url)
-    ? combinedArgs.filter((arg, idx) => {
-        const dd = combinedArgs.indexOf("--");
-        if (dd >= 0 && idx >= dd) return true;
-        return arg !== "--no-playlist";
-      })
+    ? combinedArgs.filter((arg) => arg !== "--no-playlist")
     : combinedArgs;
-  const itemsResolved = options?.playlistItems
-    ? replacePlaylistItemsFlag(playlistResolved, options.playlistItems)
-    : playlistResolved;
   const outputResolved = options?.outputTemplate
-    ? replaceOutputFlag(itemsResolved, options.outputTemplate)
-    : itemsResolved;
+    ? replaceOutputFlag(playlistResolved, options.outputTemplate)
+    : playlistResolved;
   const effectiveArgs = options?.overwrite
     ? insertBeforeDoubleDash(stripOverwriteNegations(outputResolved), ["--force-overwrites"])
     : outputResolved;
@@ -1355,6 +1593,7 @@ export const formatDownloadCommandPreview = (
   options?: {
     readonly nodePath?: string;
     readonly playlistItems?: string;
+    readonly archivePath?: string;
   },
 ): string => {
   const args = sanitizeCliArgsForDisplay(buildDownloadArgs(url, preferences, ffmpegPath, options));

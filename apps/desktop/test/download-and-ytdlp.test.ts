@@ -31,6 +31,7 @@ const makeTestDeps = (
     readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
     readonly pauseViaInterrupt?: boolean;
     readonly stagingRegistryPath?: string;
+    readonly downloadArchivePath?: string;
   },
 ) => {
   const spawnerLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner)(
@@ -95,6 +96,7 @@ const makeTestDeps = (
     checkOnline: options?.checkOnline ?? (() => Effect.succeed(true)),
     pauseViaInterrupt: options?.pauseViaInterrupt,
     stagingRegistryPath: options?.stagingRegistryPath,
+    downloadArchivePath: options?.downloadArchivePath,
   });
 };
 
@@ -107,6 +109,106 @@ describe("YtDlpService and DownloadManager", () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test.each([
+    {
+      limit: 1,
+      code: 101,
+      out: 'after_move:"/saved/item.mp3"\n[info] Maximum number of downloads reached, stopping due to --max-downloads',
+      error: "",
+      expected: "DownloadComplete",
+    },
+    {
+      limit: 0,
+      code: 101,
+      out: "[download] 1: Sample has already been recorded in the archive\n[info] Encountered a video that is already in the archive, stopping due to --break-on-existing",
+      error: "",
+      expected: "DownloadComplete",
+    },
+    {
+      limit: 0,
+      code: 0,
+      out: "[download] 1: Sample has already been recorded in the archive",
+      error: "",
+      expected: "DownloadComplete",
+    },
+    {
+      limit: 1,
+      code: 101,
+      out: "[info] Maximum number of downloads reached, stopping due to --max-downloads",
+      error: "ERROR: Another item failed",
+      expected: "DownloadError",
+    },
+    { limit: 1, code: 101, out: "", error: "", expected: "DownloadError" },
+  ])("playlist stop $code $out $error", async ({ limit, code, out, error, expected }) => {
+    const layer = makeTestDeps(() =>
+      Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(500),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(code) }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(encode(out + "\n")),
+          stderr: Stream.make(encode(error + "\n")),
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      ),
+    );
+    const event = await Effect.runPromise(
+      Effect.gen(function* () {
+        const events = yield* DownloadEvents;
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        yield* prefs.set("base.videoSelection.useDownloadArchive", true);
+        if (limit) yield* prefs.set("base.videoSelection.maxDownloads", limit);
+        else yield* prefs.set("base.videoSelection.breakOnExisting", true);
+        const watcher = yield* events.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadComplete" || e._tag === "DownloadError"),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://www.youtube.com/playlist?list=sample");
+        return yield* Fiber.join(watcher);
+      }).pipe(Effect.provide(layer), Effect.timeout("2 seconds")),
+    );
+    if (event._tag !== "Some") throw new Error("No completion event");
+    expect(event.value._tag).toBe(expected);
+    if (expected === "DownloadComplete") {
+      if (limit) expect(event.value).toMatchObject({ filePath: "/saved/item.mp3" });
+      else
+        expect(event.value).toMatchObject({
+          name: "Skipped · Already in download archive",
+          filePath: "",
+        });
+    }
+  });
+
+  test("archive reset removes only its file and reports deletion failures", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "grabbr-archive-"));
+    tempDirs.push(dir);
+    const downloadArchivePath = join(dir, "archive.txt");
+    const layer = makeTestDeps(() => Effect.die("unexpected spawn"), { downloadArchivePath });
+    writeFileSync(downloadArchivePath, "test 1");
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        yield* manager.resetDownloadArchive;
+        expect(existsSync(downloadArchivePath)).toBe(false);
+        yield* manager.resetDownloadArchive;
+        mkdirSync(downloadArchivePath);
+        const attempt = yield* manager.resetDownloadArchive.pipe(Effect.result);
+        expect(attempt._tag).toBe("Failure");
+        expect(existsSync(downloadArchivePath)).toBe(true);
+      }).pipe(Effect.provide(layer)),
+    );
   });
 
   test("YtDlpService checks version and parses update status", async () => {
@@ -834,7 +936,7 @@ describe("YtDlpService and DownloadManager", () => {
     const spawnerLayer = Layer.succeed(ChildProcessSpawner.ChildProcessSpawner)(
       ChildProcessSpawner.make((command) => {
         const args = command._tag === "StandardCommand" ? command.args : [];
-        const isUpdate = args.includes("--update");
+        const isUpdate = args.includes("--update-to");
         if (isUpdate) {
           return Effect.succeed(
             ChildProcessSpawner.makeHandle({
@@ -1144,7 +1246,7 @@ describe("YtDlpService and DownloadManager", () => {
     expect(probedUrl).toBe("https://www.instagram.com/");
   });
 
-  test("DownloadManager aggregates progress across audio and video streams", async () => {
+  test("DownloadManager coalesces rapid progress but preserves stream boundaries and final totals", async () => {
     const layer = makeTestDeps(() =>
       Effect.succeed(
         ChildProcessSpawner.makeHandle({
@@ -1161,8 +1263,10 @@ describe("YtDlpService and DownloadManager", () => {
             encode(
               [
                 "before_dl:Agg Test|NA|NA|NA",
-                "progress:50|100|1000|1",
-                "progress:100|100|1000|0",
+                "progress:500000|2000000|10000000|1",
+                "progress:1000000|2000000|10000000|1",
+                "progress:1500000|2000000|10000000|1",
+                "progress:2000000|2000000|10000000|0",
                 "progress:25|50|2000|1",
                 "progress:50|50|2000|0",
                 "",
@@ -1186,7 +1290,7 @@ describe("YtDlpService and DownloadManager", () => {
         const collected: DownloadEvent[] = [];
         yield* prefs.set("base.filesystem.output", "/tmp/downloads");
         const collector = yield* bus.subscribe.pipe(
-          Stream.take(7),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete" || e._tag === "DownloadError"),
           Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
           Effect.forkChild,
         );
@@ -1194,7 +1298,7 @@ describe("YtDlpService and DownloadManager", () => {
         yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         yield* Fiber.join(collector);
         return collected;
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.provide(layer), Effect.timeout("3 seconds")),
     );
 
     const progress = events
@@ -1204,10 +1308,10 @@ describe("YtDlpService and DownloadManager", () => {
         e._tag === "DownloadProgress" ? e.totalBytesEstimate : undefined,
       ]);
     expect(progress).toEqual([
-      [50, 100],
-      [100, 100],
-      [125, 150],
-      [150, 150],
+      [500000, 2000000],
+      [2000000, 2000000],
+      [2000025, 2000050],
+      [2000050, 2000050],
     ]);
   });
 
@@ -1286,13 +1390,67 @@ describe("YtDlpService and DownloadManager", () => {
     expect(spawned).toBe(2);
   });
 
+  test("yt-dlp honors channel switches even when the target release is older", async () => {
+    const stable = "2026.06.01";
+    const nightly = "2026.06.05.232701";
+    let localVersion = stable;
+    const updates: string[][] = [];
+    const layer = makeTestDeps((command) => {
+      const args = command._tag === "StandardCommand" ? command.args : [];
+      const isVersion = args.includes("--version");
+      if (!isVersion) {
+        updates.push(args.map(String));
+        localVersion = args[1] === "nightly" ? nightly : stable;
+      }
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(4010),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(encode(isVersion ? localVersion : "Updated yt-dlp")),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        }),
+      );
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* YtDlpService;
+        const prefs = yield* PreferencesRepository;
+        yield* prefs.set("base.general.updateChannel", "nightly");
+        expect(yield* svc.update).toEqual({ alreadyLatest: false, version: nightly });
+        expect(
+          yield* svc.checkAndAutoUpdate({ fetchLatestTag: () => Effect.succeed(nightly) }),
+        ).toEqual({ status: "up-to-date", version: nightly });
+        yield* prefs.set("base.general.updateChannel", "stable");
+        expect(
+          yield* svc.checkAndAutoUpdate({ fetchLatestTag: () => Effect.succeed(stable) }),
+        ).toEqual({ status: "updated", version: stable });
+        expect(
+          yield* svc.checkAndAutoUpdate({ fetchLatestTag: () => Effect.succeed("2026.05.30") }),
+        ).toEqual({ status: "up-to-date", version: stable });
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(updates).toEqual([
+      ["--update-to", "nightly"],
+      ["--update-to", "stable"],
+    ]);
+  });
+
   test("YtDlpService.checkAndAutoUpdate skips when up-to-date and updates when newer", async () => {
     let localVersion = "2026.06.01";
     let updateCalls = 0;
 
     const layer = makeTestDeps((command) => {
       const cmd = command as unknown as { command: string; args: readonly string[] };
-      const isUpdate = cmd.args.includes("--update");
+      const isUpdate = cmd.args.includes("--update-to");
       if (isUpdate) {
         updateCalls += 1;
         localVersion = "2026.07.01";
@@ -1546,8 +1704,10 @@ describe("YtDlpService and DownloadManager", () => {
   });
 
   test("DownloadManager parses JSON before_dl/after_move with playlist counters and runs probeUrl", async () => {
+    const commands: string[][] = [];
     const layer = makeTestDeps((command) => {
       const args = command._tag === "StandardCommand" ? command.args.map(String) : [];
+      commands.push(args);
       if (args.includes("--dump-single-json")) {
         return Effect.succeed(
           ChildProcessSpawner.makeHandle({
@@ -1615,6 +1775,11 @@ describe("YtDlpService and DownloadManager", () => {
         const bus = yield* DownloadEvents;
         const prefs = yield* PreferencesRepository;
         yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        yield* prefs.set("base.network", {
+          userAgent: "test-agent",
+          referer: "https://example.org/",
+        });
+        yield* prefs.set("base.geoRestriction", { geoVerificationProxy: "http://localhost:1234" });
         const probeResult = yield* manager.probeUrl!("https://www.youtube.com/playlist?list=PL1");
 
         const collected: DownloadEvent[] = [];
@@ -1633,6 +1798,12 @@ describe("YtDlpService and DownloadManager", () => {
       }).pipe(Effect.provide(layer)),
     );
 
+    expect(commands).toHaveLength(2);
+    for (const args of commands) {
+      expect(args[args.indexOf("--user-agent") + 1]).toBe("test-agent");
+      expect(args[args.indexOf("--referer") + 1]).toBe("https://example.org/");
+      expect(args[args.indexOf("--geo-verification-proxy") + 1]).toBe("http://localhost:1234");
+    }
     expect(probe.isPlaylist).toBe(true);
     expect(probe.title).toBe("Demo Playlist");
     expect(probe.entries).toHaveLength(2);
@@ -1871,7 +2042,7 @@ describe("YtDlpService and DownloadManager", () => {
     expect(seenArgs).toContain(`home:${outDir}`);
     expect(seenArgs.some((arg) => arg.startsWith(`temp:${resolveStagingRoot(outDir)}`))).toBe(true);
     expect(seenArgs[seenArgs.indexOf("--output") + 1]).toBe(
-      "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s",
+      "%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s.%(ext)s",
     );
   });
 
@@ -2030,7 +2201,7 @@ describe("YtDlpService and DownloadManager", () => {
         expect(seenArgs).toContain("--force-keyframes-at-cuts");
         expect(seenArgs[seenArgs.indexOf("--format") + 1]).toContain("language=ja");
         expect(seenArgs[seenArgs.indexOf("--output") + 1]).toBe(
-          "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s [00-10 to 00-30].%(ext)s",
+          "%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s [00-10 to 00-30].%(ext)s",
         );
 
         const stored = yield* prefsRepo.getAll;

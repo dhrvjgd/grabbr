@@ -1,12 +1,12 @@
-import { existsSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { copyFile, link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 
 import type { DownloadOverrides, MediaProbeResult } from "@grabbr/contracts/rpc";
 import { DEFAULT_MAX_CONCURRENT_DOWNLOADS, type Preferences } from "@grabbr/shared/preferences";
 import { decodeMediaUrl, isPlaylistUrl, normalizeMediaUrl, sourceForUrl } from "@grabbr/shared/url";
-import { JsRuntimesEnum } from "@grabbr/shared/ytdlp";
+import { isValidPlaylistItemsRange, JsRuntimesEnum } from "@grabbr/shared/ytdlp";
 import {
   Cause,
   Context,
@@ -34,11 +34,14 @@ import {
 import { parseMediaProbeResult, type RawYtDlpProbeJson } from "../lib/media-probe.ts";
 import {
   applyDownloadOverrides,
+  buildContainerRemuxFfmpegArgs,
+  buildCoverExtraction,
   buildDownloadArgs,
+  buildNetworkArgs,
   buildReencodeFfmpegArgs,
   computeCopyOutputLocation,
   formatReencodeLabel,
-  type HdrFilterOptions,
+  inspectConversionStreams,
   validateReencodeSettings,
 } from "../lib/ytdlp-args.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
@@ -82,6 +85,20 @@ const renameWithRetry = async (src: string, dest: string): Promise<void> => {
       }
       throw error;
     }
+  }
+};
+
+// A concurrent job may finish after the initial destination check. Hard links
+// publish the completed file atomically without overwriting an existing path.
+const publishExclusive = async (src: string, dest: string): Promise<void> => {
+  try {
+    await link(src, dest);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "ENOTSUP" && code !== "ENOSYS")
+      throw error;
+    // Some removable drives and network filesystems cannot create hard links.
+    await copyFile(src, dest, constants.COPYFILE_EXCL);
   }
 };
 
@@ -174,18 +191,35 @@ const parseBeforeDlLine = (
   };
 };
 
-const parseAfterMoveLine = (payload: string): string => {
+type MovedFile = {
+  readonly path: string;
+  readonly playlistIndex?: number;
+  readonly duration?: number;
+};
+
+const parseAfterMoveLine = (payload: string): MovedFile | undefined => {
   const trimmed = payload.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith('"')) {
+  if (!trimmed) return;
+  if (trimmed.startsWith("{") || trimmed.startsWith('"')) {
     try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed;
+      const parsed = JSON.parse(trimmed) as string | MovedFile;
+      if (typeof parsed === "string") return { path: parsed };
+      if (typeof parsed.path !== "string") return;
+      const { path, playlistIndex, duration } = parsed;
+      return {
+        path,
+        // This index selects a source entry. The running counter can differ for a reversed range.
+        playlistIndex:
+          playlistIndex && Number.isSafeInteger(playlistIndex) && playlistIndex > 0
+            ? playlistIndex
+            : undefined,
+        duration: parseOptionalNumber(duration),
+      };
     } catch {
-      // Fall back to raw path string.
+      if (trimmed.startsWith("{")) return;
     }
   }
-  return trimmed;
+  return { path: trimmed };
 };
 
 const STAGE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
@@ -309,11 +343,7 @@ const formatUnexpectedError = (cause: Cause.Cause<unknown>): string => {
   return pretty && pretty.length > 0 ? pretty : "Something went wrong";
 };
 
-/**
- * Maps raw yt-dlp stderr to a short, human-readable message. Applied to
- * every failure except Custom Args mode, where the user asked for raw
- * yt-dlp output and gets it verbatim.
- */
+/** Maps raw yt-dlp stderr to a short, human-readable message. */
 export const friendlyDownloadError = (raw: string): string => {
   const msg = raw.trim();
   if (!msg) return "Something went wrong";
@@ -402,7 +432,11 @@ export class DownloadManager extends Context.Service<
         readonly overrides?: DownloadOverrides;
       },
     ) => Effect.Effect<string>;
-    readonly probeUrl?: (url: string) => Effect.Effect<MediaProbeResult, Error>;
+    readonly probeUrl?: (
+      url: string,
+      options?: { readonly playlistStart?: number; readonly playlistEnd?: number },
+    ) => Effect.Effect<MediaProbeResult, Error>;
+    readonly resetDownloadArchive: Effect.Effect<void, Error>;
     readonly cancelDownload: (id: string) => Effect.Effect<void>;
     readonly pauseDownload: (id: string) => Effect.Effect<void>;
     readonly resumeDownload: (id: string) => Effect.Effect<void>;
@@ -418,6 +452,7 @@ export class DownloadManager extends Context.Service<
     readonly checkOnline?: (probeUrl: string) => Effect.Effect<boolean>;
     readonly pauseViaInterrupt?: boolean;
     readonly stagingRegistryPath?: string;
+    readonly downloadArchivePath?: string;
   }) =>
     Layer.effect(
       DownloadManager,
@@ -437,6 +472,7 @@ export class DownloadManager extends Context.Service<
         const stagingDirsById = new Map<string, string>();
         const stagingHomeById = new Map<string, string>();
         const stagingRegistryPath = options?.stagingRegistryPath;
+        const downloadArchivePath = options?.downloadArchivePath;
         let registryChain: Promise<void> = Promise.resolve();
         const persistStagingRoots = (): Promise<void> => {
           if (!stagingRegistryPath) return Promise.resolve();
@@ -466,6 +502,7 @@ export class DownloadManager extends Context.Service<
           readonly playlistItems?: string;
           readonly clipLabel?: string;
           readonly staging?: JobStaging;
+          readonly hasExactFormat?: boolean;
         };
         const jobSpecs = new Map<string, JobSpec>();
         const pausedJobs = new Map<string, JobSpec>();
@@ -639,6 +676,7 @@ export class DownloadManager extends Context.Service<
           playlistItems?: string,
           staging?: JobStaging,
           clipLabel?: string,
+          hasExactFormat = false,
         ) {
           knownIds.add(id);
           const stagingDir = staging?.stagingDir;
@@ -657,10 +695,11 @@ export class DownloadManager extends Context.Service<
             playlistItems,
             clipLabel,
             staging,
+            hasExactFormat,
           });
           const source = sourceForUrl(url);
           const nameRef = yield* Ref.make("");
-          const filePathsRef = yield* Ref.make<string[]>([]);
+          const movedFiles = new Map<string, MovedFile>();
           const firstErrorRef = yield* Ref.make("");
           const errorBufferRef = yield* Ref.make("");
           const lastStderrRef = yield* Ref.make("");
@@ -682,6 +721,24 @@ export class DownloadManager extends Context.Service<
             ? join(stagingDir ?? tmpdir(), `grabbr-ffprog-${id}.txt`)
             : undefined;
           const alreadyDownloadedPaths = new Set<string>();
+          let skippedArchived = false;
+          let reachedLimit = false;
+          const observePlaylistMessage = (line: string) => {
+            if (
+              line.startsWith("[download]") &&
+              line.endsWith("has already been recorded in the archive")
+            ) {
+              skippedArchived = true;
+            }
+            if (
+              line.startsWith("[info]") &&
+              /stopping due to --(max-downloads|break-on-existing)$/.test(line)
+            ) {
+              reachedLimit = true;
+              return true;
+            }
+            return false;
+          };
           let wroteDestination = false;
           let downloadedAnyBytes = false;
           let lastPublishedBytes = -1;
@@ -713,6 +770,8 @@ export class DownloadManager extends Context.Service<
               playlistItems,
               clipLabel,
               progressFile: postDownloadReencode ? undefined : progressFile,
+              archivePath: downloadArchivePath,
+              hasExactFormat,
             });
             if (progressFile) {
               yield* Effect.addFinalizer(() =>
@@ -752,7 +811,7 @@ export class DownloadManager extends Context.Service<
                 }
                 const totalBytesEstimate = parseOptionalNumber(totalRaw);
 
-                const now = Date.now();
+                const now = performance.now();
                 const rawCompleted =
                   totalBytesEstimate !== undefined && downloadedBytes >= totalBytesEstimate;
                 if (downloadedBytes < lastStreamBytes && lastStreamCompleted) {
@@ -767,10 +826,12 @@ export class DownloadManager extends Context.Service<
                   totalBytesEstimate !== undefined
                     ? streamBaseBytes + totalBytesEstimate
                     : undefined;
-                const completedStream = rawCompleted;
+                // Fast links can cross the byte threshold hundreds of times per second.
+                // Limit intermediate UI updates to 10 Hz, preserving the first and final values.
+                const elapsed = now - lastPublishedAt;
                 const advanced = aggregatedBytes - lastPublishedBytes >= 262_144;
-                const aged = now - lastPublishedAt >= 500;
-                if (!completedStream && !advanced && !aged) return;
+                if (!rawCompleted && lastPublishedBytes >= 0 && elapsed < (advanced ? 100 : 500))
+                  return;
                 lastPublishedBytes = aggregatedBytes;
                 lastPublishedAt = now;
 
@@ -792,8 +853,15 @@ export class DownloadManager extends Context.Service<
                 });
               });
 
-            const handleStageLine = (line: string) =>
+            // Depending on the yt-dlp version and flags, status lines can use either stream.
+            const handleStatusLine = (line: string) =>
               Effect.gen(function* () {
+                const dest = DESTINATION_PATH_RE.exec(line)?.[1];
+                if (dest) partialPaths.add(resolve(dest.trim()));
+                const existing = ALREADY_DOWNLOADED_RE.exec(line)?.[1];
+                if (existing) alreadyDownloadedPaths.add(resolve(existing.trim()));
+                else if (isDestinationWriteLine(line)) wroteDestination = true;
+
                 const rawStage = parseDownloadStage(line);
                 if (rawStage) {
                   const stage =
@@ -804,16 +872,14 @@ export class DownloadManager extends Context.Service<
                   yield* Ref.set(stageActiveRef, true);
                   yield* Ref.set(currentStageRef, stage);
                   yield* events.publish({ _tag: "DownloadStage", id, stage });
-                  return;
+                  return true;
                 }
-                if (
-                  line.startsWith("[download] Destination:") &&
-                  (yield* Ref.get(stageActiveRef))
-                ) {
+                if (dest && (yield* Ref.get(stageActiveRef))) {
                   yield* Ref.set(stageActiveRef, false);
                   yield* Ref.set(currentStageRef, "");
                   yield* events.publish({ _tag: "DownloadStage", id, stage: "" });
                 }
+                return line.startsWith("[download]");
               });
 
             const consumeStdout = handle.stdout.pipe(
@@ -823,15 +889,16 @@ export class DownloadManager extends Context.Service<
               Stream.filter((line) => line.length > 0),
               Stream.runForEach((line) =>
                 Effect.gen(function* () {
+                  if (observePlaylistMessage(line)) return;
                   if (line.startsWith("before_dl:")) {
                     const meta = parseBeforeDlLine(line.slice("before_dl:".length));
                     if (meta.playlistCount !== undefined) {
                       yield* Ref.set(playlistCountRef, meta.playlistCount);
                     }
                     if (meta.playlistIndex !== undefined) {
+                      const previousIndex = yield* Ref.get(playlistIndexRef);
                       yield* Ref.set(playlistIndexRef, meta.playlistIndex);
-                      // Reset per-stream download counter on subsequent playlist entries.
-                      if (meta.playlistIndex > 1) {
+                      if (previousIndex !== undefined && previousIndex !== meta.playlistIndex) {
                         streamBaseBytes = 0;
                         lastStreamBytes = 0;
                         lastStreamCompleted = false;
@@ -873,26 +940,12 @@ export class DownloadManager extends Context.Service<
                       });
                     }
                   } else if (line.startsWith("after_move:")) {
-                    const movedPath = parseAfterMoveLine(line.slice("after_move:".length));
-                    if (movedPath) {
-                      yield* Ref.update(filePathsRef, (paths) =>
-                        paths.includes(movedPath) ? paths : [...paths, movedPath],
-                      );
-                    }
+                    const file = parseAfterMoveLine(line.slice("after_move:".length));
+                    if (file?.path) movedFiles.set(file.path, file);
                   } else if (line.startsWith("progress:")) {
                     yield* publishProgress(line);
                   } else {
-                    const destMatch = DESTINATION_PATH_RE.exec(line);
-                    if (destMatch?.[1]) {
-                      partialPaths.add(resolve(destMatch[1].trim()));
-                    }
-                    const alreadyMatch = ALREADY_DOWNLOADED_RE.exec(line);
-                    if (alreadyMatch?.[1]) {
-                      alreadyDownloadedPaths.add(resolve(alreadyMatch[1].trim()));
-                    } else if (isDestinationWriteLine(line)) {
-                      wroteDestination = true;
-                    }
-                    yield* handleStageLine(line);
+                    yield* handleStatusLine(line);
                   }
                 }),
               ),
@@ -905,32 +958,8 @@ export class DownloadManager extends Context.Service<
               Stream.filter((line) => line.length > 0),
               Stream.runForEach((line) =>
                 Effect.gen(function* () {
-                  if (line.startsWith("[download]")) {
-                    const destMatch = DESTINATION_PATH_RE.exec(line);
-                    if (destMatch?.[1]) {
-                      partialPaths.add(resolve(destMatch[1].trim()));
-                    }
-                    const alreadyMatch = ALREADY_DOWNLOADED_RE.exec(line);
-                    if (alreadyMatch?.[1]) {
-                      alreadyDownloadedPaths.add(resolve(alreadyMatch[1].trim()));
-                    } else if (isDestinationWriteLine(line)) {
-                      wroteDestination = true;
-                    }
-                    yield* Effect.logDebug(`yt-dlp progress [${id}]: ${line}`);
-                    return;
-                  }
-                  const rawStage = parseDownloadStage(line);
-                  if (rawStage) {
-                    const stage =
-                      reencodeLabel &&
-                      (rawStage === "Merging streams" || rawStage === "Converting video")
-                        ? reencodeLabel
-                        : rawStage;
-                    yield* Ref.set(stageActiveRef, true);
-                    yield* Ref.set(currentStageRef, stage);
-                    yield* events.publish({ _tag: "DownloadStage", id, stage });
-                    return;
-                  }
+                  if (observePlaylistMessage(line)) return;
+                  if (yield* handleStatusLine(line)) return;
                   yield* Effect.logError(`yt-dlp stderr [${id}]: ${line}`);
                   if (line.startsWith("ERROR:")) {
                     const existingFirst = yield* Ref.get(firstErrorRef);
@@ -985,11 +1014,28 @@ export class DownloadManager extends Context.Service<
             }
 
             const name = yield* Ref.get(nameRef);
-            const filePaths = yield* Ref.get(filePathsRef);
+            const filePaths = [...movedFiles.keys()];
             const filePath = filePaths[0] ?? "";
             const playlistCount = yield* Ref.get(playlistCountRef);
 
-            if (exitCode === ChildProcessSpawner.ExitCode(0)) {
+            // yt-dlp exits with 101 on deliberate early stops and other cancellations.
+            // Only accept a reported playlist limit, never an unrelated process failure.
+            const stoppedAtLimit =
+              exitCode === ChildProcessSpawner.ExitCode(101) &&
+              reachedLimit &&
+              !(yield* Ref.get(firstErrorRef));
+            if (exitCode === ChildProcessSpawner.ExitCode(0) || stoppedAtLimit) {
+              if (!filePaths.length && (skippedArchived || !(yield* Ref.get(startedRef)))) {
+                yield* events.publish({
+                  _tag: "DownloadComplete",
+                  id,
+                  filePath: "",
+                  name: skippedArchived
+                    ? "Skipped · Already in download archive"
+                    : "Skipped · No matching items",
+                });
+                return;
+              }
               const alreadyExists =
                 !overwrite &&
                 filePaths.length === 1 &&
@@ -1005,38 +1051,81 @@ export class DownloadManager extends Context.Service<
                   name,
                   filePath,
                   url,
+                  playlistItem: movedFiles.get(filePath)?.playlistIndex,
                 });
-              } else if (postDownloadReencode) {
-                if (filePaths.length === 0) {
-                  yield* events.publish({
-                    _tag: "DownloadError",
-                    id,
-                    name,
-                    msg: "Could not locate the downloaded file for re-encoding.",
-                  });
-                  return;
-                }
+                return;
+              }
 
-                const caps = yield* hasZscaleFilter(resolvedBinaries.ffmpeg);
+              const { videoFormat, postProcessing } = prefs.video.custom;
+              const targetContainer =
+                postProcessing.recodeVideo ??
+                postProcessing.remuxVideo ??
+                videoFormat.mergeOutputFormat;
+              const targetExt = `.${targetContainer}`;
+              const keepOriginal = postProcessing.keepVideo && !postProcessing.noKeepVideo;
+              let finalFilePath = filePath;
+              let conflicts = 0;
+              // A playlist can contain both new downloads and previously saved files.
+              // Never modify or remove a file yt-dlp explicitly skipped.
+              const toConvert =
+                prefs.type === "video"
+                  ? filePaths.filter(
+                      (path) =>
+                        (overwrite || !alreadyDownloadedPaths.has(resolve(path))) &&
+                        (postDownloadReencode || extname(path).toLowerCase() !== targetExt),
+                    )
+                  : [];
+              if (postDownloadReencode && filePaths.length === 0) {
+                yield* events.publish({
+                  _tag: "DownloadError",
+                  id,
+                  name,
+                  msg: "Could not locate the downloaded file for re-encoding.",
+                });
+                return;
+              }
+
+              if (toConvert.length > 0) {
                 reencodeActiveIds.add(id);
-                yield* Effect.addFinalizer(() =>
-                  Effect.sync(() => {
-                    reencodeActiveIds.delete(id);
-                  }),
-                );
-
-                for (let idx = 0; idx < filePaths.length; idx++) {
-                  const currentPath = filePaths[idx]!;
-                  if (!existsSync(currentPath)) {
+                const caps = postDownloadReencode
+                  ? yield* hasZscaleFilter(resolvedBinaries.ffmpeg)
+                  : undefined;
+                for (const [idx, currentPath] of toConvert.entries()) {
+                  const ext = extname(currentPath);
+                  if (!ext || !existsSync(currentPath)) {
                     yield* events.publish({
                       _tag: "DownloadError",
                       id,
                       name,
-                      msg: `Downloaded file is missing before re-encoding: ${basename(currentPath)}`,
+                      msg: `Cannot convert missing or extensionless file: ${basename(currentPath)}`,
                     });
                     return;
                   }
-
+                  const targetPath =
+                    ext.toLowerCase() === targetExt
+                      ? currentPath
+                      : join(dirname(currentPath), `${basename(currentPath, ext)}${targetExt}`);
+                  const replace = overwrite || currentPath === targetPath;
+                  const file = movedFiles.get(currentPath);
+                  const reportConflict = events.publish({
+                    _tag: "DownloadExists",
+                    id,
+                    name,
+                    filePath: targetPath,
+                    url,
+                    playlistItem: file?.playlistIndex,
+                  });
+                  // A Replace or Keep Both prompt controls one path. For a batch, preserve
+                  // both versions and finish the remaining entries without replaying the list.
+                  if (!replace && existsSync(targetPath)) {
+                    if (filePaths.length === 1) {
+                      yield* reportConflict;
+                      return;
+                    }
+                    conflicts++;
+                    continue;
+                  }
+                  yield* Ref.set(durationRef, file?.duration);
                   const probeRes = yield* Effect.scoped(
                     Effect.gen(function* () {
                       const pHandle = yield* spawner.spawn(
@@ -1045,10 +1134,8 @@ export class DownloadManager extends Context.Service<
                           [
                             "-v",
                             "error",
-                            "-select_streams",
-                            "v",
                             "-show_entries",
-                            "stream=index,color_transfer,color_primaries,color_space,side_data_list:stream_disposition=attached_pic",
+                            "stream=index,codec_type,codec_name,color_transfer,color_primaries,color_space:stream_disposition=attached_pic:stream_side_data=dv_profile",
                             "-of",
                             "json",
                             currentPath,
@@ -1063,259 +1150,187 @@ export class DownloadManager extends Context.Service<
                         ],
                         { concurrency: "unbounded" },
                       );
-                      return { out, ok: code === ChildProcessSpawner.ExitCode(0) };
-                    }),
-                  ).pipe(Effect.catch(() => Effect.succeed({ out: "", ok: false })));
-
-                  if (!probeRes.ok || !probeRes.out.trim()) {
-                    yield* events.publish({
-                      _tag: "DownloadError",
-                      id,
-                      name,
-                      msg: "Failed to inspect downloaded video streams with ffprobe.",
-                    });
-                    return;
-                  }
-
-                  let isHdr = false;
-                  let isDolbyVisionP5 = false;
-                  let mainVideoStreamIndex = 0;
-                  let attachedPicStreamIndices: number[] = [];
-                  let hdrFilterOptions: HdrFilterOptions | undefined;
-
-                  try {
-                    const parsed = JSON.parse(probeRes.out) as {
-                      streams?: Array<{
-                        index?: number;
-                        color_transfer?: string;
-                        color_primaries?: string;
-                        color_space?: string;
-                        disposition?: { attached_pic?: number };
-                        side_data_list?: Array<{
-                          side_data_type?: string;
-                          dv_profile?: number;
-                        }>;
-                      }>;
-                    };
-                    const streams = parsed.streams ?? [];
-                    const realVideo =
-                      streams.find((s) => s.disposition?.attached_pic !== 1) ?? streams[0];
-                    if (realVideo) {
-                      mainVideoStreamIndex = realVideo.index ?? 0;
-                      attachedPicStreamIndices = streams
-                        .filter(
-                          (s) =>
-                            s !== realVideo &&
-                            s.disposition?.attached_pic === 1 &&
-                            s.index !== undefined,
-                        )
-                        .map((s) => s.index!);
-                      const transfer = realVideo.color_transfer?.toLowerCase();
-                      const hasDoviP5 = (realVideo.side_data_list ?? []).some(
-                        (sd) =>
-                          (sd.side_data_type ?? "").toLowerCase().includes("dovi") &&
-                          sd.dv_profile === 5,
+                      if (code !== ChildProcessSpawner.ExitCode(0)) return undefined;
+                      return yield* Effect.try(() =>
+                        inspectConversionStreams(out, targetContainer),
                       );
-                      isDolbyVisionP5 = hasDoviP5;
-                      isHdr = transfer === "smpte2084" || transfer === "arib-std-b67" || hasDoviP5;
-                      hdrFilterOptions = {
-                        inputTransfer: transfer,
-                        hasColorPrimaries:
-                          Boolean(realVideo.color_primaries) &&
-                          realVideo.color_primaries !== "unknown",
-                        hasColorSpace:
-                          Boolean(realVideo.color_space) && realVideo.color_space !== "unknown",
-                        hasColorTransfer:
-                          Boolean(realVideo.color_transfer) &&
-                          realVideo.color_transfer !== "unknown",
-                      };
-                    }
-                  } catch {
+                    }),
+                  ).pipe(Effect.orElseSucceed(() => undefined));
+                  if (!probeRes) {
                     yield* events.publish({
                       _tag: "DownloadError",
                       id,
                       name,
-                      msg: "ffprobe returned unreadable stream metadata.",
+                      msg: "Failed to inspect downloaded video streams with ffprobe. The original file was kept.",
+                    });
+                    return;
+                  }
+                  const isHdr = postDownloadReencode && probeRes.videos.some((v) => v.hdr);
+                  const unsupportedDolbyVision =
+                    postDownloadReencode && probeRes.videos.some((v) => v.dolbyVisionP5);
+                  if (unsupportedDolbyVision || (isHdr && !caps?.hasZscale)) {
+                    yield* events.publish({
+                      _tag: "DownloadError",
+                      id,
+                      name,
+                      msg: friendlyDownloadError(
+                        unsupportedDolbyVision
+                          ? "Dolby Vision profile 5 is not supported"
+                          : "No such filter: 'zscale'",
+                      ),
                     });
                     return;
                   }
 
-                  if (isDolbyVisionP5) {
-                    yield* events.publish({
-                      _tag: "DownloadError",
-                      id,
-                      name,
-                      msg: friendlyDownloadError("Dolby Vision profile 5 is not supported"),
-                    });
-                    return;
+                  const tempDir =
+                    stagingDir && stagingHomeDir && isPathInsideDir(stagingHomeDir, currentPath)
+                      ? stagingDir
+                      : dirname(currentPath);
+                  if (tempDir === stagingDir) {
+                    yield* Effect.tryPromise(() => mkdir(tempDir, { recursive: true }));
                   }
-
-                  if (isHdr && !caps.hasZscale) {
-                    yield* events.publish({
-                      _tag: "DownloadError",
-                      id,
-                      name,
-                      msg: friendlyDownloadError("No such filter: 'zscale'"),
-                    });
-                    return;
-                  }
-
-                  const ext = extname(currentPath);
-                  if (!ext) {
-                    yield* events.publish({
-                      _tag: "DownloadError",
-                      id,
-                      name,
-                      msg: "Downloaded file has no container extension; cannot re-encode safely.",
-                    });
-                    return;
-                  }
-                  const containerFormat = ext.replace(/^\./, "").toLowerCase();
-                  const useStagingForEnc =
-                    Boolean(stagingDir && stagingHomeDir) &&
-                    isPathInsideDir(stagingHomeDir!, currentPath);
-                  if (useStagingForEnc) {
-                    const mkResult = yield* Effect.tryPromise({
-                      try: () => mkdir(stagingDir!, { recursive: true }),
-                      catch: (err) => err,
-                    }).pipe(Effect.result);
-                    if (mkResult._tag === "Failure") {
-                      const errText =
-                        mkResult.failure instanceof Error
-                          ? mkResult.failure.message
-                          : String(mkResult.failure);
-                      yield* events.publish({
-                        _tag: "DownloadError",
-                        id,
-                        name,
-                        msg: friendlyDownloadError(errText),
-                      });
-                      return;
-                    }
-                  }
-                  const tempOut = useStagingForEnc
-                    ? join(stagingDir!, `.grabbr-enc-${id}-${idx}${ext}`)
-                    : join(dirname(currentPath), `.grabbr-enc-${id}-${idx}${ext}`);
+                  const tempOut = join(tempDir, `.grabbr-enc-${id}-${idx}${targetExt}`);
                   yield* Effect.addFinalizer(() =>
                     Effect.promise(() => rm(tempOut, { force: true }).catch(() => undefined)),
                   );
-                  const suffix = filePaths.length > 1 ? ` (${idx + 1}/${filePaths.length})` : "";
-                  const activeStageLabel = isHdr
-                    ? `${reencodeLabel ?? "Re-encoding"} · HDR→SDR${suffix}`
-                    : `${reencodeLabel ?? "Re-encoding video"}${suffix}`;
+
+                  const transcode =
+                    probeRes.videos.some((v) => v.transcode) || probeRes.transcodeAudio.length > 0;
+                  const suffix = toConvert.length > 1 ? ` (${idx + 1}/${toConvert.length})` : "";
+                  const stage = postDownloadReencode
+                    ? `${reencodeLabel}${isHdr ? " · HDR→SDR" : ""}${suffix}`
+                    : `${transcode ? "Converting" : "Remuxing"} to ${targetContainer.toUpperCase()}${suffix}`;
                   yield* Ref.set(stageActiveRef, true);
-                  yield* Ref.set(currentStageRef, activeStageLabel);
-                  yield* events.publish({ _tag: "DownloadStage", id, stage: activeStageLabel });
+                  yield* Ref.set(currentStageRef, stage);
+                  yield* events.publish({ _tag: "DownloadStage", id, stage });
 
-                  const ffArgs = buildReencodeFfmpegArgs(
-                    prefs.video.custom.postProcessing.postProcessorArgs,
-                    {
-                      inputPath: currentPath,
-                      outputPath: tempOut,
-                      containerFormat,
-                      convertHdrToSdr: isHdr,
-                      hdrFilterOptions,
-                      mainVideoStreamIndex,
-                      attachedPicStreamIndices,
-                      vaapiDevice: caps.vaapiDevice,
-                      progressFile,
-                    },
-                  );
-
-                  const localPoll = progressFile
-                    ? yield* forkProgressPoller(
-                        id,
-                        progressFile,
-                        activeStageLabel,
-                        durationRef,
-                        () => Effect.succeed(true),
-                      )
-                    : undefined;
-
-                  const ffResult = yield* Effect.scoped(
-                    Effect.gen(function* () {
-                      const fHandle = yield* spawner.spawn(
-                        ChildProcess.make(resolvedBinaries.ffmpeg, ffArgs, {
-                          windowsHide: true,
-                          forceKillAfter: "2 seconds",
-                          stdout: "ignore",
-                        }),
-                      );
-                      handles.set(id, fHandle);
+                  const common = {
+                    inputPath: currentPath,
+                    outputPath: tempOut,
+                    streams: probeRes,
+                    progressFile,
+                  };
+                  const ffArgs = postDownloadReencode
+                    ? buildReencodeFfmpegArgs(postProcessing.postProcessorArgs, {
+                        ...common,
+                        containerFormat: targetContainer,
+                        vaapiDevice: caps?.vaapiDevice,
+                      })
+                    : buildContainerRemuxFfmpegArgs({ ...common, targetContainer });
+                  const runFfmpeg = (args: string[]) =>
+                    Effect.scoped(
+                      Effect.gen(function* () {
+                        const fHandle = yield* spawner.spawn(
+                          ChildProcess.make(resolvedBinaries.ffmpeg, args, {
+                            windowsHide: true,
+                            forceKillAfter: "2 seconds",
+                            stdout: "ignore",
+                          }),
+                        );
+                        handles.set(id, fHandle);
+                        yield* Effect.addFinalizer(() =>
+                          Effect.sync(() => {
+                            if (handles.get(id) === fHandle) handles.delete(id);
+                          }),
+                        );
+                        const [errOut, code] = yield* Effect.all(
+                          [
+                            fHandle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+                            fHandle.exitCode,
+                          ],
+                          { concurrency: "unbounded" },
+                        );
+                        return {
+                          ok: code === ChildProcessSpawner.ExitCode(0),
+                          stderr: errOut.trim(),
+                        };
+                      }),
+                    );
+                  const covers = buildCoverExtraction(common);
+                  if (covers) {
+                    for (const path of covers.paths) {
                       yield* Effect.addFinalizer(() =>
-                        Effect.sync(() => {
-                          if (handles.get(id) === fHandle) {
-                            handles.delete(id);
-                          }
-                        }),
+                        Effect.promise(() => rm(path, { force: true }).catch(() => undefined)),
                       );
-                      const [errOut, code] = yield* Effect.all(
-                        [
-                          fHandle.stderr.pipe(Stream.decodeText(), Stream.mkString),
-                          fHandle.exitCode,
-                        ],
-                        { concurrency: "unbounded" },
-                      );
-                      return {
-                        ok: code === ChildProcessSpawner.ExitCode(0),
-                        stderr: errOut.trim(),
-                      };
-                    }),
-                  ).pipe(Effect.ensuring(localPoll ? Fiber.interrupt(localPoll) : Effect.void));
-
-                  if (ffResult.ok) {
-                    const moveResult = yield* Effect.tryPromise({
-                      try: () => renameWithRetry(tempOut, currentPath),
-                      catch: (err) => err,
-                    }).pipe(Effect.result);
-                    if (moveResult._tag === "Failure") {
-                      yield* Effect.promise(() =>
-                        rm(tempOut, { force: true }).catch(() => undefined),
-                      );
-                      const errText =
-                        moveResult.failure instanceof Error
-                          ? moveResult.failure.message
-                          : String(moveResult.failure);
+                    }
+                    const extracted = yield* runFfmpeg(covers.args);
+                    if (!extracted.ok) {
                       yield* events.publish({
                         _tag: "DownloadError",
                         id,
                         name,
-                        msg: friendlyDownloadError(errText),
+                        msg: "Could not preserve the cover art. The original file was kept.",
                       });
                       return;
                     }
-                  } else {
-                    yield* Effect.promise(() =>
-                      rm(tempOut, { force: true }).catch(() => undefined),
-                    );
+                  }
+                  const localPoll = progressFile
+                    ? yield* forkProgressPoller(id, progressFile, stage, durationRef, () =>
+                        Effect.succeed(true),
+                      )
+                    : undefined;
+
+                  const ffResult = yield* runFfmpeg(ffArgs).pipe(
+                    Effect.ensuring(localPoll ? Fiber.interrupt(localPoll) : Effect.void),
+                  );
+                  if (!ffResult.ok) {
                     yield* events.publish({
                       _tag: "DownloadError",
                       id,
                       name,
-                      msg: friendlyDownloadError(ffResult.stderr || "FFmpeg re-encode failed"),
+                      msg: friendlyDownloadError(ffResult.stderr || "FFmpeg conversion failed"),
                     });
                     return;
                   }
-                }
 
-                yield* Effect.logInfo(`Download completed (post-processed): ${name}`);
-                yield* events.publish({
-                  _tag: "DownloadComplete",
-                  id,
-                  name,
-                  filePath,
-                  playlistCount: filePaths.length > 1 ? filePaths.length : playlistCount,
-                });
-              } else {
-                yield* Effect.logInfo(`Download completed: ${name}`);
-                yield* events.publish({
-                  _tag: "DownloadComplete",
-                  id,
-                  name,
-                  filePath,
-                  playlistCount: filePaths.length > 1 ? filePaths.length : playlistCount,
-                });
+                  const move = yield* Effect.tryPromise({
+                    try: async () => {
+                      if (keepOriginal && targetPath === currentPath) {
+                        const original = join(
+                          dirname(currentPath),
+                          `${basename(currentPath, ext)}.original${ext}`,
+                        );
+                        await publishExclusive(currentPath, original);
+                      }
+                      if (replace) await renameWithRetry(tempOut, targetPath);
+                      else await publishExclusive(tempOut, targetPath);
+                      if (!keepOriginal && currentPath !== targetPath) {
+                        await rm(currentPath, { force: true }).catch(() => undefined);
+                      }
+                    },
+                    catch: (error) => error as NodeJS.ErrnoException,
+                  }).pipe(Effect.uninterruptible, Effect.result);
+                  if (move._tag === "Failure") {
+                    if (!replace && move.failure.code === "EEXIST") {
+                      if (filePaths.length > 1) {
+                        conflicts++;
+                        continue;
+                      }
+                      yield* reportConflict;
+                    } else {
+                      yield* events.publish({
+                        _tag: "DownloadError",
+                        id,
+                        name,
+                        msg: friendlyDownloadError(move.failure.message),
+                      });
+                    }
+                    return;
+                  }
+                  if (currentPath === filePath) finalFilePath = targetPath;
+                }
               }
+
+              yield* Effect.logInfo(`Download completed: ${name}`);
+              yield* events.publish({
+                _tag: "DownloadComplete",
+                id,
+                name: conflicts
+                  ? `${name} · ${conflicts} existing file${conflicts === 1 ? "" : "s"} kept`
+                  : name,
+                filePath: finalFilePath,
+                playlistCount: filePaths.length > 1 || playlistCount ? filePaths.length : undefined,
+              });
             } else {
               const stderrLine = yield* Ref.get(lastStderrRef);
               yield* Effect.logError(`yt-dlp exited with code ${exitCode}`, {
@@ -1410,7 +1425,10 @@ export class DownloadManager extends Context.Service<
           return yield* execute;
         });
 
-        const probeUrl = (rawUrl: string): Effect.Effect<MediaProbeResult, Error> =>
+        const probeUrl = (
+          rawUrl: string,
+          probeOptions?: { readonly playlistStart?: number; readonly playlistEnd?: number },
+        ): Effect.Effect<MediaProbeResult, Error> =>
           Effect.gen(function* () {
             const trimmed = rawUrl.trim();
             const validUrl = yield* decodeMediaUrl(trimmed).pipe(
@@ -1422,21 +1440,56 @@ export class DownloadManager extends Context.Service<
             );
             const prefs = yield* preferencesRepo.getAll;
             const nodeRuntime = resolveNodeRuntime(prefs.base.general.jsRuntimes);
+            const playlistStart =
+              probeOptions?.playlistStart &&
+              Number.isInteger(probeOptions.playlistStart) &&
+              probeOptions.playlistStart > 0
+                ? probeOptions.playlistStart
+                : 1;
+            const playlistEnd =
+              probeOptions?.playlistEnd &&
+              Number.isInteger(probeOptions.playlistEnd) &&
+              probeOptions.playlistEnd >= playlistStart
+                ? probeOptions.playlistEnd
+                : playlistStart + 49;
             const args = [
               "--dump-single-json",
               "--flat-playlist",
+              "--playlist-start",
+              String(playlistStart),
               "--playlist-end",
-              "50",
+              String(playlistEnd),
               "--no-warnings",
               "--ignore-config",
-              "--js-runtimes",
-              nodeRuntime.nodePath ? `node:${nodeRuntime.nodePath}` : prefs.base.general.jsRuntimes,
-              ...(prefs.base.videoSelection.noPlaylist && !isPlaylistUrl(normalized)
+              ...(prefs.base.general.noJsRuntimes
+                ? ["--no-js-runtimes"]
+                : [
+                    "--js-runtimes",
+                    nodeRuntime.nodePath
+                      ? `node:${nodeRuntime.nodePath}`
+                      : prefs.base.general.jsRuntimes,
+                  ]),
+              ...(prefs.base.videoSelection.noPlaylist &&
+              !prefs.base.videoSelection.yesPlaylist &&
+              !isPlaylistUrl(normalized)
                 ? ["--no-playlist"]
                 : []),
-              ...(prefs.base.network?.proxy ? ["--proxy", prefs.base.network.proxy] : []),
-              ...(prefs.base.filesystem.cookies && existsSync(prefs.base.filesystem.cookies)
+              ...buildNetworkArgs(prefs.base),
+              ...(prefs.base.filesystem.cookies &&
+              !prefs.base.filesystem.noCookies &&
+              existsSync(prefs.base.filesystem.cookies)
                 ? ["--cookies", prefs.base.filesystem.cookies]
+                : []),
+              ...(prefs.base.filesystem.cookiesFromBrowser &&
+              !prefs.base.filesystem.noCookiesFromBrowser
+                ? ["--cookies-from-browser", prefs.base.filesystem.cookiesFromBrowser]
+                : []),
+              ...(prefs.base.extractor?.playerClient &&
+              prefs.base.extractor.playerClient !== "default"
+                ? ["--extractor-args", `youtube:player_client=${prefs.base.extractor.playerClient}`]
+                : []),
+              ...(prefs.base.general.remoteComponents && !prefs.base.general.noRemoteComponents
+                ? ["--remote-components", prefs.base.general.remoteComponents]
                 : []),
               normalized,
             ];
@@ -1481,7 +1534,7 @@ export class DownloadManager extends Context.Service<
               try: () => JSON.parse(result.stdout) as RawYtDlpProbeJson,
               catch: () => new Error("Could not parse link preview metadata"),
             });
-            return parseMediaProbeResult(normalized, parsed);
+            return parseMediaProbeResult(normalized, parsed, { playlistStart, playlistEnd });
           }).pipe(Effect.mapError((err) => (err instanceof Error ? err : new Error(String(err)))));
 
         const startDownload = Effect.fn("DownloadManager.startDownload")(function* (
@@ -1521,6 +1574,16 @@ export class DownloadManager extends Context.Service<
           }
           const prefs = overrideResult.prefs;
           const clipLabel = overrideResult.clipLabel;
+          const playlistItems = startOptions?.playlistItems?.trim() || undefined;
+          if (playlistItems && !isValidPlaylistItemsRange(playlistItems)) {
+            yield* events.publish({
+              _tag: "DownloadError",
+              id,
+              name: "Invalid download options",
+              msg: "Enter playlist positions or ranges such as 1-5, 8, 12-.",
+            });
+            return id;
+          }
           const hasProxy = Boolean(prefs.base.network?.proxy?.trim());
 
           if (!hasProxy && !(yield* checkOnline(normalizedUrl))) {
@@ -1591,7 +1654,6 @@ export class DownloadManager extends Context.Service<
               };
             }
           }
-          const playlistItems = startOptions?.playlistItems?.trim() || undefined;
           const started = yield* operationGate.withPermit(
             Effect.gen(function* () {
               if (binaryUpdateInProgress !== null) return false;
@@ -1613,6 +1675,7 @@ export class DownloadManager extends Context.Service<
                   playlistItems,
                   staging,
                   clipLabel,
+                  Boolean(startOptions?.overrides?.exactFormat?.trim()),
                 ),
               );
               return true;
@@ -1652,6 +1715,22 @@ export class DownloadManager extends Context.Service<
           yield* Effect.promise(() => cleanupStaleStagingRoots(candidateRoots, activeDirs));
           yield* Effect.promise(() => persistStagingRoots());
         });
+
+        const resetDownloadArchive = operationGate.withPermit(
+          Effect.gen(function* () {
+            if (!downloadArchivePath)
+              return yield* Effect.fail(new Error("Download archive unavailable"));
+            if ((yield* activeCount) > 0) {
+              return yield* Effect.fail(
+                new Error("Finish or cancel downloads before clearing the archive."),
+              );
+            }
+            yield* Effect.tryPromise({
+              try: () => rm(downloadArchivePath, { force: true }),
+              catch: () => new Error("Could not clear the download archive."),
+            });
+          }),
+        );
 
         const beginBinaryUpdate = (binary: "yt-dlp" | "ffmpeg") =>
           operationGate.withPermit(
@@ -1770,6 +1849,7 @@ export class DownloadManager extends Context.Service<
                     pausedJob.playlistItems,
                     pausedJob.staging,
                     pausedJob.clipLabel,
+                    pausedJob.hasExactFormat,
                   ),
                 );
                 yield* events.publish({ _tag: "DownloadResumed", id });
@@ -1789,6 +1869,7 @@ export class DownloadManager extends Context.Service<
         return DownloadManager.of({
           startDownload,
           probeUrl,
+          resetDownloadArchive,
           cancelDownload,
           pauseDownload,
           resumeDownload,
@@ -1812,6 +1893,7 @@ export class DownloadManager extends Context.Service<
       const { app } = await import("electron");
       return DownloadManager.makeLayer({
         stagingRegistryPath: join(app.getPath("userData"), "staging-roots.json"),
+        downloadArchivePath: join(app.getPath("userData"), "download-archive.txt"),
       });
     }),
   );
