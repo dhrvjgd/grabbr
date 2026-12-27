@@ -13,7 +13,7 @@ export const REQUEST_NAMES = [
   "showItemInFolder",
   "openExternalUrl",
   "getPreferences",
-  "setPreference",
+  "setPreferences",
   "clearPreferences",
   "resetDownloadArchive",
   "previewCommand",

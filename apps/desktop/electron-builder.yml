@@ -29,6 +29,7 @@ mac:
   notarize: false
 linux:
   executableName: grabbr
+  syncDesktopName: true
   target:
     - AppImage
     - deb

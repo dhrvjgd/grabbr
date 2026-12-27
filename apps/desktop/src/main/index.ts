@@ -82,6 +82,8 @@ const forwardDownloadEvent = (event: DownloadEvent): void => {
       sendEvent("downloadInit", { id: event.id, url: event.url, source: event.source });
       break;
     case "DownloadStart":
+      activeProgressById.set(event.id, -1);
+      syncTaskbarProgress();
       sendEvent("downloadStart", {
         id: event.id,
         name: event.name,
@@ -147,6 +149,7 @@ const forwardDownloadEvent = (event: DownloadEvent): void => {
         name: event.name,
         filePath: event.filePath,
         url: event.url,
+        playlistItem: event.playlistItem,
       });
       break;
     case "DownloadError":

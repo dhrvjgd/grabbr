@@ -191,18 +191,35 @@ const parseBeforeDlLine = (
   };
 };
 
-const parseAfterMoveLine = (payload: string): string => {
+type MovedFile = {
+  readonly path: string;
+  readonly playlistIndex?: number;
+  readonly duration?: number;
+};
+
+const parseAfterMoveLine = (payload: string): MovedFile | undefined => {
   const trimmed = payload.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith('"')) {
+  if (!trimmed) return;
+  if (trimmed.startsWith("{") || trimmed.startsWith('"')) {
     try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === "string") return parsed;
+      const parsed = JSON.parse(trimmed) as string | MovedFile;
+      if (typeof parsed === "string") return { path: parsed };
+      if (typeof parsed.path !== "string") return;
+      const { path, playlistIndex, duration } = parsed;
+      return {
+        path,
+        // This index selects a source entry. The running counter can differ for a reversed range.
+        playlistIndex:
+          playlistIndex && Number.isSafeInteger(playlistIndex) && playlistIndex > 0
+            ? playlistIndex
+            : undefined,
+        duration: parseOptionalNumber(duration),
+      };
     } catch {
-      // Fall back to raw path string.
+      if (trimmed.startsWith("{")) return;
     }
   }
-  return trimmed;
+  return { path: trimmed };
 };
 
 const STAGE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
@@ -682,7 +699,7 @@ export class DownloadManager extends Context.Service<
           });
           const source = sourceForUrl(url);
           const nameRef = yield* Ref.make("");
-          const movedFiles = new Set<string>();
+          const movedFiles = new Map<string, MovedFile>();
           const firstErrorRef = yield* Ref.make("");
           const errorBufferRef = yield* Ref.make("");
           const lastStderrRef = yield* Ref.make("");
@@ -794,7 +811,7 @@ export class DownloadManager extends Context.Service<
                 }
                 const totalBytesEstimate = parseOptionalNumber(totalRaw);
 
-                const now = Date.now();
+                const now = performance.now();
                 const rawCompleted =
                   totalBytesEstimate !== undefined && downloadedBytes >= totalBytesEstimate;
                 if (downloadedBytes < lastStreamBytes && lastStreamCompleted) {
@@ -809,10 +826,12 @@ export class DownloadManager extends Context.Service<
                   totalBytesEstimate !== undefined
                     ? streamBaseBytes + totalBytesEstimate
                     : undefined;
-                const completedStream = rawCompleted;
+                // Fast links can cross the byte threshold hundreds of times per second.
+                // Limit intermediate UI updates to 10 Hz, preserving the first and final values.
+                const elapsed = now - lastPublishedAt;
                 const advanced = aggregatedBytes - lastPublishedBytes >= 262_144;
-                const aged = now - lastPublishedAt >= 500;
-                if (!completedStream && !advanced && !aged) return;
+                if (!rawCompleted && lastPublishedBytes >= 0 && elapsed < (advanced ? 100 : 500))
+                  return;
                 lastPublishedBytes = aggregatedBytes;
                 lastPublishedAt = now;
 
@@ -834,8 +853,15 @@ export class DownloadManager extends Context.Service<
                 });
               });
 
-            const handleStageLine = (line: string) =>
+            // Depending on the yt-dlp version and flags, status lines can use either stream.
+            const handleStatusLine = (line: string) =>
               Effect.gen(function* () {
+                const dest = DESTINATION_PATH_RE.exec(line)?.[1];
+                if (dest) partialPaths.add(resolve(dest.trim()));
+                const existing = ALREADY_DOWNLOADED_RE.exec(line)?.[1];
+                if (existing) alreadyDownloadedPaths.add(resolve(existing.trim()));
+                else if (isDestinationWriteLine(line)) wroteDestination = true;
+
                 const rawStage = parseDownloadStage(line);
                 if (rawStage) {
                   const stage =
@@ -846,16 +872,14 @@ export class DownloadManager extends Context.Service<
                   yield* Ref.set(stageActiveRef, true);
                   yield* Ref.set(currentStageRef, stage);
                   yield* events.publish({ _tag: "DownloadStage", id, stage });
-                  return;
+                  return true;
                 }
-                if (
-                  line.startsWith("[download] Destination:") &&
-                  (yield* Ref.get(stageActiveRef))
-                ) {
+                if (dest && (yield* Ref.get(stageActiveRef))) {
                   yield* Ref.set(stageActiveRef, false);
                   yield* Ref.set(currentStageRef, "");
                   yield* events.publish({ _tag: "DownloadStage", id, stage: "" });
                 }
+                return line.startsWith("[download]");
               });
 
             const consumeStdout = handle.stdout.pipe(
@@ -872,9 +896,9 @@ export class DownloadManager extends Context.Service<
                       yield* Ref.set(playlistCountRef, meta.playlistCount);
                     }
                     if (meta.playlistIndex !== undefined) {
+                      const previousIndex = yield* Ref.get(playlistIndexRef);
                       yield* Ref.set(playlistIndexRef, meta.playlistIndex);
-                      // Reset per-stream download counter on subsequent playlist entries.
-                      if (meta.playlistIndex > 1) {
+                      if (previousIndex !== undefined && previousIndex !== meta.playlistIndex) {
                         streamBaseBytes = 0;
                         lastStreamBytes = 0;
                         lastStreamCompleted = false;
@@ -916,22 +940,12 @@ export class DownloadManager extends Context.Service<
                       });
                     }
                   } else if (line.startsWith("after_move:")) {
-                    const movedPath = parseAfterMoveLine(line.slice("after_move:".length));
-                    if (movedPath) movedFiles.add(movedPath);
+                    const file = parseAfterMoveLine(line.slice("after_move:".length));
+                    if (file?.path) movedFiles.set(file.path, file);
                   } else if (line.startsWith("progress:")) {
                     yield* publishProgress(line);
                   } else {
-                    const destMatch = DESTINATION_PATH_RE.exec(line);
-                    if (destMatch?.[1]) {
-                      partialPaths.add(resolve(destMatch[1].trim()));
-                    }
-                    const alreadyMatch = ALREADY_DOWNLOADED_RE.exec(line);
-                    if (alreadyMatch?.[1]) {
-                      alreadyDownloadedPaths.add(resolve(alreadyMatch[1].trim()));
-                    } else if (isDestinationWriteLine(line)) {
-                      wroteDestination = true;
-                    }
-                    yield* handleStageLine(line);
+                    yield* handleStatusLine(line);
                   }
                 }),
               ),
@@ -945,32 +959,7 @@ export class DownloadManager extends Context.Service<
               Stream.runForEach((line) =>
                 Effect.gen(function* () {
                   if (observePlaylistMessage(line)) return;
-                  if (line.startsWith("[download]")) {
-                    const destMatch = DESTINATION_PATH_RE.exec(line);
-                    if (destMatch?.[1]) {
-                      partialPaths.add(resolve(destMatch[1].trim()));
-                    }
-                    const alreadyMatch = ALREADY_DOWNLOADED_RE.exec(line);
-                    if (alreadyMatch?.[1]) {
-                      alreadyDownloadedPaths.add(resolve(alreadyMatch[1].trim()));
-                    } else if (isDestinationWriteLine(line)) {
-                      wroteDestination = true;
-                    }
-                    yield* Effect.logDebug(`yt-dlp progress [${id}]: ${line}`);
-                    return;
-                  }
-                  const rawStage = parseDownloadStage(line);
-                  if (rawStage) {
-                    const stage =
-                      reencodeLabel &&
-                      (rawStage === "Merging streams" || rawStage === "Converting video")
-                        ? reencodeLabel
-                        : rawStage;
-                    yield* Ref.set(stageActiveRef, true);
-                    yield* Ref.set(currentStageRef, stage);
-                    yield* events.publish({ _tag: "DownloadStage", id, stage });
-                    return;
-                  }
+                  if (yield* handleStatusLine(line)) return;
                   yield* Effect.logError(`yt-dlp stderr [${id}]: ${line}`);
                   if (line.startsWith("ERROR:")) {
                     const existingFirst = yield* Ref.get(firstErrorRef);
@@ -1025,7 +1014,7 @@ export class DownloadManager extends Context.Service<
             }
 
             const name = yield* Ref.get(nameRef);
-            const filePaths = [...movedFiles];
+            const filePaths = [...movedFiles.keys()];
             const filePath = filePaths[0] ?? "";
             const playlistCount = yield* Ref.get(playlistCountRef);
 
@@ -1062,6 +1051,7 @@ export class DownloadManager extends Context.Service<
                   name,
                   filePath,
                   url,
+                  playlistItem: movedFiles.get(filePath)?.playlistIndex,
                 });
                 return;
               }
@@ -1074,6 +1064,7 @@ export class DownloadManager extends Context.Service<
               const targetExt = `.${targetContainer}`;
               const keepOriginal = postProcessing.keepVideo && !postProcessing.noKeepVideo;
               let finalFilePath = filePath;
+              let conflicts = 0;
               // A playlist can contain both new downloads and previously saved files.
               // Never modify or remove a file yt-dlp explicitly skipped.
               const toConvert =
@@ -1115,17 +1106,26 @@ export class DownloadManager extends Context.Service<
                       ? currentPath
                       : join(dirname(currentPath), `${basename(currentPath, ext)}${targetExt}`);
                   const replace = overwrite || currentPath === targetPath;
+                  const file = movedFiles.get(currentPath);
                   const reportConflict = events.publish({
                     _tag: "DownloadExists",
                     id,
                     name,
                     filePath: targetPath,
                     url,
+                    playlistItem: file?.playlistIndex,
                   });
+                  // A Replace or Keep Both prompt controls one path. For a batch, preserve
+                  // both versions and finish the remaining entries without replaying the list.
                   if (!replace && existsSync(targetPath)) {
-                    yield* reportConflict;
-                    return;
+                    if (filePaths.length === 1) {
+                      yield* reportConflict;
+                      return;
+                    }
+                    conflicts++;
+                    continue;
                   }
+                  yield* Ref.set(durationRef, file?.duration);
                   const probeRes = yield* Effect.scoped(
                     Effect.gen(function* () {
                       const pHandle = yield* spawner.spawn(
@@ -1302,6 +1302,10 @@ export class DownloadManager extends Context.Service<
                   }).pipe(Effect.uninterruptible, Effect.result);
                   if (move._tag === "Failure") {
                     if (!replace && move.failure.code === "EEXIST") {
+                      if (filePaths.length > 1) {
+                        conflicts++;
+                        continue;
+                      }
                       yield* reportConflict;
                     } else {
                       yield* events.publish({
@@ -1321,9 +1325,11 @@ export class DownloadManager extends Context.Service<
               yield* events.publish({
                 _tag: "DownloadComplete",
                 id,
-                name,
+                name: conflicts
+                  ? `${name} · ${conflicts} existing file${conflicts === 1 ? "" : "s"} kept`
+                  : name,
                 filePath: finalFilePath,
-                playlistCount: filePaths.length > 1 ? filePaths.length : playlistCount,
+                playlistCount: filePaths.length > 1 || playlistCount ? filePaths.length : undefined,
               });
             } else {
               const stderrLine = yield* Ref.get(lastStderrRef);

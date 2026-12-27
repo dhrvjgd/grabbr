@@ -113,7 +113,7 @@
 
   const playlistLabel = (item: DownloadItem): string =>
     item.playlistCount && item.playlistCount > 1
-      ? item.playlistIndex
+      ? item.status !== "done" && item.playlistIndex
         ? `Item ${item.playlistIndex}/${item.playlistCount}`
         : `${item.playlistCount} items`
       : "";
@@ -204,7 +204,7 @@
         ...(mode === "replace" ? { overwrite: true } : {}),
         ...(mode === "copy" && item.filePath ? { saveAsPath: item.filePath } : {}),
         ...(item.playlistItems ? { playlistItems: item.playlistItems } : {}),
-        ...(item.overrides ? { overrides: item.overrides } : {}),
+        ...(item.overrides ? { overrides: $state.snapshot(item.overrides) } : {}),
       });
       downloads.applyRetry(item, newId, {
         mediaType,

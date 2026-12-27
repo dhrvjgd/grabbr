@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 const mocks = vi.hoisted(() => ({
   selectFolder: vi.fn(),
-  setPreference: vi.fn(),
+  setPreferences: vi.fn(),
   getPreferences: vi.fn(),
 }));
 
@@ -10,7 +10,7 @@ vi.mock("#lib/rpc", () => ({
   rpc: {
     request: {
       selectFolder: mocks.selectFolder,
-      setPreference: mocks.setPreference,
+      setPreferences: mocks.setPreferences,
       getPreferences: mocks.getPreferences,
       startDownload: vi.fn(async () => "mock-id"),
     },
@@ -57,7 +57,7 @@ beforeEach(() => {
   downloads.items.splice(0, downloads.items.length);
   vi.clearAllMocks();
   mocks.selectFolder.mockResolvedValue("/tmp/dl");
-  mocks.setPreference.mockResolvedValue(undefined);
+  mocks.setPreferences.mockResolvedValue(undefined);
   preferences.data = clonePrefs();
 });
 
@@ -132,6 +132,58 @@ describe("summaryForPreferences", () => {
 });
 
 describe("downloads state", () => {
+  it("resets stale counters, estimates and stage when moving between playlist entries", () => {
+    downloads.add(
+      makeItem({
+        downloadedBytes: 1000,
+        totalBytes: 1000,
+        playlistIndex: 1,
+        playlistCount: 6,
+        duration: 32,
+      }),
+    );
+    downloads.applyStage({ id: "id-1", stage: "Merging streams", percent: 90 });
+    downloads.applyStart({ id: "id-1", name: "Track", playlistIndex: 2, playlistCount: 6 });
+    const item = downloads.items[0]!;
+    expect(item.downloadedBytes).toBe(0);
+    expect(item.totalBytes).toBeUndefined();
+    expect(item.duration).toBeUndefined();
+    expect(item.stagePercent).toBeUndefined();
+    expect(item.stageSince).toBeUndefined();
+
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 1000, totalBytesEstimate: 1000 });
+    downloads.applyProgress({
+      id: "id-1",
+      playlistIndex: 5,
+      downloadedBytes: 700,
+      totalBytesEstimate: 1000,
+    });
+    expect(item.downloadedBytes).toBe(700);
+    downloads.applyComplete({
+      id: "id-1",
+      name: "Track",
+      filePath: "/tmp/t.mp3",
+      playlistCount: 3,
+    });
+    expect(item.playlistIndex).toBeUndefined();
+    expect(item.playlistCount).toBe(3);
+  });
+
+  it("limits a conflict retry to its source entry even when the start response arrives late", () => {
+    const item = makeItem({ playlistItems: "2,4,6" });
+    downloads.applyExists({
+      id: item.id,
+      url: item.url,
+      name: "Track",
+      filePath: "/tmp/t.mp3",
+      playlistItem: 6,
+    });
+    downloads.add(item);
+    expect(downloads.pendingReplaceItem?.playlistItems).toBe("6");
+    downloads.applyRetry(downloads.items[0]!, "retry-6", { mediaType: "audio", summary: "MP3" });
+    expect(downloads.items[0]?.playlistItems).toBe("6");
+  });
+
   it("clamps progress and resets on stream restart", () => {
     downloads.add(makeItem({ downloadedBytes: 900, totalBytes: 1000 }));
 
@@ -365,6 +417,24 @@ describe("session persistence", () => {
     vi.unstubAllGlobals();
   });
 
+  it("ignores broken and duplicate history rows without losing valid downloads", () => {
+    storage.set(
+      "grabbr-downloads-v1",
+      JSON.stringify([
+        null,
+        { id: "missing", url: "https://example.org" },
+        makeItem({ id: "broken", title: 42 as never }),
+        makeItem({ id: "a", status: "done" }),
+        makeItem({ id: "a", status: "waiting" }),
+        makeItem({ id: "b", status: "failed" }),
+      ]),
+    );
+    expect(loadPersistedDownloads().map(({ id, status }) => [id, status])).toEqual([
+      ["a", "done"],
+      ["b", "failed"],
+    ]);
+  });
+
   it("restores mid-flight downloads as failed with a resume hint", () => {
     downloads.add(makeItem({ id: "live", status: "downloading", downloadedBytes: 1234 }));
     downloads.add(makeItem({ id: "done", status: "done", filePath: "/tmp/f.mp3" }));
@@ -462,6 +532,26 @@ describe("session persistence", () => {
 });
 
 describe("ensureOutputDirectory", () => {
+  it("does not start in a previous folder if saving the new one fails", async () => {
+    preferences.data = withByPath(clonePrefs(), "base.filesystem.output", "/old");
+    mocks.setPreferences.mockRejectedValueOnce(new Error("disk full"));
+    expect(await ensureOutputDirectory(true)).toBe(false);
+    expect(preferences.data.base.filesystem.output).toBe("/old");
+  });
+
+  it("saves linked settings in one request and rolls them back together", async () => {
+    mocks.setPreferences.mockRejectedValueOnce(new Error("disk full"));
+    const updates = [
+      { key: "base.filesystem.output", value: "/new" },
+      { key: "downloadMode", value: DownloadModeEnum.SELECT },
+    ] as const;
+    expect(await preferences.updateMany(updates)).toBe(false);
+    expect(mocks.setPreferences).toHaveBeenCalledTimes(1);
+    expect(mocks.setPreferences).toHaveBeenCalledWith(updates);
+    expect(preferences.data.base.filesystem.output).toBe("");
+    expect(preferences.data.downloadMode).toBe(DownloadModeEnum.ASK);
+  });
+
   it("prompts for a folder in SELECT mode when none is set", async () => {
     preferences.data = clonePrefs();
     preferences.data = withByPath(preferences.data, "downloadMode", DownloadModeEnum.SELECT);

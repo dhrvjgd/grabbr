@@ -196,8 +196,8 @@
     try {
       const selectedFilePath = await rpc.request.selectFile({ extensions: ["txt"] });
       if (selectedFilePath) {
-        await preferences.update("base.filesystem.cookies", selectedFilePath);
-        toast.success("Cookies File Selected");
+        const saved = await preferences.update("base.filesystem.cookies", selectedFilePath);
+        if (saved) toast.success("Cookies File Selected");
       }
     } catch {
       toast.error("Failed to select cookies file");

@@ -46,7 +46,7 @@ describe("yt-dlp argument builder", () => {
       "--print",
       'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
       "--print",
-      "after_move:after_move:%(filepath)j",
+      'after_move:after_move:{"path":%(filepath)j,"playlistIndex":%(playlist_index|null)j,"duration":%(duration|null)j}',
       "--ffmpeg-location",
       ffmpegPath,
       "--newline",

@@ -1246,7 +1246,7 @@ describe("YtDlpService and DownloadManager", () => {
     expect(probedUrl).toBe("https://www.instagram.com/");
   });
 
-  test("DownloadManager aggregates progress across audio and video streams", async () => {
+  test("DownloadManager coalesces rapid progress but preserves stream boundaries and final totals", async () => {
     const layer = makeTestDeps(() =>
       Effect.succeed(
         ChildProcessSpawner.makeHandle({
@@ -1263,8 +1263,10 @@ describe("YtDlpService and DownloadManager", () => {
             encode(
               [
                 "before_dl:Agg Test|NA|NA|NA",
-                "progress:50|100|1000|1",
-                "progress:100|100|1000|0",
+                "progress:500000|2000000|10000000|1",
+                "progress:1000000|2000000|10000000|1",
+                "progress:1500000|2000000|10000000|1",
+                "progress:2000000|2000000|10000000|0",
                 "progress:25|50|2000|1",
                 "progress:50|50|2000|0",
                 "",
@@ -1288,7 +1290,7 @@ describe("YtDlpService and DownloadManager", () => {
         const collected: DownloadEvent[] = [];
         yield* prefs.set("base.filesystem.output", "/tmp/downloads");
         const collector = yield* bus.subscribe.pipe(
-          Stream.take(7),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete" || e._tag === "DownloadError"),
           Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
           Effect.forkChild,
         );
@@ -1296,7 +1298,7 @@ describe("YtDlpService and DownloadManager", () => {
         yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
         yield* Fiber.join(collector);
         return collected;
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.provide(layer), Effect.timeout("3 seconds")),
     );
 
     const progress = events
@@ -1306,10 +1308,10 @@ describe("YtDlpService and DownloadManager", () => {
         e._tag === "DownloadProgress" ? e.totalBytesEstimate : undefined,
       ]);
     expect(progress).toEqual([
-      [50, 100],
-      [100, 100],
-      [125, 150],
-      [150, 150],
+      [500000, 2000000],
+      [2000000, 2000000],
+      [2000025, 2000050],
+      [2000050, 2000050],
     ]);
   });
 

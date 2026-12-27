@@ -31,6 +31,8 @@ describe("video container conversion", () => {
       useMkv?: boolean;
       keep?: boolean;
       existing?: string;
+      playlistItem?: number;
+      nextFile?: string;
       badProbe?: boolean;
       collision?: boolean;
       overwrite?: boolean;
@@ -45,7 +47,14 @@ describe("video container conversion", () => {
         if (options.existing) {
           stdout += `[download] ${options.existing} has already been downloaded\nafter_move:${options.existing}\n`;
         }
-        stdout += `[download] Destination: ${source}\nafter_move:${source}\n`;
+        stdout += `[download] Destination: ${source}\n`;
+        if (options.playlistItem) {
+          stdout += `before_dl:{"title":"Track","playlistIndex":1,"playlistCount":3}\n`;
+          stdout += `after_move:${JSON.stringify({ path: source, playlistIndex: options.playlistItem })}\n`;
+        } else {
+          stdout += `after_move:${source}\n`;
+        }
+        if (options.nextFile) stdout += `after_move:${options.nextFile}\n`;
       } else if (cmd.command === "ffprobe") {
         stdout = options.badProbe
           ? "{}"
@@ -196,6 +205,25 @@ describe("video container conversion", () => {
     expect(await Bun.file(target).text()).toBe("concurrent download");
     expect(await Bun.file(source).text()).toBe("original");
     expect(event._tag).toBe("DownloadExists");
+  });
+
+  test("uses the original playlist index for a conflict after a filtered download", async () => {
+    writeFileSync(target, "existing");
+    const { event } = await run({ playlistItem: 6 });
+    expect(event).toMatchObject({ _tag: "DownloadExists", filePath: target, playlistItem: 6 });
+    expect(await Bun.file(target).text()).toBe("existing");
+  });
+
+  test("a conflict in a playlist keeps both files and continues converting later entries", async () => {
+    const nextFile = join(dir, "second.mkv");
+    writeFileSync(target, "existing");
+    writeFileSync(nextFile, "second");
+    const { event, conversions } = await run({ nextFile });
+    expect(event).toMatchObject({ _tag: "DownloadComplete", playlistCount: 2 });
+    expect(conversions).toHaveLength(1);
+    expect(await Bun.file(target).text()).toBe("existing");
+    expect(await Bun.file(source).text()).toBe("original");
+    expect(await Bun.file(join(dir, "second.mp4")).text()).toBe("converted");
   });
 
   test("an explicit overwrite publishes the final path and removes the intermediate", async () => {

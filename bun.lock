@@ -98,7 +98,7 @@
     "@fontsource-variable/geist": "^6.0.1",
     "@fontsource-variable/geist-mono": "^6.0.1",
     "@fontsource-variable/inter": "^6.0.1",
-    "@hugeicons/core-free-icons": "^4.5.1",
+    "@hugeicons/core-free-icons": "^4.5.2",
     "@hugeicons/svelte": "^1.1.6",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tailwindcss/vite": "^4.3.5",
@@ -207,7 +207,7 @@
 
     "@grabbr/web": ["@grabbr/web@workspace:apps/web"],
 
-    "@hugeicons/core-free-icons": ["@hugeicons/core-free-icons@4.5.1", "", {}, "sha512-tufgZAhqSRbGedE6mFWB1lCWwsYa+qnKty6k78H8wJ/fNaAlY64YqP5i8eT9Mnm1I/JJGNRg93ILRmgsgKEMYA=="],
+    "@hugeicons/core-free-icons": ["@hugeicons/core-free-icons@4.5.2", "", {}, "sha512-0c7HkO43UsyVca3NNXELOdH0NA0RMe8Wflvp/RZYImwXOHbtk3+CQK0jkOAsjnicxI91fzaYDf1I7CxJxrKfLg=="],
 
     "@hugeicons/svelte": ["@hugeicons/svelte@1.1.6", "", { "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-SQ7fS+0Ty5ifR9uNdfxaNkRcy2wVBcNPR896OXAf2leiWp9QQuSi6gyVbwC2EvrjWL2TZ1T4ojXAjOUmNNqOpQ=="],
 

@@ -18,7 +18,8 @@ Desktop media downloader built on Electron, `yt-dlp`, and `FFmpeg`.
 - Stream sorting handles video codec (`AV1`, `VP9.2`, `VP9`, `H265`, `H264`), audio codec (`Opus`, `AAC`, `FLAC`, `MP3`), dynamic range (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`), max FPS, smaller file size, and custom priority order.
 - Re-encoding in Video settings shows live conversion progress. Choose an encoder (`CPU`, `NVIDIA`, `AMD`, `Intel`, `Apple` VideoToolbox, or `VAAPI`), video codec (including `AV1` where supported), audio codec, and quality tier. `Keep HDR` preserves HDR when present; turning it off tone-maps HDR to SDR using `zscale` while leaving SDR video unchanged.
 - **Advanced** includes player clients, network settings, request delays, speed limits, parallel fragments, retries, external downloaders, browser profiles and session-only `cookies.txt` files. Command preview is available in development builds.
-- Duplicate output files follow `Skip`, `Keep Both`, or `Replace`. Restarting the app restores the queue and marks interrupted downloads as failed so Retry resumes from `.part` files.
+- For a single file, choose `Skip`, `Keep Both`, or `Replace` when the destination exists. If a playlist conversion would overwrite a file, Grabbr keeps the existing file and the downloaded source, then continues with the remaining entries.
+- Restarting the app restores the queue and marks interrupted downloads as failed so Retry resumes from `.part` files.
 - Grabbr checks connectivity before starting downloads and shows online/offline notifications without hard-blocking local or proxy-routed URLs.
 - Common `yt-dlp` errors include plain-language explanations and suggested fixes.
 - General settings cover light, dark, and system themes, ask-each-time or fixed output folders, download history limits, and preference reset with confirmation.
@@ -77,7 +78,7 @@ bun run dev
 | `bun fmt`             | Format workspace files                               |
 | `bun run clean`       | Remove build outputs, `bun.lock`, and `node_modules` |
 
-Packaging commands live in `apps/desktop/package.json`: `build:unpack`, `build:linux`, `build:mac`, and `build:win`.
+Run `build:unpack`, `build:linux`, `build:mac`, or `build:win` from `apps/desktop` to package the app. On Arch Linux, the Debian packaging tool needs `libcrypt.so.1` from `libxcrypt-compat`.
 
 ## Releases
 

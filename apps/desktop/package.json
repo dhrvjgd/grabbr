@@ -60,5 +60,6 @@
     "tw-animate-css": "catalog:",
     "typescript": "catalog:typescript6",
     "vite": "catalog:"
-  }
+  },
+  "desktopName": "grabbr.desktop"
 }

@@ -101,13 +101,13 @@
     try {
       const selectedPath = await rpc.request.selectFolder();
       if (selectedPath) {
-        await preferences.updateMany([
+        const saved = await preferences.updateMany([
           { key: "base.filesystem.output", value: selectedPath },
           ...(downloadMode !== DownloadModeEnum.SELECT
             ? [{ key: "downloadMode" as const, value: DownloadModeEnum.SELECT }]
             : []),
         ]);
-        toast.success("Download Location Selected");
+        if (saved) toast.success("Download Location Selected");
       }
     } catch {
       toast.error("Failed to select download location");
@@ -127,8 +127,7 @@
       clearTimeout(resetTimer);
       clearTimeout(confirmResetTimer);
       confirmReset = false;
-      await rpc.request.clearPreferences();
-      await preferences.reload();
+      if (!(await preferences.reset())) return;
       downloads.trimHistory(preferences.data.downloadHistoryLimit);
       prefReset = true;
       resetTimer = setTimeout(() => {
@@ -150,7 +149,7 @@
     if (!raw) return;
     const limit = Number(raw);
     if (limit === historyLimit) return;
-    if (limit === 0 && historyLimit > 0 && downloads.hasCompleted) {
+    if (limit === 0 && historyLimit > 0 && (downloads.hasCompleted || downloads.hasFailed)) {
       confirmZeroLimit = true;
       return;
     }
@@ -250,7 +249,9 @@
     </div>
     {#if confirmZeroLimit}
       <div class="flex items-center gap-2">
-        <span class="text-muted-foreground text-xs">Clear all completed history?</span>
+        <span class="text-muted-foreground text-xs"
+          >Clear completed and failed downloads from history?</span
+        >
         <Button size="sm" variant="destructive" onclick={() => void applyHistoryLimit(0)}>
           Confirm
         </Button>

@@ -16,7 +16,7 @@ import {
   isVideoCodecCompatibleWithContainer,
   validateContainerCodecPair,
 } from "@grabbr/shared/ffmpeg";
-import { type Preferences, withByPath } from "@grabbr/shared/preferences";
+import { type PreferenceKey, type Preferences, withByPaths } from "@grabbr/shared/preferences";
 import { isPlaylistUrl } from "@grabbr/shared/url";
 import {
   applyAudioLanguageToFormat,
@@ -139,84 +139,77 @@ export const applyDownloadOverrides = (
   overrides?: DownloadOverrides,
 ): { readonly prefs: Preferences; readonly clipLabel?: string; readonly error?: string } => {
   if (!overrides) return { prefs: preferences };
-  let next: Preferences = withByPath(preferences, "type", overrides.type ?? preferences.type);
+  const updates: Array<{ key: PreferenceKey; value: unknown }> = [];
+  const set = (key: PreferenceKey, value: unknown) => updates.push({ key, value });
+  if (overrides.type) set("type", overrides.type);
   let clipLabel: string | undefined;
 
   if (overrides.videoFormat !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.format",
-      normalizeVideoFormatSelector(overrides.videoFormat),
-    );
+    set("video.custom.videoFormat.format", normalizeVideoFormatSelector(overrides.videoFormat));
   }
   if (overrides.mergeOutputFormat !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.mergeOutputFormat",
-      overrides.mergeOutputFormat,
-    );
+    set("video.custom.videoFormat.mergeOutputFormat", overrides.mergeOutputFormat);
   }
   if (overrides.audioFormat !== undefined) {
-    next = withByPath(next, "audio.custom.postProcessing.audioFormat", overrides.audioFormat);
+    set("audio.custom.postProcessing.audioFormat", overrides.audioFormat);
   }
   if (overrides.audioQuality !== undefined) {
-    next = withByPath(next, "audio.custom.postProcessing.audioQuality", overrides.audioQuality);
+    set("audio.custom.postProcessing.audioQuality", overrides.audioQuality);
   }
   if (overrides.audioLang !== undefined) {
     if (overrides.audioLang === null || overrides.audioLang.trim() === "") {
-      next = withByPath(next, "video.custom.videoFormat.audioLang", undefined);
-      next = withByPath(next, "audio.custom.audioLang", undefined);
+      set("video.custom.videoFormat.audioLang", undefined);
+      set("audio.custom.audioLang", undefined);
     } else {
       const normalized = normalizeAudioLanguage(overrides.audioLang);
       if (!normalized) {
-        return { prefs: next, error: "Invalid audio language code." };
+        return { prefs: preferences, error: "Invalid audio language code." };
       }
-      next = withByPath(next, "video.custom.videoFormat.audioLang", normalized);
-      next = withByPath(next, "audio.custom.audioLang", normalized);
+      set("video.custom.videoFormat.audioLang", normalized);
+      set("audio.custom.audioLang", normalized);
     }
   }
   if (overrides.subtitleMode !== undefined) {
     if (overrides.subtitleMode === "off") {
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", false);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", true);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", true);
-      next = withByPath(next, "video.custom.subtitle.writeAutoSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteAutoSubs", true);
+      set("video.custom.postProcessing.embedSubs", false);
+      set("video.custom.postProcessing.noEmbedSubs", true);
+      set("video.custom.subtitle.writeSubs", false);
+      set("video.custom.subtitle.noWriteSubs", true);
+      set("video.custom.subtitle.writeAutoSubs", false);
+      set("video.custom.subtitle.noWriteAutoSubs", true);
     } else if (overrides.subtitleMode === "embed") {
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", true);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", false);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", false);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", true);
+      set("video.custom.postProcessing.embedSubs", true);
+      set("video.custom.postProcessing.noEmbedSubs", false);
+      set("video.custom.subtitle.writeSubs", false);
+      set("video.custom.subtitle.noWriteSubs", true);
     } else {
       const embed = overrides.subtitleMode === "embed_save";
       const wantAuto =
-        overrides.writeAutoSubs ?? Boolean(next.video.custom.subtitle?.writeAutoSubs);
+        overrides.writeAutoSubs ?? Boolean(preferences.video.custom.subtitle?.writeAutoSubs);
       const wantManual = overrides.writeSubs === false && wantAuto ? false : true;
-      next = withByPath(next, "video.custom.postProcessing.embedSubs", embed);
-      next = withByPath(next, "video.custom.postProcessing.noEmbedSubs", !embed);
-      next = withByPath(next, "video.custom.subtitle.writeSubs", wantManual);
-      next = withByPath(next, "video.custom.subtitle.noWriteSubs", !wantManual);
+      set("video.custom.postProcessing.embedSubs", embed);
+      set("video.custom.postProcessing.noEmbedSubs", !embed);
+      set("video.custom.subtitle.writeSubs", wantManual);
+      set("video.custom.subtitle.noWriteSubs", !wantManual);
     }
   }
   if (overrides.writeAutoSubs !== undefined && overrides.subtitleMode !== "off") {
-    next = withByPath(next, "video.custom.subtitle.writeAutoSubs", overrides.writeAutoSubs);
-    next = withByPath(next, "video.custom.subtitle.noWriteAutoSubs", !overrides.writeAutoSubs);
+    set("video.custom.subtitle.writeAutoSubs", overrides.writeAutoSubs);
+    set("video.custom.subtitle.noWriteAutoSubs", !overrides.writeAutoSubs);
   }
   if (overrides.subLangs !== undefined) {
     if (overrides.subLangs === null || overrides.subLangs.trim() === "") {
-      next = withByPath(next, "video.custom.subtitle.subLangs", undefined);
+      set("video.custom.subtitle.subLangs", undefined);
     } else {
       const normalized = normalizeSubtitleLangs(overrides.subLangs);
       if (!normalized) {
-        return { prefs: next, error: "Invalid subtitle language list." };
+        return { prefs: preferences, error: "Invalid subtitle language list." };
       }
-      next = withByPath(next, "video.custom.subtitle.subLangs", normalized);
+      set("video.custom.subtitle.subLangs", normalized);
     }
   }
   if (overrides.convertSubs !== undefined) {
-    next = withByPath(
-      next,
+    set(
       "video.custom.postProcessing.convertSubs",
       overrides.convertSubs === null ? undefined : overrides.convertSubs,
     );
@@ -224,94 +217,62 @@ export const applyDownloadOverrides = (
   if (overrides.clipStart !== undefined || overrides.clipEnd !== undefined) {
     const section = buildDownloadSectionArg(overrides.clipStart, overrides.clipEnd);
     if (section.error) {
-      return { prefs: next, error: section.error };
+      return { prefs: preferences, error: section.error };
     }
-    next = withByPath(next, "base.download.downloadSections", section.section);
+    set("base.download.downloadSections", section.section);
     clipLabel = section.label;
   }
   if (overrides.forceKeyframesAtCuts !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.forceKeyframesAtCuts",
-      overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.noForceKeyframesAtCuts",
-      !overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.forceKeyframesAtCuts",
-      overrides.forceKeyframesAtCuts,
-    );
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.noForceKeyframesAtCuts",
-      !overrides.forceKeyframesAtCuts,
-    );
+    set("video.custom.postProcessing.forceKeyframesAtCuts", overrides.forceKeyframesAtCuts);
+    set("video.custom.postProcessing.noForceKeyframesAtCuts", !overrides.forceKeyframesAtCuts);
+    set("audio.custom.postProcessing.forceKeyframesAtCuts", overrides.forceKeyframesAtCuts);
+    set("audio.custom.postProcessing.noForceKeyframesAtCuts", !overrides.forceKeyframesAtCuts);
   }
   if (overrides.liveFromStart !== undefined) {
-    next = withByPath(next, "base.general.liveFromStart", overrides.liveFromStart);
-    next = withByPath(next, "base.general.noLiveFromStart", !overrides.liveFromStart);
+    set("base.general.liveFromStart", overrides.liveFromStart);
+    set("base.general.noLiveFromStart", !overrides.liveFromStart);
   }
   if (overrides.playlistFolder !== undefined) {
-    next = withByPath(next, "base.filesystem.playlistFolder", overrides.playlistFolder);
+    set("base.filesystem.playlistFolder", overrides.playlistFolder);
   }
   if (overrides.playlistReverse !== undefined) {
-    next = withByPath(next, "base.videoSelection.playlistReverse", overrides.playlistReverse);
+    set("base.videoSelection.playlistReverse", overrides.playlistReverse);
   }
   if (overrides.filenameTokens !== undefined) {
-    next = withByPath(next, "base.filesystem.filenameTokens", [...overrides.filenameTokens]);
+    set("base.filesystem.filenameTokens", [...overrides.filenameTokens]);
   }
   if (overrides.filenameSeparator !== undefined) {
-    next = withByPath(next, "base.filesystem.filenameSeparator", overrides.filenameSeparator);
+    set("base.filesystem.filenameSeparator", overrides.filenameSeparator);
   }
   if (overrides.embedChapters !== undefined) {
-    next = withByPath(next, "video.custom.postProcessing.embedChapters", overrides.embedChapters);
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.noEmbedChapters",
-      !overrides.embedChapters,
-    );
-    next = withByPath(next, "audio.custom.postProcessing.embedChapters", overrides.embedChapters);
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.noEmbedChapters",
-      !overrides.embedChapters,
-    );
+    set("video.custom.postProcessing.embedChapters", overrides.embedChapters);
+    set("video.custom.postProcessing.noEmbedChapters", !overrides.embedChapters);
+    set("audio.custom.postProcessing.embedChapters", overrides.embedChapters);
+    set("audio.custom.postProcessing.noEmbedChapters", !overrides.embedChapters);
   }
   if (overrides.splitChapters !== undefined) {
-    next = withByPath(next, "video.custom.postProcessing.splitChapters", overrides.splitChapters);
-    next = withByPath(
-      next,
-      "video.custom.postProcessing.noSplitChapters",
-      !overrides.splitChapters,
-    );
-    next = withByPath(next, "audio.custom.postProcessing.splitChapters", overrides.splitChapters);
-    next = withByPath(
-      next,
-      "audio.custom.postProcessing.noSplitChapters",
-      !overrides.splitChapters,
-    );
+    set("video.custom.postProcessing.splitChapters", overrides.splitChapters);
+    set("video.custom.postProcessing.noSplitChapters", !overrides.splitChapters);
+    set("audio.custom.postProcessing.splitChapters", overrides.splitChapters);
+    set("audio.custom.postProcessing.noSplitChapters", !overrides.splitChapters);
   }
   if (overrides.removeChapters !== undefined) {
     const val = overrides.removeChapters?.trim() || undefined;
-    next = withByPath(next, "video.custom.postProcessing.removeChapters", val);
-    next = withByPath(next, "audio.custom.postProcessing.removeChapters", val);
+    set("video.custom.postProcessing.removeChapters", val);
+    set("audio.custom.postProcessing.removeChapters", val);
   }
   if (overrides.sponsorblockMode && overrides.sponsorblockMode !== "default") {
-    const { sponsorblockApi, sponsorblockChapterTitle } = next.base.sponsorblock ?? {};
+    const { sponsorblockApi, sponsorblockChapterTitle } = preferences.base.sponsorblock ?? {};
     const config = { sponsorblockApi, sponsorblockChapterTitle };
     if (overrides.sponsorblockMode === "off") {
-      next = withByPath(next, "base.sponsorblock", { noSponsorblock: true });
+      set("base.sponsorblock", { noSponsorblock: true });
     } else if (overrides.sponsorblockMode === "mark_all") {
-      next = withByPath(next, "base.sponsorblock", {
+      set("base.sponsorblock", {
         ...config,
         sponsorblockMark: SPONSORBLOCK_CATEGORIES.map((c) => c.id),
       });
     } else if (overrides.sponsorblockMode === "remove_all") {
-      next = withByPath(next, "base.sponsorblock", {
+      set("base.sponsorblock", {
         ...config,
         sponsorblockRemove: SPONSORBLOCK_CATEGORIES.filter((c) => !c.markOnly).map((c) => c.id),
       });
@@ -321,37 +282,21 @@ export const applyDownloadOverrides = (
     const trimmed = overrides.exactFormat?.trim();
     if (trimmed) {
       if (!/^[a-zA-Z0-9._+-]+(?:\/[a-zA-Z0-9._+-]+)*$/.test(trimmed)) {
-        return { prefs: next, error: "Invalid format selector." };
+        return { prefs: preferences, error: "Invalid format selector." };
       }
-      next = withByPath(next, "video.custom.videoFormat.format", trimmed);
+      set("video.custom.videoFormat.format", trimmed);
     }
   }
   if (overrides.audioMultistreams !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.audioMultistreams",
-      overrides.audioMultistreams,
-    );
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.noAudioMultistreams",
-      !overrides.audioMultistreams,
-    );
+    set("video.custom.videoFormat.audioMultistreams", overrides.audioMultistreams);
+    set("video.custom.videoFormat.noAudioMultistreams", !overrides.audioMultistreams);
   }
   if (overrides.videoMultistreams !== undefined) {
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.videoMultistreams",
-      overrides.videoMultistreams,
-    );
-    next = withByPath(
-      next,
-      "video.custom.videoFormat.noVideoMultistreams",
-      !overrides.videoMultistreams,
-    );
+    set("video.custom.videoFormat.videoMultistreams", overrides.videoMultistreams);
+    set("video.custom.videoFormat.noVideoMultistreams", !overrides.videoMultistreams);
   }
 
-  return { prefs: next, ...(clipLabel ? { clipLabel } : {}) };
+  return { prefs: withByPaths(preferences, updates), ...(clipLabel ? { clipLabel } : {}) };
 };
 
 export const buildNetworkArgs = ({
@@ -1589,7 +1534,7 @@ export const buildDownloadArgs = (
     "--print",
     'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
     "--print",
-    "after_move:after_move:%(filepath)j",
+    'after_move:after_move:{"path":%(filepath)j,"playlistIndex":%(playlist_index|null)j,"duration":%(duration|null)j}',
     "--ffmpeg-location",
     ffmpegPath,
     "--newline",

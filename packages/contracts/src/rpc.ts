@@ -1,4 +1,8 @@
-import { MediaTypeSchema, type PreferenceMap, type Preferences } from "@grabbr/shared/preferences";
+import {
+  MediaTypeSchema,
+  type Preferences,
+  type PreferenceUpdate,
+} from "@grabbr/shared/preferences";
 import {
   AudioFormatSchema,
   AudioQualitySchema,
@@ -143,10 +147,12 @@ export const PreviewCommandParamsSchema = Schema.Struct({
 });
 export type PreviewCommandParams = typeof PreviewCommandParamsSchema.Type;
 
-export const SetPreferenceParamsSchema = Schema.Struct({
-  key: Schema.String,
-  value: Schema.Unknown,
-});
+export const SetPreferencesParamsSchema = Schema.Array(
+  Schema.Struct({
+    key: Schema.String,
+    value: Schema.Unknown,
+  }),
+);
 
 export const BinariesStatusSchema = Schema.Struct({
   ffmpeg: Schema.Boolean,
@@ -266,6 +272,7 @@ export const DownloadExistsPayloadSchema = Schema.Struct({
   name: Schema.String,
   filePath: Schema.String,
   url: Schema.String,
+  playlistItem: Schema.optional(Schema.Number),
 });
 export type DownloadExistsPayload = typeof DownloadExistsPayloadSchema.Type;
 
@@ -354,11 +361,8 @@ export interface AppRequests {
     params: void;
     response: Preferences;
   };
-  setPreference: {
-    params: {
-      key: keyof PreferenceMap;
-      value: PreferenceMap[keyof PreferenceMap];
-    };
+  setPreferences: {
+    params: ReadonlyArray<PreferenceUpdate>;
     response: void;
   };
   clearPreferences: {
