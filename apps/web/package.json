@@ -27,7 +27,7 @@
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@types/bun": "catalog:",
-    "simple-icons": "^16.41.0",
+    "simple-icons": "^16.42.0",
     "svelte": "catalog:",
     "svelte-check": "catalog:",
     "tailwindcss": "catalog:",

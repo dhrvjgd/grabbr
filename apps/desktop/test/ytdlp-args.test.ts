@@ -23,6 +23,7 @@ import {
 import {
   applyDownloadOverrides,
   buildBaseArgs,
+  buildContainerRemuxFfmpegArgs,
   buildDownloadArgs,
   buildFormatSortValue,
   buildPostProcessorArgs,
@@ -43,7 +44,7 @@ describe("yt-dlp argument builder", () => {
 
     expect(args.slice(0, 9)).toEqual([
       "--print",
-      'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
+      'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
       "--print",
       "after_move:after_move:%(filepath)j",
       "--ffmpeg-location",
@@ -57,7 +58,7 @@ describe("yt-dlp argument builder", () => {
     );
     expect(args).toContain("--output");
     expect(args).toContain(
-      `/tmp/downloads${sep}%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s`,
+      `/tmp/downloads${sep}%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s.%(ext)s`,
     );
     expect(args).not.toContain("--no-part");
     expect(args).toContain("--extract-audio");
@@ -307,7 +308,15 @@ describe("yt-dlp argument builder", () => {
     ).toBe("lang,vcodec:vp9");
 
     const defaultCustomPrefs = withByPath(DefaultPreferences, "type", "video");
-    expect(buildDownloadArgs(url, defaultCustomPrefs, ffmpegPath)).not.toContain("--format-sort");
+    const defaultVideoArgs = buildDownloadArgs(url, defaultCustomPrefs, ffmpegPath);
+    expect(defaultVideoArgs[defaultVideoArgs.indexOf("--format-sort") + 1]).toBe("ext:mp4:m4a");
+
+    const mkvDefaultPrefs = withByPath(
+      defaultCustomPrefs,
+      "video.custom.videoFormat.mergeOutputFormat",
+      VideoMergeOutputFormatEnum.MKV,
+    );
+    expect(buildDownloadArgs(url, mkvDefaultPrefs, ffmpegPath)).not.toContain("--format-sort");
 
     const acodecOnlyPrefs = withByPath(
       defaultCustomPrefs,
@@ -327,7 +336,14 @@ describe("yt-dlp argument builder", () => {
       hdr: null,
       preferSmallest: false,
     });
-    expect(buildDownloadArgs(url, emptySortPrefs, ffmpegPath)).not.toContain("--format-sort");
+    const emptySortArgs = buildDownloadArgs(url, emptySortPrefs, ffmpegPath);
+    expect(emptySortArgs[emptySortArgs.indexOf("--format-sort") + 1]).toBe("ext:mp4:m4a");
+    const emptySortMkvPrefs = withByPath(
+      emptySortPrefs,
+      "video.custom.videoFormat.mergeOutputFormat",
+      VideoMergeOutputFormatEnum.MKV,
+    );
+    expect(buildDownloadArgs(url, emptySortMkvPrefs, ffmpegPath)).not.toContain("--format-sort");
 
     expect(
       buildFormatSortValue({
@@ -543,7 +559,7 @@ describe("yt-dlp argument builder", () => {
     const pctArgs = buildDownloadArgs(url, pctPrefs, ffmpegPath);
     const pctOutput = pctArgs[pctArgs.indexOf("--output") + 1] ?? "";
     expect(pctOutput).toContain(`/tmp/100%% media${sep}`);
-    expect(pctOutput).toContain("%(playlist_title&{}/|)s");
+    expect(pctOutput).toContain("%(playlist_title&Playlist - {}|.)s/");
 
     // Song (2024).mp4 must not strip "(2024)".
     const yearPath = join("/tmp/dl", "Song (2024).mp4");
@@ -662,7 +678,7 @@ describe("yt-dlp argument builder", () => {
     expect(stagedArgs).toContain("home:/tmp/downloads");
     expect(stagedArgs).toContain("temp:/tmp/downloads/.grabbr-tmp/job-1");
     expect(stagedArgs[stagedArgs.indexOf("--output") + 1]).toBe(
-      "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s",
+      "%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s.%(ext)s",
     );
 
     const withHomePrefs = withByPath(prefs, "base.filesystem.paths", {
@@ -674,7 +690,7 @@ describe("yt-dlp argument builder", () => {
     expect(withHomeArgs.filter((a) => a === "home:/tmp/custom-home")).toHaveLength(1);
     expect(withHomeArgs).toContain("temp:/tmp/custom-home/.grabbr-tmp/job-2");
     expect(withHomeArgs[withHomeArgs.indexOf("--output") + 1]).toBe(
-      "%(playlist_title&{}/|)s%(playlist_index&{} - |)s%(title)s.%(ext)s",
+      "%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s.%(ext)s",
     );
 
     const withTempPrefs = withByPath(prefs, "base.filesystem.paths", {
@@ -711,7 +727,7 @@ describe("yt-dlp argument builder", () => {
     const flatPrefs = withByPath(basePrefs, "base.filesystem.playlistFolder", false);
     const flatArgs = buildDownloadArgs(url, flatPrefs, ffmpegPath);
     expect(flatArgs[flatArgs.indexOf("--output") + 1]).toBe(
-      `/tmp/downloads${sep}%(playlist_index&{} - |)s%(title)s.%(ext)s`,
+      `/tmp/downloads${sep}%(playlist_index&{}-|)s%(title)s.%(ext)s`,
     );
 
     // Override never mutates saved preferences and clears conflicting --no-* flags.
@@ -777,7 +793,7 @@ describe("yt-dlp argument builder", () => {
     expect(args).toContain("--force-keyframes-at-cuts");
     expect(args).not.toContain("--no-force-keyframes-at-cuts");
     expect(args[args.indexOf("--output") + 1]).toBe(
-      "%(playlist_index&{} - |)s%(title)s [01-10 to 02-30].%(ext)s",
+      "%(playlist_index&{}-|)s%(title)s [01-10 to 02-30].%(ext)s",
     );
 
     // Embed + Save emits both --write-subs and --embed-subs without no-keep-subs.
@@ -839,5 +855,163 @@ describe("yt-dlp argument builder", () => {
       outputTemplate: "Custom Copy.%(ext)s",
     });
     expect(copyArgs[copyArgs.indexOf("--output") + 1]).toBe("Custom Copy.%(ext)s");
+  });
+
+  test("supports filename token builder, reverse playlist, archive, UA/referer, multistreams, and exact format", () => {
+    let prefs = withByPath(DefaultPreferences, "type", "video");
+    prefs = withByPath(prefs, "base.filesystem.filenameTokens", ["uploader", "title", "height"]);
+    prefs = withByPath(prefs, "base.filesystem.filenameSeparator", "_");
+    prefs = withByPath(prefs, "base.videoSelection.playlistReverse", true);
+    prefs = withByPath(prefs, "base.videoSelection.useDownloadArchive", true);
+    prefs = withByPath(prefs, "base.network", {
+      userAgent: "CustomAgent/1.0",
+      referer: "https://example.com/",
+    });
+    prefs = withByPath(prefs, "video.custom.videoFormat.audioMultistreams", true);
+
+    const args = buildDownloadArgs(url, prefs, ffmpegPath, {
+      archivePath: "/tmp/archive.txt",
+    });
+    expect(args[args.indexOf("--output") + 1]).toBe(
+      "%(playlist_title&Playlist - {}|.)s/%(uploader,channel)s_%(title)s%(height&_{}p|)s.%(ext)s",
+    );
+    expect(args[args.indexOf("--playlist-items") + 1]).toBe("::-1");
+    expect(args[args.indexOf("--download-archive") + 1]).toBe("/tmp/archive.txt");
+    expect(args[args.indexOf("--user-agent") + 1]).toBe("CustomAgent/1.0");
+    expect(args[args.indexOf("--referer") + 1]).toBe("https://example.com/");
+    expect(args[args.indexOf("--format") + 1]).toBe("(bv)+(mergeall[vcodec=none]/ba)/best");
+    expect(args[args.indexOf("--format-sort") + 1]).toBe("ext:mp4:m4a");
+
+    // Exact format override bypasses multistream rewrite and rejects unsafe strings.
+    const exact = applyDownloadOverrides(prefs, {
+      exactFormat: "137+140+251",
+      sponsorblockMode: "mark_all",
+      splitChapters: true,
+      removeChapters: "intro",
+    });
+    const exactArgs = buildDownloadArgs(url, exact.prefs, ffmpegPath, {
+      hasExactFormat: true,
+    });
+    expect(exactArgs[exactArgs.indexOf("--format") + 1]).toBe("137+140+251");
+    expect(exactArgs).toContain("--split-chapters");
+    expect(exactArgs[exactArgs.indexOf("--remove-chapters") + 1]).toBe("intro");
+    expect(exactArgs[exactArgs.indexOf("--sponsorblock-mark") + 1]).toContain("poi_highlight");
+    expect(applyDownloadOverrides(prefs, { exactFormat: "137;rm -rf /" }).error).toBeTruthy();
+
+    // Container remux helper stream-copies compatible tracks and only transcodes incompatible ones.
+    const copyRemux = buildContainerRemuxFfmpegArgs({
+      inputPath: "/tmp/in.webm",
+      outputPath: "/tmp/out.mp4",
+      targetContainer: "mp4",
+      transcodeVideo: false,
+      transcodeAudio: false,
+    });
+    expect(copyRemux).toContain("-c:v:0");
+    expect(copyRemux[copyRemux.indexOf("-c:v:0") + 1]).toBe("copy");
+    expect(copyRemux[copyRemux.indexOf("-c:a") + 1]).toBe("copy");
+    expect(copyRemux).toContain("+faststart");
+
+    const audioOnlyTranscode = buildContainerRemuxFfmpegArgs({
+      inputPath: "/tmp/in.webm",
+      outputPath: "/tmp/out.mp4",
+      targetContainer: "mp4",
+      transcodeVideo: false,
+      transcodeAudio: true,
+    });
+    expect(audioOnlyTranscode[audioOnlyTranscode.indexOf("-c:v:0") + 1]).toBe("copy");
+    expect(audioOnlyTranscode[audioOnlyTranscode.indexOf("-c:a") + 1]).toBe("aac");
+  });
+});
+
+describe("combined download preferences", () => {
+  const playlist = "https://www.youtube.com/playlist?list=sample";
+  test("reverses the selected entries, including stepped and open ranges", () => {
+    const prefs = withByPath(DefaultPreferences, "base.videoSelection.playlistReverse", true);
+    const args = buildDownloadArgs(playlist, prefs, "ffmpeg", { playlistItems: "1-5, 8, 12-" });
+    expect(args[args.indexOf("--playlist-items") + 1]).toBe("1-5,8,12-");
+    expect(args).toContain("--playlist-reverse");
+    expect(args.filter((arg) => arg === "--playlist-items")).toHaveLength(1);
+  });
+
+  test("retains the resolution cap and language fallback when keeping video streams", () => {
+    const { prefs } = applyDownloadOverrides(DefaultPreferences, {
+      type: "video",
+      videoFormat: "bv[height<=720]+ba/best",
+      audioLang: "fr",
+      videoMultistreams: true,
+    });
+    const args = buildDownloadArgs(playlist, prefs, "ffmpeg");
+    const format = args[args.indexOf("--format") + 1];
+    expect(format).toContain("mergeall[acodec=none][height<=720]");
+    expect(format).toContain("ba[language=fr]");
+    expect(format).toContain("b[height<=720]/best");
+  });
+
+  test("audio sidecars use the selected thumbnail format and comments always have a JSON file", () => {
+    let prefs = withByPath(
+      DefaultPreferences,
+      "video.custom.postProcessing.convertThumbnails",
+      "png",
+    );
+    prefs = withByPath(prefs, "base.thumbnail.writeThumbnail", true);
+    prefs = withByPath(prefs, "base.filesystem.writeComments", true);
+    prefs = withByPath(prefs, "base.filesystem.noWriteInfoJson", true);
+    const args = buildDownloadArgs(playlist, prefs, "ffmpeg");
+    expect(args[args.indexOf("--convert-thumbnails") + 1]).toBe("png");
+    expect(args).toContain("--write-info-json");
+    expect(args).not.toContain("--no-write-info-json");
+  });
+
+  test("keeps custom SponsorBlock settings on a one-off category override", () => {
+    const prefs = withByPath(DefaultPreferences, "base.sponsorblock", {
+      sponsorblockApi: "https://example.org",
+      sponsorblockChapterTitle: "Cut",
+      sponsorblockRemove: ["intro"],
+    });
+    const once = applyDownloadOverrides(prefs, { sponsorblockMode: "mark_all" });
+    expect(once.prefs.base.sponsorblock?.sponsorblockApi).toBe("https://example.org");
+    expect(once.prefs.base.sponsorblock?.sponsorblockChapterTitle).toBe("Cut");
+    expect(once.prefs.base.sponsorblock?.sponsorblockRemove).toBeUndefined();
+  });
+});
+
+describe("download and conversion handoff", () => {
+  test("lets yt-dlp fall back to MKV when exact tracks cannot merge into WebM", () => {
+    const { prefs } = applyDownloadOverrides(DefaultPreferences, {
+      type: "video",
+      mergeOutputFormat: "webm",
+      exactFormat: "137+140",
+    });
+    const args = buildDownloadArgs("https://example.org/video", prefs, "ffmpeg", {
+      hasExactFormat: true,
+    });
+    expect(args[args.indexOf("--merge-output-format") + 1]).toBe("webm/mkv");
+    expect(args[args.indexOf("--format") + 1]).toBe("137+140");
+  });
+
+  test("explicit replace and keep both bypass an existing archive entry", () => {
+    const prefs = withByPath(DefaultPreferences, "base.videoSelection", {
+      noPlaylist: true,
+      useDownloadArchive: true,
+      breakOnExisting: true,
+    });
+    for (const retry of [{ overwrite: true }, { outputTemplate: "copy.%(ext)s" }]) {
+      const args = buildDownloadArgs("https://example.org/video", prefs, "ffmpeg", {
+        archivePath: "archive.txt",
+        ...retry,
+      });
+      expect(args).not.toContain("--download-archive");
+      expect(args).toContain("--no-download-archive");
+      expect(args).not.toContain("--break-on-existing");
+    }
+  });
+
+  test("sets a zero minimum for a standalone maximum delay and ignores unused downloader args", () => {
+    let prefs = withByPath(DefaultPreferences, "base.workarounds.maxSleepInterval", 3);
+    prefs = withByPath(prefs, "base.download.downloaderArgs", "-x 8");
+    const args = buildBaseArgs(prefs.base);
+    expect(args[args.indexOf("--sleep-interval") + 1]).toBe("0");
+    expect(args[args.indexOf("--max-sleep-interval") + 1]).toBe("3");
+    expect(args).not.toContain("--downloader-args");
   });
 });

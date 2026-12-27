@@ -15,6 +15,7 @@ export const REQUEST_NAMES = [
   "getPreferences",
   "setPreference",
   "clearPreferences",
+  "resetDownloadArchive",
   "previewCommand",
   "ytdlpUpdate",
   "ytdlpVersion",

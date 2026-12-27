@@ -158,7 +158,7 @@
       case "exists":
         return ["Already exists", item.filePath || item.title].filter(Boolean).join(" · ");
       case "done":
-        return [pl, item.filePath || item.title].filter(Boolean).join(" · ");
+        return item.filePath ? [pl, item.filePath].filter(Boolean).join(" · ") : item.url;
     }
   };
 
@@ -233,7 +233,7 @@
     const lastDone = downloads.items.filter((i) => i.status === "done").at(-1);
     const lastFail = downloads.items.filter((i) => i.status === "failed").at(-1);
     if (lastDone && (lastDone.completedAt ?? 0) >= (lastFail?.completedAt ?? 0)) {
-      return `Completed: ${lastDone.title}`;
+      return lastDone.filePath ? `Completed: ${lastDone.title}` : lastDone.title;
     }
     if (lastFail) return `Failed: ${lastFail.title}`;
     return "";
@@ -322,7 +322,10 @@
                       <Button
                         variant="outline"
                         size="sm"
-                        disabled={Boolean(item.stage && item.stage.startsWith("Re-encoding"))}
+                        disabled={Boolean(
+                          item.stage &&
+                          /^(Re-encoding|Remuxing to |Converting to )/.test(item.stage),
+                        )}
                         onclick={() => runAction(() => rpc.request.pauseDownload({ id: item.id }))}
                       >
                         Pause
@@ -395,27 +398,29 @@
                         Show in Folder
                       </Button>
                     {:else if item.status === "done"}
-                      <Button
-                        size="sm"
-                        disabled={!item.filePath}
-                        onclick={() =>
-                          item.filePath &&
-                          runAction(() => rpc.request.openFile({ filePath: item.filePath! }))}
-                      >
-                        Open
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={!item.filePath}
-                        onclick={() =>
-                          item.filePath &&
-                          runAction(() =>
-                            rpc.request.showItemInFolder({ filePath: item.filePath! }),
-                          )}
-                      >
-                        Show in Folder
-                      </Button>
+                      {#if item.filePath}
+                        <Button
+                          size="sm"
+                          disabled={!item.filePath}
+                          onclick={() =>
+                            item.filePath &&
+                            runAction(() => rpc.request.openFile({ filePath: item.filePath! }))}
+                        >
+                          Open
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={!item.filePath}
+                          onclick={() =>
+                            item.filePath &&
+                            runAction(() =>
+                              rpc.request.showItemInFolder({ filePath: item.filePath! }),
+                            )}
+                        >
+                          Show in Folder
+                        </Button>
+                      {/if}
                       <Button variant="outline" size="sm" onclick={() => downloads.remove(item.id)}>
                         Dismiss
                       </Button>

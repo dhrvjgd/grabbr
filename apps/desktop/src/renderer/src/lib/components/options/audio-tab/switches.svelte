@@ -37,24 +37,14 @@
 </div>
 <div class="flex items-start justify-between gap-4">
   <div class="min-w-0">
-    <div class="font-medium">Embed Chapters</div>
+    <div class="font-medium">Embed Metadata</div>
     <p class="text-muted-foreground text-xs leading-tight">
-      Adds the audio&apos;s timestamped sections
+      Adds title, artist, upload date, and description to the file
     </p>
   </div>
   <Switch
-    aria-label="Embed Chapters"
-    class="mt-0.5"
-    checked={postProcessing.embedChapters}
-    onCheckedChange={(value) => {
-      void preferences.update("audio.custom.postProcessing.embedChapters", value);
-    }}
-  />
-</div>
-<div class="flex items-center justify-between gap-4">
-  <div class="font-medium">Embed Metadata</div>
-  <Switch
     aria-label="Embed Metadata"
+    class="mt-0.5"
     checked={postProcessing.embedMetadata}
     onCheckedChange={(value) => {
       void preferences.update("audio.custom.postProcessing.embedMetadata", value);

@@ -1,13 +1,16 @@
 <script lang="ts">
   import { DefaultPreferences, DownloadModeEnum } from "@grabbr/shared/preferences";
-  import { Tick02Icon } from "@hugeicons/core-free-icons";
+  import { DEFAULT_FILENAME_SEPARATOR, DEFAULT_FILENAME_TOKENS } from "@grabbr/shared/ytdlp";
+  import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { mode, setMode, userPrefersMode } from "mode-watcher";
   import { flushSync, onDestroy } from "svelte";
   import { toast } from "svelte-sonner";
 
+  import FilenameBuilder from "#lib/components/filename-builder.svelte";
+  import Playlists from "#lib/components/options/playlists.svelte";
   import { Button } from "#lib/components/ui/button";
-  import { Input } from "#lib/components/ui/input";
+  import { Select, SelectContent, SelectItem, SelectTrigger } from "#lib/components/ui/select";
   import { Switch } from "#lib/components/ui/switch";
   import { ToggleGroup, ToggleGroupItem } from "#lib/components/ui/toggle-group";
   import { Tooltip, TooltipContent, TooltipTrigger } from "#lib/components/ui/tooltip";
@@ -23,12 +26,32 @@
     onThemeTransition?: (done: Promise<unknown>) => void;
   } = $props();
 
+  const HISTORY_PRESETS = [
+    { value: "0", label: "Don't keep" },
+    { value: "10", label: "10 items" },
+    { value: "25", label: "25 items" },
+    { value: "50", label: "50 items" },
+    { value: "100", label: "100 items" },
+  ] as const;
+
   let prefReset = $state(false);
   let confirmReset = $state(false);
   let confirmZeroLimit = $state(false);
-  let historyLimitError = $state("");
+  let namingOpen = $state(false);
   let resetTimer: ReturnType<typeof setTimeout> | undefined;
-  let historyLimitDraft = $state(String(preferences.data.downloadHistoryLimit));
+  let confirmResetTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const historyLimit = $derived(preferences.data.downloadHistoryLimit);
+  const historyLimitLabel = $derived.by(() => {
+    const found = HISTORY_PRESETS.find((p) => Number(p.value) === historyLimit);
+    return found ? found.label : `${historyLimit} items`;
+  });
+
+  const fs = $derived(preferences.data.base.filesystem);
+  const filenameTokens = $derived(fs.filenameTokens ?? [...DEFAULT_FILENAME_TOKENS]);
+  const filenameSeparator = $derived(fs.filenameSeparator ?? DEFAULT_FILENAME_SEPARATOR);
+  const restrictFilenames = $derived(Boolean(fs.restrictFilenames && !fs.noRestrictFilenames));
+  const useMtime = $derived(Boolean(fs.mtime && !fs.noMtime));
 
   const resolvesToDark = (target: ThemeMode): boolean =>
     target === "dark" ||
@@ -56,12 +79,9 @@
     onThemeTransition?.(transition.finished);
   };
 
-  $effect(() => {
-    historyLimitDraft = String(preferences.data.downloadHistoryLimit);
-  });
-
   onDestroy(() => {
     clearTimeout(resetTimer);
+    clearTimeout(confirmResetTimer);
   });
 
   const downloadMode = $derived(preferences.data.downloadMode);
@@ -94,9 +114,18 @@
     }
   };
 
+  const armResetConfirm = () => {
+    clearTimeout(confirmResetTimer);
+    confirmReset = true;
+    confirmResetTimer = setTimeout(() => {
+      confirmReset = false;
+    }, 4000);
+  };
+
   const resetPreferences = async () => {
     try {
       clearTimeout(resetTimer);
+      clearTimeout(confirmResetTimer);
       confirmReset = false;
       await rpc.request.clearPreferences();
       await preferences.reload();
@@ -113,22 +142,15 @@
 
   const applyHistoryLimit = async (limit: number) => {
     confirmZeroLimit = false;
-    historyLimitError = "";
     await preferences.update("downloadHistoryLimit", limit);
-    historyLimitDraft = String(preferences.data.downloadHistoryLimit);
     downloads.trimHistory(preferences.data.downloadHistoryLimit);
   };
 
-  const saveHistoryLimit = async () => {
-    const raw = historyLimitDraft.trim();
-    if (!/^\d+$/.test(raw)) {
-      historyLimitError = "Enter a whole number from 0 to 1000.";
-      historyLimitDraft = String(preferences.data.downloadHistoryLimit);
-      return;
-    }
-
-    const limit = Math.min(1000, Number(raw));
-    if (limit === 0 && preferences.data.downloadHistoryLimit > 0 && downloads.hasCompleted) {
+  const selectHistoryLimit = async (raw: string) => {
+    if (!raw) return;
+    const limit = Number(raw);
+    if (limit === historyLimit) return;
+    if (limit === 0 && historyLimit > 0 && downloads.hasCompleted) {
       confirmZeroLimit = true;
       return;
     }
@@ -198,50 +220,34 @@
       {/if}
     </div>
   </div>
-  <div class="flex items-start justify-between gap-4">
-    <div class="min-w-0">
-      <div class="font-medium">Playlist Subfolders</div>
-      <p class="text-muted-foreground text-xs leading-tight">
-        Saves playlist items inside a named subfolder. Single videos stay flat.
-      </p>
-    </div>
-    <Switch
-      aria-label="Playlist Subfolders"
-      class="mt-0.5"
-      checked={preferences.data.base.filesystem.playlistFolder !== false}
-      onCheckedChange={(value) => {
-        void preferences.update("base.filesystem.playlistFolder", value);
-      }}
-    />
-  </div>
   <div class="space-y-1.5">
     <div class="flex items-center justify-between gap-3">
       <div class="min-w-0">
         <label for="download-history-limit" class="font-medium">Download History</label>
         <p class="text-muted-foreground text-xs leading-tight">
-          0 clears completed. Active items always kept (default {DefaultPreferences.downloadHistoryLimit}).
+          Active items are always kept (default {DefaultPreferences.downloadHistoryLimit}).
         </p>
       </div>
-      <Input
-        id="download-history-limit"
-        class="h-7 w-20 shrink-0 rounded-[min(var(--radius-md),12px)] font-mono text-xs"
-        type="number"
-        min="0"
-        max="1000"
-        step="1"
-        value={historyLimitDraft}
-        oninput={(event) => {
-          historyLimitDraft = event.currentTarget.value;
+      <Select
+        type="single"
+        value={String(historyLimit)}
+        onValueChange={(value) => {
+          void selectHistoryLimit(value);
         }}
-        onblur={saveHistoryLimit}
-        onkeydown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-        }}
-      />
+      >
+        <SelectTrigger id="download-history-limit" class="h-7 min-w-[116px] shrink-0 text-xs">
+          <span data-slot="select-value">{historyLimitLabel}</span>
+        </SelectTrigger>
+        <SelectContent>
+          {#each HISTORY_PRESETS as preset (preset.value)}
+            <SelectItem value={preset.value} label={preset.label} />
+          {/each}
+          {#if !HISTORY_PRESETS.some((p) => Number(p.value) === historyLimit)}
+            <SelectItem value={String(historyLimit)} label="{historyLimit} items" />
+          {/if}
+        </SelectContent>
+      </Select>
     </div>
-    {#if historyLimitError}
-      <p class="text-destructive text-xs">{historyLimitError}</p>
-    {/if}
     {#if confirmZeroLimit}
       <div class="flex items-center gap-2">
         <span class="text-muted-foreground text-xs">Clear all completed history?</span>
@@ -253,7 +259,6 @@
           variant="outline"
           onclick={() => {
             confirmZeroLimit = false;
-            historyLimitDraft = String(preferences.data.downloadHistoryLimit);
           }}
         >
           Cancel
@@ -268,33 +273,109 @@
         Resets all your preferences back to defaults.
       </p>
     </div>
-    <div class="flex shrink-0 items-center gap-1.5">
-      {#if confirmReset}
-        <Button variant="destructive" size="sm" onclick={resetPreferences}>Confirm</Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onclick={() => {
-            confirmReset = false;
-          }}
-        >
-          Cancel
-        </Button>
+    <Button
+      variant={confirmReset ? "destructive" : "default"}
+      size="sm"
+      class="shrink-0 transition-none"
+      onclick={() => {
+        if (confirmReset) {
+          void resetPreferences();
+        } else {
+          armResetConfirm();
+        }
+      }}
+      disabled={prefReset}
+    >
+      {#if prefReset}
+        <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} /> Reset complete
+      {:else if confirmReset}
+        Confirm?
       {:else}
-        <Button
-          size="sm"
-          onclick={() => {
-            confirmReset = true;
-          }}
-          disabled={prefReset}
-        >
-          {#if !prefReset}
-            Reset
-          {:else}
-            <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} /> Reset complete
-          {/if}
-        </Button>
+        Reset
       {/if}
-    </div>
+    </Button>
+  </div>
+  <div class="border-border/70 border-t pt-3">
+    <button
+      type="button"
+      class="flex w-full cursor-pointer items-center justify-between gap-2 text-left"
+      aria-expanded={namingOpen}
+      aria-controls="file-naming-panel"
+      onclick={() => {
+        namingOpen = !namingOpen;
+      }}
+    >
+      <div class="min-w-0">
+        <div class="font-medium">File Naming</div>
+        <p class="text-muted-foreground text-xs leading-tight">
+          Drag parts to customize filenames, safe characters, and file dates.
+        </p>
+      </div>
+      <HugeiconsIcon
+        icon={ArrowDown01Icon}
+        size={15}
+        class="text-muted-foreground shrink-0 transition-transform duration-150 {namingOpen
+          ? 'rotate-180'
+          : ''}"
+      />
+    </button>
+    {#if namingOpen}
+      <div id="file-naming-panel" class="space-y-3 pt-3">
+        <FilenameBuilder
+          tokens={filenameTokens}
+          ext={preferences.data.type === "audio"
+            ? preferences.data.audio.custom.postProcessing.audioFormat
+            : preferences.data.video.custom.videoFormat.mergeOutputFormat}
+          separator={filenameSeparator}
+          onChange={({ tokens, separator }) => {
+            void preferences.updateMany([
+              { key: "base.filesystem.filenameTokens", value: tokens },
+              { key: "base.filesystem.filenameSeparator", value: separator },
+            ]);
+          }}
+        />
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <div class="text-sm font-medium">ASCII-only filenames</div>
+            <p class="text-muted-foreground text-xs leading-tight">
+              Replaces spaces and special characters with underscores.
+            </p>
+          </div>
+          <Switch
+            aria-label="ASCII-only filenames"
+            class="mt-0.5"
+            checked={restrictFilenames}
+            onCheckedChange={(value) => {
+              void preferences.updateMany([
+                { key: "base.filesystem.restrictFilenames", value },
+                { key: "base.filesystem.noRestrictFilenames", value: !value },
+              ]);
+            }}
+          />
+        </div>
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <div class="text-sm font-medium">Keep the source modification time</div>
+            <p class="text-muted-foreground text-xs leading-tight">
+              Uses the last modified date reported by the server, when available.
+            </p>
+          </div>
+          <Switch
+            aria-label="Keep the source modification time"
+            class="mt-0.5"
+            checked={useMtime}
+            onCheckedChange={(value) => {
+              void preferences.updateMany([
+                { key: "base.filesystem.mtime", value },
+                { key: "base.filesystem.noMtime", value: !value },
+              ]);
+            }}
+          />
+        </div>
+      </div>
+    {/if}
+  </div>
+  <div class="border-border/70 border-t pt-3">
+    <Playlists />
   </div>
 </div>

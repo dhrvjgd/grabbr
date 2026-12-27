@@ -71,11 +71,13 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
     const rawFormat = overrides?.videoFormat ?? data.video.custom.videoFormat.format;
     const format = normalizeVideoFormatSelector(rawFormat);
     const heightMatch = /height<=(\d+)/.exec(format);
-    const quality = heightMatch
-      ? `${heightMatch[1]!}p`
-      : format === "bv+ba/best"
-        ? "Best"
-        : "Custom";
+    const quality = overrides?.exactFormat
+      ? `Streams ${overrides.exactFormat}`
+      : heightMatch
+        ? `${heightMatch[1]!}p`
+        : format === "bv+ba/best"
+          ? "Highest"
+          : "Custom";
     const container =
       overrides?.mergeOutputFormat ?? data.video.custom.videoFormat.mergeOutputFormat;
     parts.push(`${quality} ${container.toUpperCase()}`);
@@ -88,7 +90,7 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
         ? data.audio.custom.audioLang
         : data.video.custom.videoFormat.audioLang;
   const audioLang = normalizeAudioLanguage(rawAudioLang);
-  if (audioLang) {
+  if (audioLang && !overrides?.exactFormat) {
     parts.push(audioLang.toUpperCase());
   }
 

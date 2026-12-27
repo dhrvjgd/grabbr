@@ -1,10 +1,11 @@
 <script lang="ts">
   import type { BinariesStatus } from "@grabbr/contracts/rpc";
   import {
+    CommandIcon,
+    FlaskConicalIcon,
     FlimSlateIcon,
     MusicNote04Icon,
-    Settings01Icon,
-    Wrench01Icon,
+    RepairIcon,
   } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onDestroy } from "svelte";
@@ -17,7 +18,7 @@
   import { ScrollArea } from "#lib/components/ui/scroll-area";
   import { isAnyBinaryUpdating } from "#lib/update-state.svelte";
 
-  export type PillSection = "audio" | "video" | "advanced" | "general";
+  export type PillSection = "general" | "audio" | "video" | "advanced" | "updates";
 
   let {
     activeSection = $bindable<PillSection>("audio"),
@@ -30,10 +31,11 @@
   } = $props();
 
   const SECTIONS = [
+    { key: "general", label: "General", icon: CommandIcon },
     { key: "audio", label: "Audio", icon: MusicNote04Icon },
     { key: "video", label: "Video", icon: FlimSlateIcon },
-    { key: "advanced", label: "Advanced", icon: Wrench01Icon },
-    { key: "general", label: "General", icon: Settings01Icon },
+    { key: "advanced", label: "Advanced", icon: FlaskConicalIcon },
+    { key: "updates", label: "Updates", icon: RepairIcon },
   ] as const;
 
   let cardOpen = $state(false);
@@ -284,11 +286,11 @@
           <div role="tabpanel" hidden={activeSection !== "video"}>
             <VideoTab />
           </div>
-          <div role="tabpanel" hidden={activeSection !== "general"} class="space-y-4">
+          <div role="tabpanel" hidden={activeSection !== "general"}>
             <GeneralTab onThemeTransition={handleThemeTransition} />
-            <div class="border-border/70 border-t pt-4">
-              <UpdatesTab {onBinariesRemoved} />
-            </div>
+          </div>
+          <div role="tabpanel" hidden={activeSection !== "updates"}>
+            <UpdatesTab {onBinariesRemoved} />
           </div>
           <div role="tabpanel" hidden={activeSection !== "advanced"}>
             <ExperimentalTab />
@@ -357,8 +359,11 @@
             }
           }}
         >
-          <HugeiconsIcon icon={section.icon} class="size-[18px]" />
-          {#if section.key === "general" && updating}
+          <HugeiconsIcon
+            icon={section.icon}
+            class={section.key === "audio" ? "mt-[0.25px] size-[19px]" : "size-[18px]"}
+          />
+          {#if section.key === "updates" && updating}
             <span
               class="absolute top-1 right-1 size-1.5 rounded-full bg-amber-500"
               aria-hidden="true"

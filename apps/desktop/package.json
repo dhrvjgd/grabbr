@@ -15,7 +15,7 @@
     "typecheck": "bun run typecheck:node && bun run svelte-check && bun run typecheck:test",
     "check-types": "bun run typecheck",
     "test": "bun test test/ && bun test --preload ./src/renderer/test-preload.ts src/renderer/src/",
-    "test:cross-platform": "bun test test/node-spawner-and-resolver.test.ts test/download-and-ytdlp.test.ts test/preferences-repository.test.ts test/system-encoders.test.ts test/ytdlp-args.test.ts test/release-assets.test.ts test/helpers.test.ts && bun test --preload ./src/renderer/test-preload.ts src/renderer/src/",
+    "test:cross-platform": "bun test test/node-spawner-and-resolver.test.ts test/download-and-ytdlp.test.ts test/container-conversion.test.ts test/media-probe.test.ts test/preferences-repository.test.ts test/system-encoders.test.ts test/ytdlp-args.test.ts test/release-assets.test.ts test/helpers.test.ts && bun test --preload ./src/renderer/test-preload.ts src/renderer/src/",
     "clean": "rm -rf dist out",
     "start": "electron-vite preview",
     "dev": "electron-vite dev",

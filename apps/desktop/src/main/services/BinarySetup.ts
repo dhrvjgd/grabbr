@@ -25,6 +25,7 @@ import {
   parseFfmpegVersion,
   parseYtDlpVersion,
 } from "@grabbr/shared/binaries";
+import { type YtdlpUpdateChannel, YtdlpUpdateChannelEnum } from "@grabbr/shared/ytdlp";
 import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -42,6 +43,7 @@ import {
 } from "../lib/ffmpeg-toolchain.ts";
 import { findExecutable } from "../lib/which.ts";
 import { BinaryResolver } from "./BinaryResolver.ts";
+import { PreferencesRepository } from "./PreferencesRepository.ts";
 
 const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 const CHECKSUM_TIMEOUT_MS = 15_000;
@@ -94,11 +96,10 @@ const safeUrlBasename = (rawUrl: string, fallback: string): string => {
   }
 };
 
-const resolvePinnedGitHubBaseUrl = async (
+const resolveGitHubReleaseTag = async (
   repo: string,
-  fallbackBaseUrl: string,
   signal?: AbortSignal,
-): Promise<string> => {
+): Promise<string | null> => {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
@@ -113,11 +114,10 @@ const resolvePinnedGitHubBaseUrl = async (
       const location = res.headers.get("location");
       if (location) {
         const parsed = new URL(location, "https://github.com");
-        if (parsed.hostname === "github.com") {
-          const tagMatch = parsed.pathname.match(/\/releases\/tag\/([^/?#]+)/);
-          if (tagMatch?.[1]) {
-            return `https://github.com/${repo}/releases/download/${tagMatch[1]}`;
-          }
+        const prefix = `/${repo}/releases/tag/`;
+        if (parsed.origin === "https://github.com" && parsed.pathname.startsWith(prefix)) {
+          const tag = parsed.pathname.slice(prefix.length);
+          if (tag && !tag.includes("/")) return tag;
         }
       }
     } finally {
@@ -125,24 +125,27 @@ const resolvePinnedGitHubBaseUrl = async (
       signal?.removeEventListener("abort", onParentAbort);
     }
   } catch {
-    // Fall back to /releases/latest/download when HEAD redirect check fails.
+    // Installers can fall back to their channel's latest download URL.
   }
-  return fallbackBaseUrl;
+  return null;
 };
 
-const resolvePinnedYtDlpBaseUrl = (signal?: AbortSignal): Promise<string> =>
-  resolvePinnedGitHubBaseUrl(
-    "yt-dlp/yt-dlp",
-    "https://github.com/yt-dlp/yt-dlp/releases/latest/download",
-    signal,
-  );
+export const resolveYtDlpRelease = async (
+  channel: YtdlpUpdateChannel = YtdlpUpdateChannelEnum.STABLE,
+  signal?: AbortSignal,
+) => {
+  const repo =
+    channel === YtdlpUpdateChannelEnum.NIGHTLY ? "yt-dlp/yt-dlp-nightly-builds" : "yt-dlp/yt-dlp";
+  const tag = await resolveGitHubReleaseTag(repo, signal);
+  const baseUrl = `https://github.com/${repo}/releases/${tag ? `download/${tag}` : "latest/download"}`;
+  return { tag, baseUrl };
+};
 
-const resolvePinnedFfmpegBaseUrl = (signal?: AbortSignal): Promise<string> =>
-  resolvePinnedGitHubBaseUrl(
-    "yt-dlp/FFmpeg-Builds",
-    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest",
-    signal,
-  );
+const resolvePinnedFfmpegBaseUrl = async (signal?: AbortSignal): Promise<string> => {
+  const repo = "yt-dlp/FFmpeg-Builds";
+  const tag = await resolveGitHubReleaseTag(repo, signal);
+  return `https://github.com/${repo}/releases/download/${tag ?? "latest"}`;
+};
 
 const renameWithRetry = async (src: string, dest: string): Promise<void> => {
   const maxAttempts = process.platform === "win32" ? 5 : 1;
@@ -291,6 +294,7 @@ export class BinarySetup extends Context.Service<
       BinarySetup,
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const preferences = yield* Effect.serviceOption(PreferencesRepository);
         const maybeResolver = config.checkResolverFallback
           ? yield* Effect.serviceOption(BinaryResolver)
           : Option.none();
@@ -761,7 +765,7 @@ export class BinarySetup extends Context.Service<
             ),
           );
 
-          if (!checksumText) return;
+          if (checksumText === null) return;
 
           const expected = parseSha256Sums(checksumText, targetFilename);
           if (!expected) {
@@ -801,8 +805,11 @@ export class BinarySetup extends Context.Service<
             : (filename ?? "yt-dlp");
 
           if (!url && filename) {
-            const baseUrl = yield* Effect.tryPromise({
-              try: (signal) => resolvePinnedYtDlpBaseUrl(signal),
+            const channel = Option.isSome(preferences)
+              ? yield* preferences.value.get("base.general.updateChannel")
+              : undefined;
+            const { baseUrl } = yield* Effect.tryPromise({
+              try: (signal) => resolveYtDlpRelease(channel, signal),
               catch: (cause) => fail("yt-dlp", "Failed resolving latest yt-dlp release", cause),
             });
             url = `${baseUrl}/${filename}`;

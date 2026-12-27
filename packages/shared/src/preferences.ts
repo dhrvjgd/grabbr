@@ -47,7 +47,7 @@ export const DownloadModeSchema = Schema.Literals([DownloadModeEnum.ASK, Downloa
 export const PreferencesSchema = Schema.Struct({
   type: MediaTypeSchema,
   downloadMode: DownloadModeSchema,
-  downloadHistoryLimit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1000 })),
+  downloadHistoryLimit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   supportedEncoders: Schema.Array(FFmpegEncoderSchema),
   encoderDetectionError: Schema.optional(Schema.String),
   appVersion: Schema.String,

@@ -268,13 +268,7 @@ const focusMainWindow = (): void => {
 const runYtDlpAutoCheck = (): void => {
   if (!runtime) return;
   void runtime
-    .runPromise(
-      Effect.gen(function* () {
-        const version = yield* YtDlpService.use((ytdlp) => ytdlp.getVersion).pipe(Effect.option);
-        if (version._tag === "None") return;
-        yield* YtDlpService.use((ytdlp) => ytdlp.checkAndAutoUpdate());
-      }),
-    )
+    .runPromise(YtDlpService.use((ytdlp) => ytdlp.checkAndAutoUpdate()))
     .catch(() => undefined);
 };
 

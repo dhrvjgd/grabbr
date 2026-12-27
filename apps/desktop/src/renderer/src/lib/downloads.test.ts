@@ -73,6 +73,13 @@ describe("sourceForUrl", () => {
 });
 
 describe("summaryForPreferences", () => {
+  it("shows exact streams instead of unrelated default quality and language", () => {
+    const prefs = withByPath(clonePrefs(), "video.custom.videoFormat.audioLang", "en");
+    expect(summaryForPreferences(prefs, { type: "video", exactFormat: "137+251" })).toBe(
+      "Streams 137+251 MP4",
+    );
+  });
+
   it("summarizes audio and video settings", () => {
     let prefs = clonePrefs();
     expect(summaryForPreferences(prefs)).toBe("MP3");
@@ -81,7 +88,7 @@ describe("summaryForPreferences", () => {
     expect(summaryForPreferences(prefs)).toBe("FLAC");
 
     const videoPrefs = withByPath(clonePrefs(), "type", "video");
-    expect(summaryForPreferences(videoPrefs)).toBe("Best MP4");
+    expect(summaryForPreferences(videoPrefs)).toBe("Highest MP4");
   });
 
   it("reflects per-download overrides in the summary", () => {
@@ -104,7 +111,7 @@ describe("summaryForPreferences", () => {
         type: "video",
         audioLang: null,
       }),
-    ).toBe("Best MP4");
+    ).toBe("Highest MP4");
 
     expect(
       summaryForPreferences(prefs, {
@@ -120,7 +127,7 @@ describe("summaryForPreferences", () => {
         subtitleMode: "embed_save",
         convertSubs: "vtt",
       }),
-    ).toBe("Best MP4 · VTT");
+    ).toBe("Highest MP4 · VTT");
   });
 });
 

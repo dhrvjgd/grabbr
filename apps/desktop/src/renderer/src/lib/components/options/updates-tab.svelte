@@ -10,12 +10,14 @@
 
 <script lang="ts">
   import type { BinariesStatus, BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
+  import { type YtdlpUpdateChannel, YtdlpUpdateChannelEnum } from "@grabbr/shared/ytdlp";
   import { Download, Folder01Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { onMount } from "svelte";
   import { toast } from "svelte-sonner";
 
   import { Button } from "#lib/components/ui/button";
+  import { Select, SelectContent, SelectItem, SelectTrigger } from "#lib/components/ui/select";
   import { Spinner } from "#lib/components/ui/spinner";
   import { downloads } from "#lib/downloads.svelte";
   import { formatBytes } from "#lib/format";
@@ -40,15 +42,23 @@
   );
   const ytDlpChecking = $derived(updateState.ytDlp === "checking");
   const ytDlpUpdating = $derived(updateState.ytDlp === "updating");
+  const ytDlpChannel = $derived<YtdlpUpdateChannel>(
+    preferences.data.base.general.updateChannel ?? YtdlpUpdateChannelEnum.STABLE,
+  );
+  const ytDlpChannelLabel = $derived(
+    ytDlpChannel === YtdlpUpdateChannelEnum.NIGHTLY ? "Nightly" : "Stable",
+  );
   const ffmpegUpdating = $derived(updateState.ffmpeg === "updating");
   const ffmpegRemoving = $derived(updateState.ffmpeg === "removing");
+  let savingYtDlpChannel = $state(false);
   let pickingExistingFfmpeg = $state(false);
   let removingBinaries = $state(false);
   let checkingAppUpdate = $state(false);
   let confirmRemoveOpen = $state(false);
   let lastPickedFolder = $state<string | undefined>(undefined);
   const anyBusy = $derived(
-    ytDlpChecking ||
+    savingYtDlpChannel ||
+      ytDlpChecking ||
       ytDlpUpdating ||
       ffmpegUpdating ||
       ffmpegRemoving ||
@@ -193,6 +203,17 @@
     }
     prevFfmpegState = currentFf;
   });
+
+  const selectYtDlpChannel = async (value: string) => {
+    if (anyBusy || value === ytDlpChannel) return;
+    if (value !== YtdlpUpdateChannelEnum.STABLE && value !== YtdlpUpdateChannelEnum.NIGHTLY) return;
+    savingYtDlpChannel = true;
+    try {
+      await preferences.update("base.general.updateChannel", value);
+    } finally {
+      savingYtDlpChannel = false;
+    }
+  };
 
   const updateYtdlp = async () => {
     if (anyBusy || hasActiveDownloads) return;
@@ -340,8 +361,28 @@
 </script>
 
 <div class="space-y-4">
-  <div class="space-y-1.5">
-    <div class="flex items-center justify-between gap-3">
+  <div class="flex items-center justify-between gap-3">
+    <div class="min-w-0">
+      <div class="font-medium">Grabbr</div>
+      <p class="text-muted-foreground font-mono text-xs">{preferences.data.appVersion}</p>
+    </div>
+    <Button
+      size="sm"
+      class="shrink-0"
+      onclick={() => void checkAppUpdate()}
+      disabled={checkingAppUpdate}
+    >
+      {#if checkingAppUpdate}
+        <Spinner data-icon="inline-start" />
+        Checking...
+      {:else}
+        Check for Updates
+      {/if}
+    </Button>
+  </div>
+
+  <div class="space-y-1.5 border-t pt-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0">
         <div class="font-medium">yt-dlp</div>
         <p class="text-muted-foreground font-mono text-xs">{ytdlpVersion}</p>
@@ -372,6 +413,20 @@
             Cancel
           </Button>
         {:else}
+          <Select
+            type="single"
+            value={ytDlpChannel}
+            disabled={anyBusy || hasActiveDownloads}
+            onValueChange={selectYtDlpChannel}
+          >
+            <SelectTrigger aria-label="yt-dlp update channel" class="h-7 min-w-[92px] text-xs">
+              <span data-slot="select-value">{ytDlpChannelLabel}</span>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={YtdlpUpdateChannelEnum.STABLE} label="Stable" />
+              <SelectItem value={YtdlpUpdateChannelEnum.NIGHTLY} label="Nightly" />
+            </SelectContent>
+          </Select>
           <Button size="sm" onclick={updateYtdlp} disabled={anyBusy || hasActiveDownloads}>
             {#if ytDlpChecking}
               <Spinner data-icon="inline-start" />
@@ -486,25 +541,5 @@
       choose. For existing installs, select the <span class="font-mono">ffmpeg</span> executable
       (with <span class="font-mono">ffprobe</span> in the same folder).
     </p>
-  </div>
-
-  <div class="flex items-center justify-between gap-3 border-t pt-4">
-    <div class="min-w-0">
-      <div class="font-medium">Grabbr</div>
-      <p class="text-muted-foreground font-mono text-xs">{preferences.data.appVersion}</p>
-    </div>
-    <Button
-      size="sm"
-      class="shrink-0"
-      onclick={() => void checkAppUpdate()}
-      disabled={checkingAppUpdate}
-    >
-      {#if checkingAppUpdate}
-        <Spinner data-icon="inline-start" />
-        Checking...
-      {:else}
-        Check for Updates
-      {/if}
-    </Button>
   </div>
 </div>

@@ -14,17 +14,17 @@
     {
       icon: Film01Icon,
       title: "Video up to 8K",
-      body: "Pick a resolution and save as MP4, MKV, or WebM. Keep subtitles and chapters with the file.",
+      body: "Choose MP4, MKV, or WebM. Pick the video stream, audio tracks, and subtitles you want to keep.",
     },
     {
       icon: MusicNote02Icon,
       title: "Just the audio",
-      body: "Save space with MP3 or choose a lossless format like FLAC. Bring the cover art and track details along.",
+      body: "Save an MP3 or FLAC with cover art and track details. Split a long recording into a file for each chapter.",
     },
     {
       icon: PlayListIcon,
       title: "Whole playlists or a few favorites",
-      body: "Pick individual tracks or queue the entire list. Run up to three downloads at once and pause or resume as needed.",
+      body: "Select a few items, enter a range, or grab the whole list. Skip past downloads when you come back for new ones.",
     },
   ];
 
@@ -37,7 +37,7 @@
     {
       question: "How do I start a download?",
       answer:
-        "Open Grabbr and paste a link or drag it into the window. Choose audio or video, select your settings, and click Download. You can paste several links at once, one per line.",
+        "Paste a link, choose Audio or Video, and click Download. For a batch, paste one link per line. Grabbr runs up to three downloads at once. You can pause and resume them from the queue.",
     },
     {
       question: "Do I need to install yt-dlp or FFmpeg?",
@@ -45,14 +45,24 @@
         "Grabbr sets up yt-dlp, FFmpeg, and ffprobe the first time you open it. If you already have FFmpeg, you can point Grabbr to it during setup.",
     },
     {
+      question: "Can I save just part of a video?",
+      answer:
+        "Yes. Paste a link and open Download options beside it. Enter a start and end time to save a clip. Your usual settings stay the same for the next download.",
+    },
+    {
+      question: "How do I download only new playlist items?",
+      answer:
+        "In General, open Playlists and turn on Skip already downloaded. Grabbr remembers items you download from then on, even after you close the app. Resetting the archive clears that list and leaves your files alone.",
+    },
+    {
       question: "Can I skip sponsored segments?",
       answer:
-        "Yes. In Video settings, open SponsorBlock and choose which YouTube segments to remove or mark as chapters. All categories are off by default.",
+        "Yes. Open SponsorBlock in Video settings to remove sponsored segments or mark them as chapters. All categories are off by default.",
     },
     {
       question: "Where do my files go?",
       answer:
-        "You choose a folder on your computer. In General settings, set a default folder or have Grabbr ask every time. Right-click a completed download and choose Show in Folder to find it.",
+        "In General, choose a folder or have Grabbr ask each time. Under File Naming, you can add the channel, date, or playlist number to each title. Click Show in Folder on a finished download to find the file.",
     },
   ];
 </script>

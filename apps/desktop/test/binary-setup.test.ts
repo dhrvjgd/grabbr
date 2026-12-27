@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -18,6 +18,7 @@ import { Effect, Fiber, Layer, Stream } from "effect";
 import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
 import { BinarySetup, parseSha256Sums } from "../src/main/services/BinarySetup.ts";
 import { NodeChildProcessSpawnerLayer } from "../src/main/services/NodeChildProcessSpawner.ts";
+import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
 
 const fakeBinary = (label: string, exitCode = 0) =>
   `#!/bin/sh\necho "${label} 1.0.0"\nexit ${exitCode}\n`;
@@ -160,6 +161,40 @@ describe("BinarySetup", () => {
     });
 
     expect(existsSync(join(binDir, "yt-dlp"))).toBe(true);
+  });
+
+  test("managed yt-dlp installs pin both binary and checksum to the saved channel", async () => {
+    const binDir = join(makeTempDir(), "bin");
+    const layer = makeLayer(binDir).pipe(
+      Layer.provideMerge(PreferencesRepository.makeLayer(":memory:")),
+    );
+    const releases = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases";
+    const payload = fakeBinary("yt-dlp");
+    const digest = new Bun.CryptoHasher("sha256").update(payload).digest("hex");
+    const manifest = ["yt-dlp_macos", "yt-dlp_linux", "yt-dlp_linux_aarch64"]
+      .map((file) => `${digest}  ${file}`)
+      .join("\n");
+    const mockFetch = spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected download"))
+      .mockResolvedValueOnce(Response.redirect(`${releases}/tag/2026.06.05.232701`))
+      .mockResolvedValueOnce(new Response(payload))
+      .mockResolvedValueOnce(new Response(manifest));
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const prefs = yield* PreferencesRepository;
+          const setup = yield* BinarySetup;
+          yield* prefs.set("base.general.updateChannel", "nightly");
+          yield* setup.setupYtDlp;
+        }).pipe(Effect.provide(layer)),
+      );
+      const urls = mockFetch.mock.calls.map(([url]) => String(url));
+      expect(urls[0]).toBe(`${releases}/latest`);
+      expect(urls[1]).toStartWith(`${releases}/download/2026.06.05.232701/yt-dlp`);
+      expect(urls[2]).toBe(`${releases}/download/2026.06.05.232701/SHA2-256SUMS`);
+    } finally {
+      mockFetch.mockRestore();
+    }
   });
 
   test("setupYtDlp leaves nothing behind when the download fails", async () => {
@@ -513,7 +548,7 @@ describe("BinarySetup", () => {
       fetch(req) {
         const pathname = new URL(req.url).pathname;
         if (pathname === "/SHA2-256SUMS") {
-          return new Response(`${activeDigest}  yt-dlp\n`);
+          return new Response(activeDigest ? `${activeDigest}  yt-dlp\n` : "");
         }
         return new Response(payload);
       },
@@ -544,6 +579,12 @@ describe("BinarySetup", () => {
       BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(badLayer)),
     );
     expect(exit._tag).toBe("Failure");
+    expect(existsSync(join(badBinDir, "yt-dlp"))).toBe(false);
+    activeDigest = "";
+    const missing = await Effect.runPromiseExit(
+      BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(badLayer)),
+    );
+    expect(missing._tag).toBe("Failure");
     expect(existsSync(join(badBinDir, "yt-dlp"))).toBe(false);
   });
 

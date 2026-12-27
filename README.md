@@ -6,19 +6,24 @@ Desktop media downloader built on Electron, `yt-dlp`, and `FFmpeg`.
 
 - Audio and video queues run up to 3 concurrent downloads. Each card shows progress, speed, ETA, and a thumbnail, with pause, resume, retry, cancel, and taskbar progress sync. Linux and macOS pause with `SIGSTOP`; Windows resumes from the `.part` file.
 - Drag or paste any supported URL into the window, including multi-line batches. Filter the queue (`All`, `Active`, `Done`, `Failed`), search items once four or more are listed, retry or clear failed items in bulk, and right-click cards for Open File, Show in Folder, Copy File Path, Copy URL, Copy Error, Retry, and Dismiss or Remove.
-- Playlist links download the full playlist with item counters (`Item 3/12`). Click `Select Items` to preview a playlist and pick specific entries before starting. Single-video links with a `list` parameter download only that video.
-- SponsorBlock is a collapsible section in Video settings where each YouTube category (`Sponsor`, `Self-promo`, `Interaction`, `Intro`, `Outro`, `Filler`, `Hook`, `Preview`, `Non-music`) can be set independently to `Off`, `Mark` (embeds as chapter markers without cutting), or `Remove` (cuts the segment out of the file). All categories default to `Off`.
+- Open **Download options** beside the URL to preview a link. Choose a format, language, subtitle mode, time range or filename for that download. Saved defaults stay intact. On supported live streams, you can start from the beginning.
+- Playlist links download the whole list by default. Load more entries, select individual items, or enter a range such as `1-5, 8, 12-`. A video link with a `list` parameter still downloads just that video.
+- In **General → Playlists**, choose subfolders, reverse or shuffle the order, limit the number of downloads, and filter by date or file size. **Skip already downloaded** remembers media IDs across sessions. Resetting the archive clears those IDs and leaves your files alone.
+- In **General → File Naming**, arrange the playlist number, title, channel, upload date, resolution and video ID. Preview the result and select a separator.
+- **Chapters** can embed markers, split a file by chapter, or remove chapters by name or pattern. **Save Extras** can save a thumbnail, description, metadata JSON with optional comments, and a shortcut to the source.
+- **Video → SponsorBlock** lets you mark or remove categories such as sponsors, intros and outros on YouTube. Highlights and chapter markers can only be marked. Categories default to off.
 - Audio defaults to best-quality `MP3` with thumbnail, chapter, and metadata embedding, and supports `FLAC`, `ALAC`, `WAV`, `OPUS`, `M4A`, `MP3`, and `VORBIS` with bitrate selection.
 - Video defaults to best quality in `MP4` with thumbnail, chapter, subtitle, and metadata embedding, and supports resolutions from `144p` to `8K` in `MP4`, `MKV`, or `WEBM`.
+- Pick exact video and audio streams from the source or keep multiple tracks. If the requested video container differs from the downloaded file, Grabbr uses FFmpeg to copy compatible streams and convert incompatible ones.
 - Stream sorting handles video codec (`AV1`, `VP9.2`, `VP9`, `H265`, `H264`), audio codec (`Opus`, `AAC`, `FLAC`, `MP3`), dynamic range (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`), max FPS, smaller file size, and custom priority order.
 - Re-encoding in Video settings shows live conversion progress. Choose an encoder (`CPU`, `NVIDIA`, `AMD`, `Intel`, `Apple` VideoToolbox, or `VAAPI`), video codec (including `AV1` where supported), audio codec, and quality tier. `Keep HDR` preserves HDR when present; turning it off tone-maps HDR to SDR using `zscale` while leaving SDR video unchanged.
-- Experimental options include YouTube `player_client` selection, network proxy, speed limit, concurrent fragments, cookies from browser, session-only `cookies.txt` held in memory rather than SQLite, and a live command preview.
+- **Advanced** includes player clients, network settings, request delays, speed limits, parallel fragments, retries, external downloaders, browser profiles and session-only `cookies.txt` files. Command preview is available in development builds.
 - Duplicate output files follow `Skip`, `Keep Both`, or `Replace`. Restarting the app restores the queue and marks interrupted downloads as failed so Retry resumes from `.part` files.
 - Grabbr checks connectivity before starting downloads and shows online/offline notifications without hard-blocking local or proxy-routed URLs.
 - Common `yt-dlp` errors include plain-language explanations and suggested fixes.
 - General settings cover light, dark, and system themes, ask-each-time or fixed output folders, download history limits, and preference reset with confirmation.
 - First-run setup downloads and verifies `FFmpeg`, `ffprobe`, and `yt-dlp` with live progress into the folder shared with PostKit (`~/.local/bin` on Linux and macOS, or `%LOCALAPPDATA%\ffmpeg\bin` on Windows), or lets you pick another folder or existing `FFmpeg` binary.
-- `yt-dlp` checks for updates 5 seconds after launch and every 24 hours when idle. Updates settings also check for app updates and show whether the installed `FFmpeg` build supports `zscale` HDR tone mapping. Grabbr locks new downloads during binary updates and locks updates while downloads run.
+- Choose the Stable or Nightly channel for `yt-dlp` in **General**. Grabbr checks for `yt-dlp` updates 5 seconds after launch and every 24 hours when idle. Updates settings also check for app updates and show whether the installed `FFmpeg` build supports `zscale` HDR tone mapping. Grabbr locks new downloads during binary updates and locks updates while downloads run.
 
 ## Tech stack
 
