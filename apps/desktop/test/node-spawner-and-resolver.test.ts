@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { Deferred, Effect, Exit, Fiber, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -83,6 +83,39 @@ describe("NodeChildProcessSpawner and BinaryResolver", () => {
       alive = false;
     }
     expect(alive).toBe(false);
+  });
+
+  test("skips partial FFmpeg installs in PATH and shared directories", async () => {
+    const userDataDir = makeTempDir();
+    const ffmpegBinDir = makeTempDir();
+    const resourcesDir = makeTempDir();
+    const bin = join(resourcesDir, "bin");
+    const partial = makeTempDir();
+    const ext = process.platform === "win32" ? ".exe" : "";
+    mkdirSync(bin);
+    const writeTool = (dir: string, name: string) => {
+      const path = join(dir, name + ext);
+      writeFileSync(path, name, { mode: 0o755 });
+      return path;
+    };
+    writeTool(bin, "yt-dlp");
+    const ffmpeg = writeTool(bin, "ffmpeg");
+    const ffprobe = writeTool(bin, "ffprobe");
+    writeTool(ffmpegBinDir, "ffmpeg");
+    writeTool(partial, "ffprobe");
+    const layer = BinaryResolver.makeLayerNoDeps({ userDataDir, ffmpegBinDir, resourcesDir });
+    const originalPath = process.env["PATH"];
+    try {
+      for (const path of [[partial, bin], [partial], [ffmpegBinDir, partial]]) {
+        process.env["PATH"] = path.join(delimiter);
+        const pair = await Effect.runPromise(
+          BinaryResolver.use((r) => r.paths).pipe(Effect.provide(layer)),
+        );
+        expect(pair).toMatchObject({ ffmpeg, ffprobe });
+      }
+    } finally {
+      process.env["PATH"] = originalPath;
+    }
   });
 
   test("BinaryResolver resolves userData/bin ahead of resourcesDir and fails when missing", async () => {

@@ -100,7 +100,7 @@ export const registerIpcHandlers = <E>(
           binary: binaryLabel,
           message:
             lock === "downloads-active"
-              ? "Cannot modify tools while downloads are in progress"
+              ? "Cannot modify tools while downloads or previews are in progress"
               : "Another binary update is already in progress",
         });
       }
@@ -353,7 +353,7 @@ export const registerIpcHandlers = <E>(
               binary: "yt-dlp",
               message:
                 lock === "downloads-active"
-                  ? "Cannot install yt-dlp while downloads are in progress"
+                  ? "Cannot install yt-dlp while downloads or previews are in progress"
                   : "Another binary update is already in progress",
             });
           }

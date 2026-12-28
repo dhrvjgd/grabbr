@@ -4,6 +4,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { BinaryNotFoundError } from "../errors.ts";
 import {
+  findSystemFfmpegPair,
   isExecutableFileSync,
   readSavedToolchainConfigSync,
   resolveDefaultFfmpegBinDir,
@@ -27,6 +28,7 @@ export class BinaryResolver extends Context.Service<
   {
     readonly paths: Effect.Effect<BinaryPaths, BinaryNotFoundError>;
     readonly resolveBinary: (name: string) => Effect.Effect<string, BinaryNotFoundError>;
+    readonly recordFfmpegProbe?: (ffmpeg: string, works: boolean) => void;
   }
 >()("grabbr/desktop/BinaryResolver") {
   static readonly makeLayerNoDeps = (config: BinaryResolverConfig): Layer.Layer<BinaryResolver> =>
@@ -36,6 +38,13 @@ export class BinaryResolver extends Context.Service<
         const isWindows = process.platform === "win32";
         const exeName = (base: string) => (isWindows ? `${base}.exe` : base);
         const defaultFfmpegDir = config.ffmpegBinDir ?? resolveDefaultFfmpegBinDir();
+        // Executable permissions alone don't mean both tools can start. Keep
+        // failed probes local to this session so setup can retry the saved paths.
+        const failedPairs = new Set<string>();
+        const recordFfmpegProbe = (ffmpeg: string, works: boolean) => {
+          if (works) failedPairs.delete(ffmpeg);
+          else failedPairs.add(ffmpeg);
+        };
 
         // Deliberately no `process.cwd()/bin` candidate so the launch directory
         // can never shadow trusted binary locations.
@@ -62,6 +71,7 @@ export class BinaryResolver extends Context.Service<
             if (saved) {
               searched.push(saved.ffmpegPath, saved.ffprobePath);
               if (
+                !failedPairs.has(saved.ffmpegPath) &&
                 isExecutableFileSync(saved.ffmpegPath) &&
                 isExecutableFileSync(saved.ffprobePath)
               ) {
@@ -69,27 +79,17 @@ export class BinaryResolver extends Context.Service<
               }
             }
 
-            const onPath = findExecutable(filename) ?? findExecutable(baseName);
-            const peerName = baseName === "ffmpeg" ? "ffprobe" : "ffmpeg";
-            const peerOnPath = findExecutable(exeName(peerName)) ?? findExecutable(peerName);
+            const system = findSystemFfmpegPair(failedPairs);
             searched.push(`PATH:${filename}`);
-            // Require both ffmpeg and ffprobe on PATH so Grabbr never mixes mismatched builds.
-            if (onPath && peerOnPath) {
-              return onPath;
-            }
+            if (system) return system[baseName];
 
-            const sharedCandidate = join(defaultFfmpegDir, filename);
-            searched.push(sharedCandidate);
-            if (isExecutableFileSync(sharedCandidate)) {
-              return sharedCandidate;
-            }
-
-            for (const dir of bundledDirectories) {
+            const peer = exeName(baseName === "ffmpeg" ? "ffprobe" : "ffmpeg");
+            for (const dir of [defaultFfmpegDir, ...bundledDirectories]) {
               const candidate = join(dir, filename);
               searched.push(candidate);
-              if (isExecutableFileSync(candidate)) {
+              if (failedPairs.has(join(dir, exeName("ffmpeg")))) continue;
+              if (isExecutableFileSync(candidate) && isExecutableFileSync(join(dir, peer)))
                 return candidate;
-              }
             }
 
             return yield* new BinaryNotFoundError({
@@ -132,6 +132,7 @@ export class BinaryResolver extends Context.Service<
         return BinaryResolver.of({
           paths,
           resolveBinary,
+          recordFfmpegProbe,
         });
       }),
     );

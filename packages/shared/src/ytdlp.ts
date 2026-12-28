@@ -550,7 +550,8 @@ export const applyMultistreamsToFormat = (
   const { audioMultistreams, videoMultistreams, audioLang } = options ?? {};
   const normalized = normalizeVideoFormatSelector(format);
   const lang = audioMultistreams ? undefined : normalizeAudioLanguage(audioLang);
-  if (!lang && !audioMultistreams && !videoMultistreams) return normalized;
+  const heightMatch = VIDEO_HEIGHT_SELECTOR_RE.exec(normalized);
+  if (!heightMatch && !lang && !audioMultistreams && !videoMultistreams) return normalized;
 
   const filters = lang ? [`[language=${lang}]`] : [];
   if (lang && !lang.includes("-")) filters.push(`[language^=${lang}-]`);
@@ -559,7 +560,6 @@ export const applyMultistreamsToFormat = (
     : filters.map((filter) => "ba" + filter);
   if (normalized === "bestaudio/best") return [...audioChoices, normalized].join("/");
 
-  const heightMatch = VIDEO_HEIGHT_SELECTOR_RE.exec(normalized);
   if (!heightMatch && normalized !== "bv+ba/best") return normalized;
   const height = heightMatch ? `[height<=${heightMatch[1]!}]` : "";
   const video = videoMultistreams
@@ -570,7 +570,11 @@ export const applyMultistreamsToFormat = (
   const audio = audioChoices.length ? `(${[...audioChoices, "ba"].join("/")})` : "ba";
   const fallbacks = filters.map((filter) => `b${height}${filter}`);
   if (height) fallbacks.push(`b${height}`);
-  return [`${video}+${audio}`, ...fallbacks, "best"].join("/");
+  fallbacks.push("best");
+  // "best" needs a combined stream. When even the smallest split video
+  // exceeds the preset, keep audio and use the lowest available video.
+  if (height) fallbacks.push(`wv+${audio}`);
+  return [`${video}+${audio}`, ...fallbacks].join("/");
 };
 
 export const applyAudioLanguageToFormat = (format: string, audioLang?: string | null): string =>

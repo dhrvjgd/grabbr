@@ -186,6 +186,16 @@ export type MediaUrl = typeof MediaUrlSchema.Type;
 export const decodeMediaUrl = Schema.decodeUnknownEffect(MediaUrlSchema);
 export const isValidUrl = (url: string): boolean => isSupportedMediaUrl(url);
 
+// URI lists can have comment lines. A single-line input displays a batch
+// separated by spaces, so require every word on each line to be a valid URL.
+export const parseMediaUrls = (input: string): string[] =>
+  input.split(/[\r\n]+/).flatMap((raw) => {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) return [];
+    const parts = line.split(/\s+/);
+    return parts.every(isValidUrl) ? parts.map(normalizeMediaUrl) : [];
+  });
+
 /**
  * A URL that targets a whole playlist rather than a single video:
  * `/playlist?list=…`, `/embed/videoseries?list=…`, or `/watch?list=…` with no `v=` video.

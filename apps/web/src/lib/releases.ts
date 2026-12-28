@@ -159,6 +159,19 @@ export const buildsFromReleaseAssets = (
 
 type FetchRelease = (url: string, init: RequestInit) => Promise<Response>;
 
+const isReleaseInstaller = (asset: ReleaseAsset): boolean => {
+  if (typeof asset?.browser_download_url !== "string") return false;
+  try {
+    const url = new URL(asset.browser_download_url);
+    const prefix = `${RELEASES_URL}/download/`;
+    if (!url.href.startsWith(prefix)) return false;
+    const [tag, file, ...rest] = url.href.slice(prefix.length).split("/");
+    return Boolean(tag) && file === asset.name && !rest.length;
+  } catch {
+    return false;
+  }
+};
+
 const loadLatestBuilds = async (fetchFn: FetchRelease): Promise<readonly PlatformBuild[]> => {
   try {
     const response = await fetchFn("https://api.github.com/repos/dhrvjgd/grabbr/releases/latest", {
@@ -168,13 +181,7 @@ const loadLatestBuilds = async (fetchFn: FetchRelease): Promise<readonly Platfor
     if (!response.ok) return PLATFORM_BUILDS;
     const data = (await response.json()) as { assets?: readonly ReleaseAsset[] } | null;
     if (!Array.isArray(data?.assets)) return PLATFORM_BUILDS;
-    return buildsFromReleaseAssets(
-      data.assets.filter(
-        (asset: ReleaseAsset) =>
-          typeof asset?.browser_download_url === "string" &&
-          asset.browser_download_url.startsWith(`${RELEASES_URL}/download/`),
-      ),
-    );
+    return buildsFromReleaseAssets(data.assets.filter(isReleaseInstaller));
   } catch {
     return PLATFORM_BUILDS;
   }

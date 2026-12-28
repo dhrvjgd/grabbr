@@ -40,6 +40,10 @@ class PreferencesState {
     }
   }
 
+  whenSaved(): Promise<void> {
+    return this.writeChain;
+  }
+
   load(): Promise<boolean> {
     return this.enqueue(() => this.read());
   }

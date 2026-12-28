@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { BinariesStatus, DownloadOverrides, MediaProbeResult } from "@grabbr/contracts/rpc";
   import { DEFAULT_MAX_CONCURRENT_DOWNLOADS, MediaTypeEnum } from "@grabbr/shared/preferences";
-  import { isPlaylistUrl, isValidUrl, normalizeMediaUrl } from "@grabbr/shared/url";
+  import { isPlaylistUrl, isValidUrl, normalizeMediaUrl, parseMediaUrls } from "@grabbr/shared/url";
   import { FilterHorizontalIcon, FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ModeWatcher } from "mode-watcher";
@@ -98,7 +98,7 @@
       void (async () => {
         try {
           const text = (await navigator.clipboard.readText()).trim();
-          if (text && isValidUrl(text)) submitCandidate(text);
+          if (text) submitCandidate(parseMediaUrls(text));
         } catch {
           // Clipboard unavailable; the input's own paste still works.
         }
@@ -176,6 +176,7 @@
   });
 
   let url = $state("");
+  const inputUrls = $derived(parseMediaUrls(url));
   let binariesReady = $state(false);
   let binariesChecked = $state(false);
   let binariesCheckError = $state("");
@@ -199,7 +200,7 @@
     return list.some((t) => t === "text/uri-list" || t === "text/plain");
   };
 
-  const submitCandidate = (candidate: string) => {
+  const submitCandidate = (urls: readonly string[]) => {
     if (
       isAnyBinaryUpdating() ||
       previewLoading ||
@@ -209,28 +210,12 @@
     ) {
       return;
     }
-    const trimmed = candidate.trim();
-    if (!trimmed) return;
-    const lines = trimmed
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("#"));
-    if (lines.length > 1) {
-      const validLines = lines.filter((l) => isValidUrl(l));
-      if (validLines.length === 0) {
-        toast.warning("No valid URLs found", { richColors: true });
-        return;
-      }
-      void addBatchDownloads(validLines);
-      return;
+    if (urls.length > 1) {
+      void addBatchDownloads(urls);
+    } else if (urls[0]) {
+      url = urls[0];
+      void addDownload();
     }
-    if (!isValidUrl(trimmed)) {
-      toast.warning("Invalid URL", { richColors: true });
-      return;
-    }
-    const normalized = normalizeMediaUrl(trimmed);
-    url = normalized;
-    void addDownload(normalized);
   };
 
   const onDragEnter = (event: DragEvent) => {
@@ -254,10 +239,14 @@
     dragActive = false;
     if (isAnyBinaryUpdating() || previewLoading || !isUrlDrag(event)) return;
     const transfer = event.dataTransfer;
-    const uriList = transfer?.getData("text/uri-list")?.trim();
-    const uri = uriList?.split(/\r?\n/).find((line) => line && !line.startsWith("#"));
-    const plain = transfer?.getData("text/plain")?.trim();
-    submitCandidate(plain || uri || "");
+    const uriList = parseMediaUrls(transfer?.getData("text/uri-list") ?? "");
+    const plain = parseMediaUrls(transfer?.getData("text/plain") ?? "");
+    const urls = plain.length > uriList.length ? plain : uriList;
+    if (!urls.length) {
+      toast.warning("No valid URLs found", { richColors: true });
+      return;
+    }
+    submitCandidate(urls);
   };
 
   const startSingleDownload = async (
@@ -298,7 +287,7 @@
     }
   };
 
-  const addBatchDownloads = async (urls: ReadonlyArray<string>) => {
+  const addBatchDownloads = async (urls: ReadonlyArray<string>, input?: string) => {
     if (submitting || previewLoading || isAnyBinaryUpdating()) return;
     submitting = true;
     try {
@@ -306,6 +295,7 @@
       for (const entry of urls) {
         await startSingleDownload(entry);
       }
+      if (url === input) url = "";
       toast.success(`Queued ${urls.length} downloads`);
     } catch (error) {
       toast.error(
@@ -317,31 +307,6 @@
     }
   };
 
-  const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
-  const PROBE_CACHE_MAX_ENTRIES = 20;
-  const probeCache = new Map<string, { result: MediaProbeResult; fetchedAt: number }>();
-
-  const probeCacheKey = (normalizedUrl: string): string =>
-    JSON.stringify([
-      normalizedUrl,
-      preferences.data.base.videoSelection.noPlaylist,
-      preferences.data.base.videoSelection.yesPlaylist,
-      preferences.data.base.filesystem.noCookies,
-      preferences.data.base.filesystem.noCookiesFromBrowser,
-      preferences.data.base.general.jsRuntimes,
-      preferences.data.base.general.noJsRuntimes,
-      preferences.data.base.general.noRemoteComponents,
-      preferences.data.base.network,
-      preferences.data.base.geoRestriction,
-      preferences.data.base.workarounds?.noCheckCertificates,
-      preferences.data.base.workarounds?.legacyServerConnect,
-      preferences.data.base.workarounds?.preferInsecure,
-      preferences.data.base.filesystem.cookies ?? "",
-      preferences.data.base.filesystem.cookiesFromBrowser ?? "",
-      preferences.data.base.extractor?.playerClient ?? "",
-      preferences.data.base.general.remoteComponents ?? "",
-    ]);
-
   const openPreview = async (input?: string) => {
     if (previewLoading || submitting || isAnyBinaryUpdating()) return;
     const rawUrl = (input ?? url).trim();
@@ -350,23 +315,10 @@
       return;
     }
     const normalizedUrl = normalizeMediaUrl(rawUrl);
-    const cacheKey = probeCacheKey(normalizedUrl);
-    const cached = probeCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < PROBE_CACHE_TTL_MS) {
-      downloadOptionsProbe = cached.result;
-      return;
-    }
     previewLoading = true;
     try {
-      const result = await rpc.request.probeUrl({ url: normalizedUrl });
-      probeCache.delete(cacheKey);
-      probeCache.set(cacheKey, { result, fetchedAt: Date.now() });
-      while (probeCache.size > PROBE_CACHE_MAX_ENTRIES) {
-        const oldestKey = probeCache.keys().next().value;
-        if (oldestKey === undefined) break;
-        probeCache.delete(oldestKey);
-      }
-      downloadOptionsProbe = result;
+      await preferences.whenSaved();
+      downloadOptionsProbe = await rpc.request.probeUrl({ url: normalizedUrl });
     } catch (error) {
       toast.error(
         error instanceof Error && error.message ? error.message : "Could not load options",
@@ -402,7 +354,7 @@
     }
   };
 
-  const addDownload = async (input?: string) => {
+  const addDownload = async () => {
     if (submitting || previewLoading) return;
     if (isAnyBinaryUpdating()) {
       const label = updatingBinaryLabel();
@@ -411,7 +363,8 @@
       });
       return;
     }
-    const rawInput = (input ?? url).trim();
+    if (inputUrls.length > 1) return addBatchDownloads(inputUrls, url);
+    const rawInput = url.trim();
     if (!isValidUrl(rawInput)) {
       toast.warning("Invalid URL", { richColors: true });
       return;
@@ -491,13 +444,13 @@
                 onSubmit={() => {
                   void addDownload();
                 }}
-                disabled={isAnyBinaryUpdating() || previewLoading}
+                disabled={isAnyBinaryUpdating() || previewLoading || submitting}
               />
             </div>
             <ToggleGroup
               type="single"
               spacing={1}
-              disabled={isAnyBinaryUpdating() || previewLoading}
+              disabled={isAnyBinaryUpdating() || previewLoading || submitting}
               class="h-8 rounded-[12px] border border-black/10 bg-white/80 p-0.5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-neutral-900/75"
               value={preferences.data.type}
               onValueChange={(value) => {
@@ -571,14 +524,14 @@
               disabled={isAnyBinaryUpdating() ||
                 previewLoading ||
                 submitting ||
-                !isValidUrl(url.trim())}
+                inputUrls.length === 0}
               onclick={() => void addDownload()}
               class="bg-foreground text-background hover:bg-foreground/90 h-8 rounded-[12px] px-3 pt-px text-[13px] leading-none shadow-sm"
             >
               {#if submitting}
                 <Spinner class="size-3.5" />
               {:else}
-                Download
+                {inputUrls.length > 1 ? `Download (${inputUrls.length})` : "Download"}
               {/if}
             </Button>
           </div>

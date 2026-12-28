@@ -1,15 +1,16 @@
-import type {
-  DownloadCancelPayload,
-  DownloadCompletePayload,
-  DownloadErrorPayload,
-  DownloadExistsPayload,
-  DownloadInitPayload,
-  DownloadOverrides,
-  DownloadPausedPayload,
-  DownloadProgressPayload,
-  DownloadResumedPayload,
-  DownloadStagePayload,
-  DownloadStartPayload,
+import {
+  type DownloadCancelPayload,
+  type DownloadCompletePayload,
+  type DownloadErrorPayload,
+  type DownloadExistsPayload,
+  type DownloadInitPayload,
+  type DownloadOverrides,
+  DownloadOverridesSchema,
+  type DownloadPausedPayload,
+  type DownloadProgressPayload,
+  type DownloadResumedPayload,
+  type DownloadStagePayload,
+  type DownloadStartPayload,
 } from "@grabbr/contracts/rpc";
 import {
   DEFAULT_MAX_CONCURRENT_DOWNLOADS,
@@ -23,6 +24,8 @@ import {
   normalizeAudioLanguage,
   normalizeVideoFormatSelector,
 } from "@grabbr/shared/ytdlp";
+import { Schema } from "effect";
+import { toast } from "svelte-sonner";
 
 import { preferences } from "#lib/preferences.svelte";
 import { rpc } from "#lib/rpc";
@@ -59,6 +62,14 @@ export type DownloadItem = {
 };
 
 export const sourceForUrl = (url: string): string => sharedSourceForUrl(url);
+
+export const buildRetryRequest = (item: DownloadItem, mode: "default" | "replace" | "copy") => ({
+  url: item.url,
+  ...(mode === "replace" ? { overwrite: true } : {}),
+  ...(mode !== "default" && item.filePath ? { saveAsPath: item.filePath } : {}),
+  ...(item.playlistItems ? { playlistItems: item.playlistItems } : {}),
+  overrides: { ...$state.snapshot(item.overrides), type: item.overrides?.type ?? item.mediaType },
+});
 
 export const summaryForPreferences = (data: Preferences, overrides?: DownloadOverrides): string => {
   const mediaType = overrides?.type ?? data.type;
@@ -112,6 +123,7 @@ export const summaryForPreferences = (data: Preferences, overrides?: DownloadOve
 };
 
 export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<boolean> => {
+  await preferences.whenSaved();
   const { downloadMode, base } = preferences.data;
   const ask = downloadMode === DownloadModeEnum.ASK && promptWhenAskSet;
   if (!ask && base.filesystem.output) return true;
@@ -121,7 +133,11 @@ export const ensureOutputDirectory = async (promptWhenAskSet: boolean): Promise<
   return preferences.update("base.filesystem.output", selectedPath);
 };
 
+const isTerminal = (item: DownloadItem): boolean =>
+  item.status === "done" || item.status === "failed" || item.status === "exists";
+
 const STORAGE_KEY = "grabbr-downloads-v1";
+const isDownloadOverrides = Schema.is(DownloadOverridesSchema);
 
 const resetPlaylistProgress = (item: DownloadItem, nextIndex: number | undefined): void => {
   if (nextIndex === undefined || item.playlistIndex === nextIndex) return;
@@ -168,6 +184,10 @@ export const loadPersistedDownloads = (): DownloadItem[] => {
           typeof item.url !== "string" ||
           typeof item.title !== "string" ||
           typeof item.source !== "string" ||
+          (item.mediaType !== "video" && item.mediaType !== "audio") ||
+          (item.overrides !== undefined && !isDownloadOverrides(item.overrides)) ||
+          (item.thumbnail != null && typeof item.thumbnail !== "string") ||
+          (item.playlistItems != null && typeof item.playlistItems !== "string") ||
           (item.filePath != null && typeof item.filePath !== "string") ||
           !["waiting", "downloading", "paused", "exists", "failed", "done"].includes(item.status)
         )
@@ -202,10 +222,10 @@ export const loadPersistedDownloads = (): DownloadItem[] => {
   }
 };
 
-class DownloadsState {
+export class DownloadsState {
   items = $state<Array<DownloadItem>>([]);
   private dismissedReplaceIds = $state<Array<string>>([]);
-  private readonly recentlyPrunedTerminalIds = new Map<string, number>();
+  private readonly recentlyRemovedIds = new Map<string, number>();
 
   get pendingReplaceItem(): DownloadItem | undefined {
     return this.items.find(
@@ -219,22 +239,21 @@ class DownloadsState {
     }
   }
 
-  private rememberPrunedTerminal(item: DownloadItem): void {
-    if (item.status !== "done" && item.status !== "failed") return;
-    this.recentlyPrunedTerminalIds.set(item.id, Date.now());
-    while (this.recentlyPrunedTerminalIds.size > 256) {
-      const oldestId = this.recentlyPrunedTerminalIds.keys().next().value;
+  private rememberRemoved(id: string): void {
+    this.recentlyRemovedIds.set(id, Date.now());
+    while (this.recentlyRemovedIds.size > 256) {
+      const oldestId = this.recentlyRemovedIds.keys().next().value;
       if (oldestId === undefined) break;
-      this.recentlyPrunedTerminalIds.delete(oldestId);
+      this.recentlyRemovedIds.delete(oldestId);
     }
   }
 
-  private wasRecentlyPruned(id: string): boolean {
+  private wasRecentlyRemoved(id: string): boolean {
     const expiredAt = Date.now() - 30_000;
-    for (const [terminalId, prunedAt] of this.recentlyPrunedTerminalIds) {
-      if (prunedAt < expiredAt) this.recentlyPrunedTerminalIds.delete(terminalId);
+    for (const [terminalId, prunedAt] of this.recentlyRemovedIds) {
+      if (prunedAt < expiredAt) this.recentlyRemovedIds.delete(terminalId);
     }
-    return this.recentlyPrunedTerminalIds.has(id);
+    return this.recentlyRemovedIds.has(id);
   }
 
   activeCountExcluding(id?: string): number {
@@ -270,7 +289,7 @@ class DownloadsState {
 
     completed.sort((a, b) => (a.completedAt ?? 0) - (b.completedAt ?? 0));
     const pruned = completed.slice(0, excess);
-    for (const item of pruned) this.rememberPrunedTerminal(item);
+    for (const item of pruned) this.rememberRemoved(item.id);
     const oldest = new Set(pruned);
     this.items = this.items.filter((item) => !oldest.has(item));
   }
@@ -288,7 +307,7 @@ class DownloadsState {
     // A fast failure/completion event can beat the startDownload RPC response.
     // If history retention already pruned that terminal row, don't recreate it
     // as a permanently active item when the response arrives.
-    if (this.wasRecentlyPruned(item.id)) return;
+    if (this.wasRecentlyRemoved(item.id)) return;
 
     const existing = this.find(item.id);
     if (!existing) {
@@ -325,9 +344,10 @@ class DownloadsState {
   }
 
   applyInit({ id, url, source }: DownloadInitPayload): void {
-    if (this.wasRecentlyPruned(id)) return;
+    if (this.wasRecentlyRemoved(id)) return;
     const existing = this.find(id);
     if (existing) {
+      if (isTerminal(existing)) return;
       existing.url = url;
       existing.source = source ?? sourceForUrl(url);
       if (existing.status === "waiting") {
@@ -351,8 +371,9 @@ class DownloadsState {
   }
 
   applyStart(payload: DownloadStartPayload): void {
-    if (this.wasRecentlyPruned(payload.id)) return;
+    if (this.wasRecentlyRemoved(payload.id)) return;
     const existing = this.find(payload.id);
+    if (existing && isTerminal(existing)) return;
     if (!existing) {
       this.items.push({
         id: payload.id,
@@ -391,15 +412,7 @@ class DownloadsState {
 
   applyProgress(payload: DownloadProgressPayload): void {
     const existing = this.find(payload.id);
-    if (!existing) return;
-    if (
-      existing.status === "paused" ||
-      existing.status === "done" ||
-      existing.status === "failed" ||
-      existing.status === "exists"
-    ) {
-      return;
-    }
+    if (!existing || existing.status === "paused" || isTerminal(existing)) return;
     resetPlaylistProgress(existing, payload.playlistIndex);
     if (payload.playlistCount !== undefined) {
       existing.playlistCount = payload.playlistCount;
@@ -432,7 +445,7 @@ class DownloadsState {
   applyStage({ id, stage, percent }: DownloadStagePayload): void {
     const existing = this.find(id);
     if (!existing) return;
-    if (existing.status === "done" || existing.status === "failed") return;
+    if (isTerminal(existing)) return;
     const prevStage = existing.stage;
     existing.stage = stage || undefined;
     existing.stagePercent = stage ? percent : undefined;
@@ -446,8 +459,19 @@ class DownloadsState {
   }
 
   applyComplete(payload: DownloadCompletePayload): void {
-    if (this.wasRecentlyPruned(payload.id)) return;
+    if (this.wasRecentlyRemoved(payload.id)) return;
     const existing = this.find(payload.id);
+    if (existing && isTerminal(existing)) return;
+    // Keep the previous working file in history until a successful replacement,
+    // even when the completion event beats the retry RPC response.
+    if (payload.filePath && !payload.playlistCount) {
+      this.items = this.items.filter((item) => {
+        if (item.status !== "done" || item.playlistCount || item.filePath !== payload.filePath)
+          return true;
+        this.rememberRemoved(item.id);
+        return false;
+      });
+    }
     const completedAt = Date.now();
     if (!existing) {
       this.items.push({
@@ -483,8 +507,9 @@ class DownloadsState {
   }
 
   applyExists(payload: DownloadExistsPayload): void {
-    if (this.wasRecentlyPruned(payload.id)) return;
+    if (this.wasRecentlyRemoved(payload.id)) return;
     const existing = this.find(payload.id);
+    if (existing && isTerminal(existing)) return;
     if (!existing) {
       this.items.push({
         id: payload.id,
@@ -522,8 +547,12 @@ class DownloadsState {
   }
 
   applyError(payload: DownloadErrorPayload): void {
-    if (this.wasRecentlyPruned(payload.id)) return;
+    if (this.wasRecentlyRemoved(payload.id)) return;
     const existing = this.find(payload.id);
+    if (existing && isTerminal(existing)) return;
+    if (preferences.data.downloadHistoryLimit === 0) {
+      toast.error(payload.msg, { richColors: true });
+    }
     const completedAt = Date.now();
     if (!existing) {
       this.items.push({
@@ -555,21 +584,14 @@ class DownloadsState {
   }
 
   applyCancel({ id }: DownloadCancelPayload): void {
-    this.dismissedReplaceIds = this.dismissedReplaceIds.filter((itemId) => itemId !== id);
-    this.items = this.items.filter((item) => item.id !== id);
-    this.persist();
+    const item = this.find(id);
+    if (!item || !isTerminal(item)) this.remove(id);
   }
 
   applyPaused({ id }: DownloadPausedPayload): void {
     const existing = this.find(id);
     if (!existing) return;
-    if (
-      existing.status === "done" ||
-      existing.status === "failed" ||
-      existing.status === "exists"
-    ) {
-      return;
-    }
+    if (isTerminal(existing)) return;
     existing.status = "paused";
     existing.speed = undefined;
     existing.eta = undefined;
@@ -587,6 +609,7 @@ class DownloadsState {
   }
 
   remove(id: string): void {
+    this.rememberRemoved(id);
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter((itemId) => itemId !== id);
     this.items = this.items.filter((item) => item.id !== id);
     this.persist();
@@ -595,27 +618,17 @@ class DownloadsState {
   applyRetry(
     original: DownloadItem,
     newId: string,
-    meta: { mediaType: MediaType; summary: string; dedupeFilePath?: string },
+    meta: { mediaType: MediaType; summary: string },
   ): void {
-    if (this.wasRecentlyPruned(newId)) return;
     const oldId = original.id;
+    if (this.wasRecentlyRemoved(newId)) {
+      this.remove(oldId);
+      return;
+    }
+    this.rememberRemoved(oldId);
     this.dismissedReplaceIds = this.dismissedReplaceIds.filter(
       (itemId) => itemId !== oldId && itemId !== newId,
     );
-    if (meta.dedupeFilePath) {
-      const normalizedTarget = meta.dedupeFilePath.toLowerCase();
-      this.items = this.items.filter(
-        (item) =>
-          item.id === oldId ||
-          item.id === newId ||
-          !(
-            item.status === "done" &&
-            item.filePath &&
-            (item.filePath === meta.dedupeFilePath ||
-              item.filePath.toLowerCase() === normalizedTarget)
-          ),
-      );
-    }
     // An early result can evict the original from history before the RPC returns.
     // Keep the result's live state and recover the request from the caller.
     const arrivedItem = this.find(newId);
@@ -650,14 +663,14 @@ class DownloadsState {
 
   clearCompleted(): void {
     const removed = this.items.filter((item) => item.status === "done");
-    for (const item of removed) this.rememberPrunedTerminal(item);
+    for (const item of removed) this.rememberRemoved(item.id);
     this.items = this.items.filter((item) => item.status !== "done");
     this.persist();
   }
 
   clearFailed(): void {
     const removed = this.items.filter((item) => item.status === "failed");
-    for (const item of removed) this.rememberPrunedTerminal(item);
+    for (const item of removed) this.rememberRemoved(item.id);
     this.items = this.items.filter((item) => item.status !== "failed");
     this.persist();
   }

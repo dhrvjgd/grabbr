@@ -3,6 +3,8 @@ import { mkdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { findExecutable } from "./which.ts";
+
 export interface SavedToolchainConfig {
   readonly ffmpegPath: string;
   readonly ffprobePath: string;
@@ -10,6 +12,16 @@ export interface SavedToolchainConfig {
 
 export const ffmpegExeName = (base: "ffmpeg" | "ffprobe"): string =>
   process.platform === "win32" ? `${base}.exe` : base;
+
+// yt-dlp looks for ffprobe beside the executable passed to --ffmpeg-location.
+export const findSystemFfmpegPair = (failed?: ReadonlySet<string>) => {
+  const probeName = ffmpegExeName("ffprobe");
+  const ffmpeg = findExecutable(
+    ffmpegExeName("ffmpeg"),
+    (file) => !failed?.has(file) && isExecutableFileSync(join(dirname(file), probeName)),
+  );
+  return ffmpeg ? { ffmpeg, ffprobe: join(dirname(ffmpeg), probeName) } : undefined;
+};
 
 /**
  * Default app-agnostic FFmpeg binary directory shared with PostKit.
@@ -138,8 +150,11 @@ export const resolveFfmpegSelection = async (
     ffmpegPath = resolve(join(trimmed, ffmpegBin));
     ffprobePath = resolve(join(trimmed, ffprobeBin));
   } else if (info.isFile()) {
-    ffmpegPath = resolve(trimmed);
-    ffprobePath = resolve(join(dirname(ffmpegPath), ffprobeBin));
+    ffprobePath = resolve(dirname(trimmed), ffprobeBin);
+    ffmpegPath =
+      canonicalComparePath(trimmed) === canonicalComparePath(ffprobePath)
+        ? resolve(dirname(trimmed), ffmpegBin)
+        : resolve(trimmed);
   } else {
     return {
       ok: false,
