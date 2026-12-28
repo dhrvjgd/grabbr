@@ -53,6 +53,22 @@ describe("installer recommendations", () => {
     },
   );
 
+  test.each(["Windows NT 10.0; Win32", "Windows NT 10.0; ARM", "X11; Linux i686"])(
+    "does not recommend a 64-bit installer when hints omit bitness on %s",
+    async (platform) => {
+      const result = await detectPlatform({
+        userAgent: `Mozilla/5.0 (${platform})`,
+        maxTouchPoints: 0,
+        userAgentData: {
+          async getHighEntropyValues() {
+            return { architecture: platform.includes("ARM") ? "arm" : "x86" };
+          },
+        },
+      });
+      expect(result.build).toBeNull();
+    },
+  );
+
   test("skips WebGL when the user agent identifies the Mac CPU and hints are blocked", async () => {
     const result = await detectPlatform({
       userAgent: "Mozilla/5.0 (Macintosh; ARM64 Mac OS X 14_5)",

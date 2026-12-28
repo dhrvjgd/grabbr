@@ -66,6 +66,16 @@ describe("release installers", () => {
     expect(builds.find((build) => build.id === "macos-x64")?.downloadUrl).toBe(LATEST_RELEASE_URL);
   });
 
+  test("requires the resolved installer URL to belong to a release tag", async () => {
+    for (const path of ["../other", "%2e%2e/other", "v0.7.0/subfolder", ""]) {
+      const browser_download_url = `${RELEASES_URL}/download/${path}/${windows.name}`;
+      const builds = await fetchLatestBuilds(async () =>
+        Response.json({ assets: [{ ...windows, browser_download_url }] }),
+      );
+      expect(builds).toEqual(PLATFORM_BUILDS);
+    }
+  });
+
   test("shares pending requests and refreshes successful results after five minutes", async () => {
     let calls = 0;
     const fetchRelease = async () => {

@@ -23,6 +23,7 @@ import {
   isPlaylistUrl,
   isValidUrl,
   normalizeMediaUrl,
+  parseMediaUrls,
   sourceForUrl,
   validateExternalHttpUrl,
 } from "../src/url";
@@ -113,6 +114,16 @@ describe("Media URL validation", () => {
     expect(sourceForUrl("https://www.tiktok.com/@a/video/1")).toBe("TikTok");
     expect(sourceForUrl("https://www.reddit.com/r/all/comments/1/")).toBe("Reddit");
     expect(sourceForUrl("https://cdn.example.org/video.mp4")).toBe("cdn.example.org");
+  });
+
+  test("preserves pasted batches and URI lists without extracting links from prose", () => {
+    const urls = ["https://youtu.be/abc", "https://vimeo.com/123"];
+    const pasted = "# comment\r\nyoutu.be/abc\r\n\nfile:///bad\n https://vimeo.com/123 \r\n";
+    expect(parseMediaUrls(pasted)).toEqual(urls);
+    expect(parseMediaUrls(urls.join(" "))).toEqual(urls);
+    expect(parseMediaUrls("see https://vimeo.com/123 in this message")).toEqual([]);
+    expect(parseMediaUrls("https://example.org/a b")).toEqual([]);
+    expect(parseMediaUrls(" # no links ")).toEqual([]);
   });
 
   test("normalizes scheme-less supported URLs", async () => {
@@ -415,7 +426,10 @@ describe("Audio language, subtitle language, and clip section helpers", () => {
       "bv+(ba[language=ja]/ba[language^=ja-]/ba)/b[language=ja]/b[language^=ja-]/best",
     );
     expect(applyAudioLanguageToFormat("bv[height<=1080]+ba/best", "en-US")).toBe(
-      "bv[height<=1080]+(ba[language=en-US]/ba)/b[height<=1080][language=en-US]/b[height<=1080]/best",
+      "bv[height<=1080]+(ba[language=en-US]/ba)/b[height<=1080][language=en-US]/b[height<=1080]/best/wv+(ba[language=en-US]/ba)",
+    );
+    expect(applyAudioLanguageToFormat("bv[height<=144]+ba/b[height<=144]/best")).toBe(
+      "bv[height<=144]+ba/b[height<=144]/best/wv+ba",
     );
     expect(applyAudioLanguageToFormat("custom_format", "en")).toBe("custom_format");
     expect(applyAudioLanguageToFormat("bv+ba/best", null)).toBe("bv+ba/best");

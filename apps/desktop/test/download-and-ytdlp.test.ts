@@ -452,57 +452,71 @@ describe("YtDlpService and DownloadManager", () => {
     expect(events.map((e) => e._tag)).toEqual(["DownloadInit", "DownloadStart", "DownloadCancel"]);
   });
 
-  test("DownloadManager emits DownloadError with stderr details on non-zero exit", async () => {
-    const layer = makeTestDeps(() =>
-      Effect.succeed(
-        ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(77),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-          exitStatus: Effect.succeed({
-            _tag: "Exited",
-            code: ChildProcessSpawner.ExitCode(1),
-          }),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          stdin: Sink.drain,
-          stdout: Stream.make(encode("before_dl:Broken Video|NA|NA|NA\n")),
-          stderr: Stream.make(encode("ERROR: Video unavailable\nWARNING: Trailing warning line\n")),
-          all: Stream.make(encode("Broken Video\nERROR: Video unavailable\n")),
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-          unref: Effect.succeed(Effect.void),
-        }),
-      ),
-    );
-
-    const events = await Effect.runPromise(
-      Effect.gen(function* () {
-        const manager = yield* DownloadManager;
-        const bus = yield* DownloadEvents;
-        const prefs = yield* PreferencesRepository;
-        const collected: DownloadEvent[] = [];
-
-        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
-
-        const collector = yield* bus.subscribe.pipe(
-          Stream.take(3),
-          Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
-          Effect.forkChild,
-        );
-
-        yield* Effect.yieldNow;
-        yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-        yield* Fiber.join(collector);
-        return collected;
-      }).pipe(Effect.provide(layer)),
-    );
-
-    expect(events.map((e) => e._tag)).toEqual(["DownloadInit", "DownloadStart", "DownloadError"]);
-    // Raw yt-dlp stderr is mapped to a friendly message (non-custom mode).
-    expect(events[2]?._tag === "DownloadError" ? events[2].msg : "").toBe(
+  test.each([
+    [
+      "Video unavailable",
       "This video is unavailable — it may have been deleted, made private, or blocked in your region.",
-    );
-  });
+    ],
+    [
+      "Requested format is not available",
+      "No stream matched your download settings. Open Download options to check the available formats.",
+    ],
+  ])(
+    "DownloadManager preserves the error before client warnings on non-zero exit (%s)",
+    async (message, expected) => {
+      const layer = makeTestDeps(() =>
+        Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(77),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            exitStatus: Effect.succeed({
+              _tag: "Exited",
+              code: ChildProcessSpawner.ExitCode(1),
+            }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            stdout: Stream.make(encode("before_dl:Broken Video|NA|NA|NA\n")),
+            stderr: Stream.make(
+              encode(
+                `ERROR: ${message}\nWARNING: Some tv client formats skipped as they are DRM protected\n`,
+              ),
+            ),
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        ),
+      );
+
+      const events = await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const bus = yield* DownloadEvents;
+          const prefs = yield* PreferencesRepository;
+          const collected: DownloadEvent[] = [];
+
+          yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+
+          const collector = yield* bus.subscribe.pipe(
+            Stream.take(3),
+            Stream.runForEach((e) => Effect.sync(() => collected.push(e))),
+            Effect.forkChild,
+          );
+
+          yield* Effect.yieldNow;
+          yield* manager.startDownload("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+          yield* Fiber.join(collector);
+          return collected;
+        }).pipe(Effect.provide(layer)),
+      );
+
+      expect(events.map((e) => e._tag)).toEqual(["DownloadInit", "DownloadStart", "DownloadError"]);
+      // Raw yt-dlp stderr is mapped to a friendly message (non-custom mode).
+      expect(events[2]?._tag === "DownloadError" ? events[2].msg : "").toBe(expected);
+    },
+  );
 
   test("DownloadManager runs at most 3 downloads concurrently", async () => {
     let spawned = 0;
@@ -1166,6 +1180,11 @@ describe("YtDlpService and DownloadManager", () => {
       "Too many requests",
     );
     expect(friendlyDownloadError("ERROR: Unsupported URL")).toContain("isn't supported");
+    expect(friendlyDownloadError("ERROR: Requested format is not available", "exact")).toContain(
+      "selected streams",
+    );
+    expect(friendlyDownloadError("ERROR: No video formats found")).toContain("playable");
+    expect(friendlyDownloadError("ERROR: This video is DRM protected")).toContain("DRM-protected");
     expect(friendlyDownloadError("ERROR: urlopen error timed out")).toContain("No internet");
     expect(friendlyDownloadError("ERROR: something bespoke happened")).toBe(
       "ERROR: something bespoke happened",
@@ -1703,6 +1722,444 @@ describe("YtDlpService and DownloadManager", () => {
     });
   });
 
+  const makeProbeLayer = (
+    commands: string[][],
+    {
+      beforeExit = Effect.void,
+      beforeSpawn = Effect.void,
+      failFirst = false,
+      downloadOutput,
+    }: {
+      beforeExit?: Effect.Effect<void>;
+      beforeSpawn?: Effect.Effect<void>;
+      failFirst?: boolean;
+      downloadOutput?: (args: string[]) => string;
+    } = {},
+  ) =>
+    makeTestDeps((command) => {
+      if (command._tag !== "StandardCommand") throw new Error("Expected standard command");
+      const args = command.args.map(String);
+      commands.push(args);
+      const client = args.find((arg) => arg.startsWith("youtube:player_client="));
+      const missingFormats =
+        (failFirst && commands.length === 1) || (client && !client.includes("default,"));
+      const code = ChildProcessSpawner.ExitCode(missingFormats ? 1 : 0);
+      const output = args.includes("--dump-single-json")
+        ? JSON.stringify({
+            title: "Sample",
+            formats: [{ format_id: "18", vcodec: "avc1", acodec: "aac" }],
+          })
+        : (downloadOutput?.(args) ?? 'after_move:"/tmp/downloads/Sample.mp3"\n');
+      return beforeSpawn.pipe(
+        Effect.as(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(5100),
+            exitCode: beforeExit.pipe(Effect.as(code)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            stdout: Stream.make(encode(output)),
+            stderr: missingFormats
+              ? Stream.make(encode("ERROR: [youtube] Requested format is not available"))
+              : Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          }),
+        ),
+      );
+    });
+
+  test.each(["video", "audio"] as const)(
+    "detects a %s conflict from before_dl without waiting for a transfer",
+    async (type) => {
+      const out = mkdtempSync(join(tmpdir(), "grabbr-early-conflict-"));
+      tempDirs.push(out);
+      const target = join(out, type === "audio" ? "clip.mp3" : "clip.mp4");
+      writeFileSync(target, "saved");
+      const layer = makeProbeLayer([], {
+        beforeExit: Effect.never,
+        downloadOutput(args) {
+          const home = args.find((arg) => arg.startsWith("home:"))!.slice(5);
+          return (
+            "before_dl:" +
+            JSON.stringify({ filename: join(home, "clip.webm"), title: "Clip" }) +
+            "\n"
+          );
+        },
+      });
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const prefs = yield* PreferencesRepository;
+          const bus = yield* DownloadEvents;
+          yield* prefs.set("base.filesystem.output", out);
+          const watcher = yield* bus.subscribe.pipe(
+            Stream.filter((e) => e._tag === "DownloadExists" || e._tag === "DownloadError"),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          yield* manager.startDownload("https://vimeo.com/123", { overrides: { type } });
+          expect(yield* Fiber.join(watcher)).toMatchObject({
+            value: { _tag: "DownloadExists", filePath: target },
+          });
+        }).pipe(Effect.provide(layer), Effect.timeout("1 second")),
+      );
+    },
+  );
+
+  test("video metadata and a late collision cannot change an existing file", async () => {
+    const out = mkdtempSync(join(tmpdir(), "grabbr-video-metadata-"));
+    tempDirs.push(out);
+    const target = join(out, "clip.mp4");
+    const layer = makeProbeLayer([], {
+      downloadOutput(args) {
+        const home = args.find((arg) => arg.startsWith("home:"))!.slice(5);
+        mkdirSync(home, { recursive: true });
+        writeFileSync(target, "user file");
+        const moved = join(home, "clip.mp4");
+        writeFileSync(moved, "rewritten metadata");
+        return "after_move:" + JSON.stringify({ path: moved }) + "\n";
+      },
+    });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const bus = yield* DownloadEvents;
+        yield* prefs.set("base.filesystem.output", out);
+        const watcher = yield* bus.subscribe.pipe(
+          Stream.filter(
+            (e) =>
+              e._tag === "DownloadExists" ||
+              e._tag === "DownloadComplete" ||
+              e._tag === "DownloadError",
+          ),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload("https://vimeo.com/123", { overrides: { type: "video" } });
+        return yield* Fiber.join(watcher);
+      }).pipe(Effect.provide(layer), Effect.timeout("2 seconds")),
+    );
+    expect(await Bun.file(target).text()).toBe("user file");
+    expect(result).toMatchObject({ value: { _tag: "DownloadExists", filePath: target } });
+  });
+
+  test.each([false, true])(
+    "audio conversion protects existing video, metadata and audio (custom temp: %s)",
+    async (customTemp) => {
+      const outDir = mkdtempSync(join(tmpdir(), "grabbr-audio-"));
+      tempDirs.push(outDir);
+      const video = join(outDir, "Playlist - Sample", "clip.mp4");
+      const audio = join(outDir, "Playlist - Sample", "clip.mp3");
+      const info = join(outDir, "Playlist - Sample", "clip.info.json");
+      mkdirSync(join(outDir, "Playlist - Sample"));
+      writeFileSync(video, "original video");
+      const commands: string[][] = [];
+      const layer = makeProbeLayer(commands, {
+        downloadOutput: (args) => {
+          const home = args.find((arg) => arg.startsWith("home:"))!.slice("home:".length);
+          const folder = join(home, "Playlist - Sample");
+          mkdirSync(folder, { recursive: true });
+          // yt-dlp can consume and delete a same-named source in its output folder.
+          rmSync(join(folder, "clip.mp4"), { force: true });
+          const path = join(folder, "clip.mp3");
+          writeFileSync(path, "audio " + commands.length);
+          writeFileSync(join(folder, "clip.info.json"), "info " + commands.length);
+          return "after_move:" + JSON.stringify({ path, playlistIndex: 3 }) + "\n";
+        },
+      });
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const prefs = yield* PreferencesRepository;
+          const bus = yield* DownloadEvents;
+          yield* prefs.set("base.filesystem.output", outDir);
+          if (customTemp)
+            yield* prefs.set("base.filesystem.paths", { temp: join(outDir, "custom") });
+          for (const run of [1, 2, 3]) {
+            const watcher = yield* bus.subscribe.pipe(
+              Stream.filter(
+                (e) =>
+                  e._tag === "DownloadComplete" ||
+                  e._tag === "DownloadExists" ||
+                  e._tag === "DownloadError",
+              ),
+              Stream.runHead,
+              Effect.forkChild,
+            );
+            yield* Effect.yieldNow;
+            yield* manager.startDownload("https://vimeo.com/123", { overwrite: run === 3 });
+            const event = yield* Fiber.join(watcher);
+            expect(event).toMatchObject({
+              value: {
+                _tag: run === 2 ? "DownloadExists" : "DownloadComplete",
+                filePath: audio,
+                ...(run === 2 ? { playlistItem: 3 } : {}),
+              },
+            });
+            expect(existsSync(video)).toBe(true);
+            expect(yield* Effect.promise(() => Bun.file(audio).text())).toBe(
+              run === 3 ? "audio 3" : "audio 1",
+            );
+            expect(yield* Effect.promise(() => Bun.file(info).text())).toBe("info 1");
+          }
+        }).pipe(Effect.provide(layer), Effect.timeout("3 seconds")),
+      );
+    },
+  );
+
+  test.each([true, false])(
+    "an immediate cancel removes the job before it starts (pause first: %s)",
+    async (pauseFirst) => {
+      const commands: string[][] = [];
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const prefs = yield* PreferencesRepository;
+          const bus = yield* DownloadEvents;
+          yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+          const received: string[] = [];
+          const watcher = yield* bus.subscribe.pipe(
+            Stream.tap((e) => Effect.sync(() => received.push(e._tag))),
+            Stream.runDrain,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          const id = yield* manager.startDownload("https://vimeo.com/123");
+          if (pauseFirst) yield* manager.pauseDownload(id);
+          yield* manager.cancelDownload(id);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(watcher);
+          expect(yield* manager.activeCount).toBe(0);
+          expect(received).toEqual(
+            pauseFirst ? ["DownloadPaused", "DownloadCancel"] : ["DownloadCancel"],
+          );
+          expect(commands).toHaveLength(0);
+        }).pipe(Effect.provide(makeProbeLayer(commands)), Effect.timeout("2 seconds")),
+      );
+    },
+  );
+
+  test.each([true, false])(
+    "cancel while a result is being delivered emits only one terminal event (failure: %s)",
+    async (failFirst) => {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const prefs = yield* PreferencesRepository;
+          const bus = yield* DownloadEvents;
+          yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+          const terminal: string[] = [];
+          const attemptedCancel = Deferred.makeUnsafe<void>();
+          const watcher = yield* bus.subscribe.pipe(
+            Stream.runForEach((e) =>
+              Effect.gen(function* () {
+                if (e._tag === "DownloadCancel") terminal.push(e._tag);
+                if (e._tag !== "DownloadComplete" && e._tag !== "DownloadError") return;
+                terminal.push(e._tag);
+                yield* manager.cancelDownload(e.id);
+                yield* Deferred.succeed(attemptedCancel, undefined);
+              }),
+            ),
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          yield* manager.startDownload("https://vimeo.com/123");
+          yield* Deferred.await(attemptedCancel);
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(watcher);
+          expect(terminal).toEqual([failFirst ? "DownloadError" : "DownloadComplete"]);
+        }).pipe(Effect.provide(makeProbeLayer([], { failFirst })), Effect.timeout("2 seconds")),
+      );
+    },
+  );
+
+  test("a pause during process startup holds the job until resume", async () => {
+    const commands: string[][] = [];
+    const spawning = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    const layer = makeProbeLayer(commands, {
+      beforeSpawn: Deferred.succeed(spawning, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+      ),
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const bus = yield* DownloadEvents;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        const received: string[] = [];
+        const watcher = yield* bus.subscribe.pipe(
+          Stream.tap((e) => Effect.sync(() => received.push(e._tag))),
+          Stream.takeUntil((e) => e._tag === "DownloadComplete"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        const id = yield* manager.startDownload("https://vimeo.com/123");
+        yield* Deferred.await(spawning);
+        yield* manager.pauseDownload(id);
+        yield* Deferred.succeed(release, undefined);
+        yield* Effect.sleep("25 millis");
+        expect(received).toContain("DownloadPaused");
+        expect(received).not.toContain("DownloadComplete");
+        yield* manager.resumeDownload(id);
+        yield* Fiber.join(watcher);
+        expect(received).toContain("DownloadResumed");
+      }).pipe(Effect.provide(layer), Effect.timeout("2 seconds")),
+    );
+  });
+
+  test("TV can preview and download even when it has no playable formats alone", async () => {
+    const commands: string[][] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const bus = yield* DownloadEvents;
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        yield* prefs.set("base.extractor.playerClient", "tv");
+        const url = "https://youtu.be/abc";
+        const preview = yield* manager.probeUrl!(url);
+        expect(preview.formats?.[0]?.formatId).toBe("18");
+        const terminal = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadComplete" || e._tag === "DownloadError"),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload(url);
+        expect(yield* Fiber.join(terminal)).toMatchObject({ value: { _tag: "DownloadComplete" } });
+      }).pipe(Effect.provide(makeProbeLayer(commands)), Effect.timeout("2 seconds")),
+    );
+    expect(commands).toHaveLength(2);
+    for (const args of commands) expect(args).toContain("youtube:player_client=default,tv");
+  });
+
+  test("a failed preview retries immediately without blaming the download preset", async () => {
+    const commands: string[][] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const preview = manager.probeUrl!("https://youtu.be/abc");
+        const failed = yield* preview.pipe(Effect.result);
+        expect(failed._tag).toBe("Failure");
+        const retry = yield* preview;
+        expect(retry.formats?.[0]?.formatId).toBe("18");
+        yield* preview;
+        expect(commands).toHaveLength(2);
+        if (failed._tag === "Failure") {
+          expect(failed.failure.message).not.toContain("Best preset");
+          expect(failed.failure.message).toContain("playable");
+        }
+      }).pipe(Effect.provide(makeProbeLayer(commands, { failFirst: true }))),
+    );
+  });
+
+  test("preview and download both ignore disabled cookies and report missing enabled cookies", async () => {
+    const commands: string[][] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const bus = yield* DownloadEvents;
+        const url = "https://youtu.be/abc";
+        yield* prefs.set("base.filesystem.output", "/tmp/downloads");
+        yield* prefs.set("base.filesystem.cookies", "/nonexistent/cookies.txt");
+        expect((yield* manager.probeUrl!(url).pipe(Effect.result))._tag).toBe("Failure");
+        expect(commands).toHaveLength(0);
+        yield* prefs.set("base.filesystem.noCookies", true);
+        yield* prefs.set("base.filesystem.cookiesFromBrowser", "firefox");
+        yield* prefs.set("base.filesystem.noCookiesFromBrowser", true);
+        yield* manager.probeUrl!(url);
+        const terminal = yield* bus.subscribe.pipe(
+          Stream.filter((e) => e._tag === "DownloadComplete" || e._tag === "DownloadError"),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* manager.startDownload(url);
+        expect(yield* Fiber.join(terminal)).toMatchObject({ value: { _tag: "DownloadComplete" } });
+        for (const args of commands) {
+          expect(args).not.toContain("--cookies");
+          expect(args).not.toContain("--cookies-from-browser");
+          expect(args).not.toContain("/nonexistent/cookies.txt");
+        }
+      }).pipe(Effect.provide(makeProbeLayer(commands)), Effect.timeout("2 seconds")),
+    );
+  });
+
+  test("preview cache reuses equivalent requests and separates clients, playlist pages and network settings", async () => {
+    const commands: string[][] = [];
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const prefs = yield* PreferencesRepository;
+        const youtube = "https://www.youtube.com/watch?v=abc";
+        const vimeo = "https://vimeo.com/123";
+        yield* manager.probeUrl!(youtube);
+        yield* manager.probeUrl!(vimeo);
+        yield* prefs.set("base.extractor.playerClient", "android");
+        yield* manager.probeUrl!(vimeo);
+        expect(commands).toHaveLength(2);
+        yield* manager.probeUrl!(youtube);
+        expect(commands).toHaveLength(3);
+        yield* prefs.set("base.extractor.playerClient", "default");
+        yield* prefs.set("type", "video");
+        yield* prefs.set("base.network", { forceIpv4: false });
+        yield* manager.probeUrl!(youtube);
+        expect(commands).toHaveLength(3);
+        yield* prefs.set("base.network", { forceIpv4: true });
+        yield* manager.probeUrl!(youtube);
+        expect(commands).toHaveLength(4);
+        const list = "https://www.youtube.com/playlist?list=items";
+        yield* manager.probeUrl!(list);
+        yield* manager.probeUrl!(list, { playlistStart: 51 });
+        yield* manager.probeUrl!(list, { playlistStart: 1, playlistEnd: 50 });
+        expect(commands).toHaveLength(6);
+        expect(yield* manager.beginBinaryUpdate("yt-dlp")).toBe("started");
+        expect((yield* manager.probeUrl!(youtube).pipe(Effect.result))._tag).toBe("Failure");
+        yield* manager.endBinaryUpdate;
+        yield* manager.probeUrl!(youtube);
+        expect(commands).toHaveLength(7);
+      }).pipe(Effect.provide(makeProbeLayer(commands))),
+    );
+  });
+
+  test("concurrent previews share one extraction and block tool changes until it exits", async () => {
+    const commands: string[][] = [];
+    const release = Deferred.makeUnsafe<void>();
+    const started = Deferred.makeUnsafe<void>();
+    const wait = Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const manager = yield* DownloadManager;
+        const probe = manager.probeUrl!("https://youtu.be/abc");
+        const pending = yield* Effect.all([probe, probe], { concurrency: "unbounded" }).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(started);
+        const lock = yield* manager.beginBinaryUpdate("yt-dlp");
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(pending);
+        expect(lock).toBe("downloads-active");
+        expect(commands).toHaveLength(1);
+        expect(yield* manager.beginBinaryUpdate("yt-dlp")).toBe("started");
+        yield* manager.endBinaryUpdate;
+      }).pipe(
+        Effect.provide(makeProbeLayer(commands, { beforeExit: wait })),
+        Effect.timeout("2 seconds"),
+      ),
+    );
+  });
+
   test("DownloadManager parses JSON before_dl/after_move with playlist counters and runs probeUrl", async () => {
     const commands: string[][] = [];
     const layer = makeTestDeps((command) => {
@@ -1780,6 +2237,7 @@ describe("YtDlpService and DownloadManager", () => {
           referer: "https://example.org/",
         });
         yield* prefs.set("base.geoRestriction", { geoVerificationProxy: "http://localhost:1234" });
+        yield* prefs.set("base.extractor.playerClient", "android");
         const probeResult = yield* manager.probeUrl!("https://www.youtube.com/playlist?list=PL1");
 
         const collected: DownloadEvent[] = [];
@@ -1803,6 +2261,9 @@ describe("YtDlpService and DownloadManager", () => {
       expect(args[args.indexOf("--user-agent") + 1]).toBe("test-agent");
       expect(args[args.indexOf("--referer") + 1]).toBe("https://example.org/");
       expect(args[args.indexOf("--geo-verification-proxy") + 1]).toBe("http://localhost:1234");
+      expect(args[args.indexOf("--extractor-args") + 1]).toBe(
+        "youtube:player_client=default,android",
+      );
     }
     expect(probe.isPlaylist).toBe(true);
     expect(probe.title).toBe("Demo Playlist");
@@ -1818,69 +2279,77 @@ describe("YtDlpService and DownloadManager", () => {
     );
   });
 
-  test("DownloadManager cleans up .part files on cancel and bypasses online probe when proxy is set", async () => {
-    const outDir = mkdtempSync(join(tmpdir(), "grabbr-cancel-part-"));
-    tempDirs.push(outDir);
-    const targetPath = join(outDir, "partial.mp4");
-    writeFileSync(`${targetPath}.part`, "partial");
-    writeFileSync(`${targetPath}.ytdl`, "{}");
-    let onlineChecked = false;
-    const started = Deferred.makeUnsafe<void>();
+  test.each([false, true])(
+    "cancel cleans .part files and skips online check with proxy (pause first: %s)",
+    async (pauseFirst) => {
+      const outDir = mkdtempSync(join(tmpdir(), "grabbr-cancel-part-"));
+      tempDirs.push(outDir);
+      const targetPath = join(outDir, "partial.mp4");
+      writeFileSync(`${targetPath}.part`, "partial");
+      writeFileSync(`${targetPath}.ytdl`, "{}");
+      let onlineChecked = false;
+      const started = Deferred.makeUnsafe<void>();
 
-    const layer = makeTestDeps(
-      () => {
-        const gate = Deferred.makeUnsafe<void>();
-        return Effect.succeed(
-          ChildProcessSpawner.makeHandle({
-            pid: ChildProcessSpawner.ProcessId(5200),
-            exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
-            exitStatus: Deferred.await(gate).pipe(
-              Effect.as({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
-            ),
-            isRunning: Effect.succeed(true),
-            kill: () => Effect.sync(() => Deferred.doneUnsafe(gate, Effect.succeed(void 0))),
-            stdin: Sink.drain,
-            stdout: Stream.fromEffect(
-              Effect.sync(() => {
-                Deferred.doneUnsafe(started, Effect.succeed(void 0));
-                return encode(`[download] Destination: ${targetPath}\n`);
-              }),
-            ).pipe(Stream.concat(Stream.never)),
-            stderr: Stream.empty,
-            all: Stream.never,
-            getInputFd: () => Sink.drain,
-            getOutputFd: () => Stream.empty,
-            unref: Effect.succeed(Effect.void),
-          }),
-        );
-      },
-      {
-        checkOnline: () =>
-          Effect.sync(() => {
-            onlineChecked = true;
-            return false;
-          }),
-      },
-    );
+      const layer = makeTestDeps(
+        () => {
+          const gate = Deferred.makeUnsafe<void>();
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(5200),
+              exitCode: Deferred.await(gate).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+              exitStatus: Deferred.await(gate).pipe(
+                Effect.as({ _tag: "Exited" as const, code: ChildProcessSpawner.ExitCode(0) }),
+              ),
+              isRunning: Effect.succeed(true),
+              kill: () => Effect.sync(() => Deferred.doneUnsafe(gate, Effect.succeed(void 0))),
+              stdin: Sink.drain,
+              stdout: Stream.fromEffect(
+                Effect.sync(() => {
+                  Deferred.doneUnsafe(started, Effect.succeed(void 0));
+                  return encode(`[download] Destination: ${targetPath}\n`);
+                }),
+              ).pipe(Stream.concat(Stream.never)),
+              stderr: Stream.empty,
+              all: Stream.never,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            }),
+          );
+        },
+        {
+          pauseViaInterrupt: true,
+          checkOnline: () =>
+            Effect.sync(() => {
+              onlineChecked = true;
+              return false;
+            }),
+        },
+      );
 
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const manager = yield* DownloadManager;
-        const prefs = yield* PreferencesRepository;
-        yield* prefs.set("base.filesystem.output", outDir);
-        yield* prefs.set("base.network.proxy", "http://127.0.0.1:8080");
-        const id = yield* manager.startDownload("https://vimeo.com/123456");
-        yield* Deferred.await(started);
-        yield* Effect.sleep("20 millis");
-        yield* manager.cancelDownload(id);
-        yield* Effect.sleep("30 millis");
-      }).pipe(Effect.provide(layer)),
-    );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const manager = yield* DownloadManager;
+          const prefs = yield* PreferencesRepository;
+          yield* prefs.set("base.filesystem.output", outDir);
+          yield* prefs.set("base.network.proxy", "http://127.0.0.1:8080");
+          const id = yield* manager.startDownload("https://vimeo.com/123456");
+          yield* Deferred.await(started);
+          yield* Effect.sleep("20 millis");
+          if (pauseFirst) {
+            yield* manager.pauseDownload(id);
+            expect(existsSync(`${targetPath}.part`)).toBe(true);
+          }
+          yield* manager.cancelDownload(id);
+          yield* Effect.sleep("30 millis");
+        }).pipe(Effect.provide(layer)),
+      );
 
-    expect(onlineChecked).toBe(false);
-    expect(existsSync(`${targetPath}.part`)).toBe(false);
-    expect(existsSync(`${targetPath}.ytdl`)).toBe(false);
-  });
+      expect(onlineChecked).toBe(false);
+      expect(existsSync(`${targetPath}.part`)).toBe(false);
+      expect(existsSync(`${targetPath}.ytdl`)).toBe(false);
+    },
+  );
 
   test("DownloadManager fails fast on invalid re-encode container/codec pairing", async () => {
     let spawned = false;
@@ -2006,6 +2475,7 @@ describe("YtDlpService and DownloadManager", () => {
         const prefs = yield* PreferencesRepository;
         yield* prefs.set("base.filesystem.output", outDir);
 
+        yield* prefs.set("type", "video");
         yield* manager.cleanupStaleStaging;
         expect(existsSync(resolveStagingDir(outDir, staleJobA))).toBe(false);
         expect(existsSync(nonUuidEntry)).toBe(true);
@@ -2039,8 +2509,9 @@ describe("YtDlpService and DownloadManager", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    expect(seenArgs).toContain(`home:${outDir}`);
-    expect(seenArgs.some((arg) => arg.startsWith(`temp:${resolveStagingRoot(outDir)}`))).toBe(true);
+    const tempArg = seenArgs.find((arg) => arg.startsWith("temp:"))!;
+    expect(tempArg.startsWith(`temp:${resolveStagingRoot(outDir)}`)).toBe(true);
+    expect(seenArgs).toContain(`home:${join(tempArg.slice(5), "completed")}`);
     expect(seenArgs[seenArgs.indexOf("--output") + 1]).toBe(
       "%(playlist_title&Playlist - {}|.)s/%(playlist_index&{}-|)s%(title)s.%(ext)s",
     );

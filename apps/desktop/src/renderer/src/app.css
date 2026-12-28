@@ -124,10 +124,6 @@
   * {
     @apply border-border;
   }
-  *:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
   body {
     @apply bg-background text-foreground;
   }
@@ -253,22 +249,6 @@ body [data-sonner-toast][data-styled="true"] [data-close-button]:hover {
   background: var(--color-accent);
   border-color: var(--normal-border-hover);
   color: var(--color-foreground);
-}
-
-body [data-sonner-toast]:focus-visible,
-body [data-sonner-toast] [data-close-button]:focus-visible {
-  box-shadow:
-    0 20px 25px -5px rgb(0 0 0 / 0.1),
-    0 8px 10px -6px rgb(0 0 0 / 0.1);
-}
-
-.dark body [data-sonner-toast]:focus-visible,
-.dark body [data-sonner-toast] [data-close-button]:focus-visible {
-  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.5);
-}
-
-body [data-sonner-toast] [data-button]:focus-visible {
-  box-shadow: none;
 }
 
 /* Top-right corner circle theme toggle transition (non-blur, https://theme-toggle.rdsx.dev/). */

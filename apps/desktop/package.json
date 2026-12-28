@@ -1,6 +1,6 @@
 {
   "name": "@grabbr/desktop",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Multimedia Downloader",
   "homepage": "https://github.com/dhrvjgd/grabbr",
   "license": "SEE LICENSE IN LICENSE",
@@ -44,7 +44,7 @@
     "@tailwindcss/vite": "catalog:",
     "@types/bun": "catalog:",
     "@types/node": "^26.6.12",
-    "bits-ui": "^2.24.3",
+    "bits-ui": "^2.24.4",
     "cn": "catalog:",
     "effect": "catalog:",
     "electron": "^45.8.2",

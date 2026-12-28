@@ -107,7 +107,8 @@
   });
   const initialVideoFormat = $derived.by(() => {
     const limit = Number(/height<=(\d+)/.exec(defaultVideoFormat)?.[1] ?? Infinity);
-    return (qualityOptions.find((option) => option.height <= limit) ?? qualityOptions[0]!).value;
+    return (qualityOptions.find((option) => option.height <= limit) ?? qualityOptions.at(-1)!)
+      .value;
   });
   const defaultContainer = preferences.data.video.custom.videoFormat.mergeOutputFormat;
   const defaultAudioFormat = preferences.data.audio.custom.postProcessing.audioFormat;

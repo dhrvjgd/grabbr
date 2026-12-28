@@ -1,7 +1,7 @@
 import { REQUEST_NAMES } from "@grabbr/contracts/channels";
 import type { AppEvents, AppRequestClient, AppRequests, DesktopApi } from "@grabbr/contracts/rpc";
 
-const IPC_ERROR_PREFIX_RE = /^Error invoking remote method '[^']+': (?:[A-Za-z]+Error: )?/;
+const IPC_ERROR_PREFIX_RE = /^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/;
 
 const stripIpcErrorPrefix = (error: unknown): Error => {
   if (error instanceof Error) {

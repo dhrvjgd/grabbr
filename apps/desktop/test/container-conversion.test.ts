@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,6 +36,10 @@ describe("video container conversion", () => {
     options: {
       reencode?: boolean;
       useMkv?: boolean;
+      stage?: boolean;
+      nested?: boolean;
+      archive?: boolean;
+      keepHdr?: boolean;
       keep?: boolean;
       existing?: string;
       playlistItem?: number;
@@ -36,23 +47,41 @@ describe("video container conversion", () => {
       badProbe?: boolean;
       collision?: boolean;
       overwrite?: boolean;
+      saveAsPath?: string;
     } = {},
   ) => {
     const conversions: string[][] = [];
+    const downloadArchivePath = join(dir, "archive.txt");
+    let downloadArgs: string[] = [];
     const spawner = ChildProcessSpawner.make((cmd) => {
       if (cmd._tag !== "StandardCommand") throw new Error("Expected a standard command");
       const args = cmd.args.map(String);
       let stdout = "";
       if (cmd.command === "yt-dlp") {
+        downloadArgs = args;
+        let input = source;
+        if (options.stage) {
+          const readyDir = args.find((arg) => arg.startsWith("home:"))!.slice(5);
+          const home = options.nested ? join(readyDir, "playlist") : readyDir;
+          mkdirSync(home, { recursive: true });
+          input = join(home, "sample.mkv");
+          writeFileSync(input, options.overwrite ? "different video" : "original");
+        }
+        if (options.archive) {
+          const path = args[args.indexOf("--download-archive") + 1]!;
+          expect(readFileSync(path, "utf8")).toBe("test other\n");
+          appendFileSync(path, "test sample\n");
+          appendFileSync(downloadArchivePath, "test concurrent\n");
+        }
         if (options.existing) {
           stdout += `[download] ${options.existing} has already been downloaded\nafter_move:${options.existing}\n`;
         }
-        stdout += `[download] Destination: ${source}\n`;
+        stdout += `[download] Destination: ${input}\n`;
         if (options.playlistItem) {
           stdout += `before_dl:{"title":"Track","playlistIndex":1,"playlistCount":3}\n`;
-          stdout += `after_move:${JSON.stringify({ path: source, playlistIndex: options.playlistItem })}\n`;
+          stdout += `after_move:${JSON.stringify({ path: input, playlistIndex: options.playlistItem })}\n`;
         } else {
-          stdout += `after_move:${source}\n`;
+          stdout += `after_move:${input}\n`;
         }
         if (options.nextFile) stdout += `after_move:${options.nextFile}\n`;
       } else if (cmd.command === "ffprobe") {
@@ -61,7 +90,12 @@ describe("video container conversion", () => {
           : JSON.stringify({
               streams: [
                 { index: 0, codec_type: "audio", codec_name: "aac" },
-                { index: 1, codec_type: "video", codec_name: "h264" },
+                {
+                  index: 1,
+                  codec_type: "video",
+                  codec_name: "h264",
+                  color_transfer: options.keepHdr ? "smpte2084" : undefined,
+                },
                 {
                   index: 2,
                   codec_type: "video",
@@ -103,9 +137,10 @@ describe("video container conversion", () => {
       PreferencesRepository.makeLayer(":memory:"),
       DownloadEvents.layer,
     );
-    const layer = DownloadManager.makeLayer({ checkOnline: () => Effect.succeed(true) }).pipe(
-      Layer.provideMerge(deps),
-    );
+    const layer = DownloadManager.makeLayer({
+      downloadArchivePath,
+      checkOnline: () => Effect.succeed(true),
+    }).pipe(Layer.provideMerge(deps));
     const event = await Effect.runPromise(
       Effect.gen(function* () {
         const manager = yield* DownloadManager;
@@ -113,11 +148,19 @@ describe("video container conversion", () => {
         const prefs = yield* PreferencesRepository;
         yield* prefs.set("type", "video");
         yield* prefs.set("base.filesystem.output", dir);
+        if (options.archive) yield* prefs.set("base.videoSelection.useDownloadArchive", true);
         if (options.useMkv) yield* prefs.set("video.custom.videoFormat.mergeOutputFormat", "mkv");
         if (options.keep) yield* prefs.set("video.custom.postProcessing.keepVideo", true);
         if (options.reencode) {
           yield* prefs.set("video.custom.postProcessing.postProcessorArgs.enabled", true);
-          yield* prefs.set("video.custom.postProcessing.postProcessorArgs.keepHdr", false);
+          yield* prefs.set(
+            "video.custom.postProcessing.postProcessorArgs.keepHdr",
+            options.keepHdr ?? false,
+          );
+          yield* prefs.set(
+            "video.custom.postProcessing.postProcessorArgs.cpu.videoCodec",
+            "libx265",
+          );
         }
         const terminal = yield* events.subscribe.pipe(
           Stream.filter((e: DownloadEvent) =>
@@ -129,13 +172,98 @@ describe("video container conversion", () => {
         yield* Effect.yieldNow;
         yield* manager.startDownload("https://example.org/sample", {
           overwrite: options.overwrite,
+          saveAsPath: options.saveAsPath,
         });
         return yield* Fiber.join(terminal);
       }).pipe(Effect.provide(layer), Effect.timeout("3 seconds")),
     );
     if (event._tag !== "Some") throw new Error("No terminal event");
-    return { event: event.value, conversions };
+    return { event: event.value, conversions, downloadArgs };
   };
+
+  test("a failed conversion returns the staged original to the output folder", async () => {
+    rmSync(source);
+    const { event } = await run({ stage: true, badProbe: true });
+    expect(event._tag).toBe("DownloadError");
+    expect(await Bun.file(source).text()).toBe("original");
+    expect(await Bun.file(target).exists()).toBe(false);
+  });
+
+  test("recovery keeps both the failed input and a different file at its path", async () => {
+    writeFileSync(source, "previous download");
+    const { event } = await run({ stage: true, badProbe: true });
+    expect(event._tag).toBe("DownloadError");
+    expect(await Bun.file(source).text()).toBe("previous download");
+    expect(await Bun.file(join(dir, "sample (2).mkv")).text()).toBe("original");
+  });
+
+  test("an occupied playlist folder cannot cause cleanup to erase a completed input", async () => {
+    const blocked = join(dir, "playlist");
+    writeFileSync(blocked, "unrelated");
+    const { event } = await run({ stage: true, nested: true, badProbe: true });
+    if (event._tag !== "DownloadError") throw new Error("Expected a conversion error");
+    const recovery = join(dir, "Grabbr recovery " + event.id);
+    expect(event.msg).toContain(recovery);
+    expect(await Bun.file(join(recovery, "playlist", "sample.mkv")).text()).toBe("original");
+    expect(await Bun.file(blocked).text()).toBe("unrelated");
+  });
+
+  test("keeping an original works even if a previous backup already exists", async () => {
+    const backup = join(dir, "sample.original.mkv");
+    writeFileSync(backup, "previous backup");
+    const { event } = await run({
+      stage: true,
+      overwrite: true,
+      keep: true,
+      reencode: true,
+      useMkv: true,
+    });
+    expect(event).toMatchObject({ _tag: "DownloadComplete", filePath: source });
+    expect(await Bun.file(source).text()).toBe("converted");
+    expect(await Bun.file(backup).text()).toBe("previous backup");
+    expect(await Bun.file(join(dir, "sample.original (2).mkv")).text()).toBe("different video");
+  });
+
+  test("a playlist conflict points to the existing output and discards the private intermediate", async () => {
+    rmSync(source);
+    writeFileSync(target, "saved");
+    const nextFile = join(dir, "next.mp4");
+    writeFileSync(nextFile, "next");
+    const { event } = await run({ stage: true, nextFile });
+    expect(event).toMatchObject({ _tag: "DownloadComplete", filePath: target, playlistCount: 2 });
+    expect(await Bun.file(source).exists()).toBe(false);
+    expect(await Bun.file(target).text()).toBe("saved");
+  });
+
+  for (const badProbe of [true, false]) {
+    test(`records an archive entry only after successful conversion (badProbe=${badProbe})`, async () => {
+      const archive = join(dir, "archive.txt");
+      writeFileSync(archive, "test other\n");
+      const { event } = await run({ archive: true, badProbe, stage: true });
+      expect(event._tag).toBe(badProbe ? "DownloadError" : "DownloadComplete");
+      expect(await Bun.file(archive).text()).toBe(
+        "test other\ntest concurrent\n" + (badProbe ? "" : "test sample\n"),
+      );
+    });
+  }
+
+  test("re-encodes an already matching container once and retains HDR on request", async () => {
+    rmSync(source);
+    const { event, conversions, downloadArgs } = await run({
+      stage: true,
+      keepHdr: true,
+      reencode: true,
+      useMkv: true,
+    });
+    expect(event).toMatchObject({ _tag: "DownloadComplete", filePath: source });
+    expect(downloadArgs).not.toContain("--recode-video");
+    const encodes = conversions.filter(
+      (args) => args.includes("-c:v:0") && args.includes("libx265"),
+    );
+    expect(encodes).toHaveLength(1);
+    expect(encodes[0]!.join(" ")).not.toMatch(/zscale|tonemap|bt709/);
+    expect(await Bun.file(source).text()).toBe("converted");
+  });
 
   test("preserves every video track and transcodes only incompatible audio tracks", async () => {
     const { event, conversions } = await run({ keep: true });
@@ -225,6 +353,21 @@ describe("video container conversion", () => {
     expect(await Bun.file(source).text()).toBe("original");
     expect(await Bun.file(join(dir, "second.mp4")).text()).toBe("converted");
   });
+
+  for (const useMkv of [true, false]) {
+    test(`Replace cannot overwrite a different output after settings change (useMkv=${useMkv})`, async () => {
+      writeFileSync(target, "existing mp4");
+      const { event } = await run({
+        stage: true,
+        overwrite: true,
+        saveAsPath: join(dir, "other.mp4"),
+        useMkv,
+      });
+      expect(event).toMatchObject({ _tag: "DownloadExists", filePath: useMkv ? source : target });
+      expect(await Bun.file(source).text()).toBe("original");
+      expect(await Bun.file(target).text()).toBe("existing mp4");
+    });
+  }
 
   test("an explicit overwrite publishes the final path and removes the intermediate", async () => {
     writeFileSync(target, "existing");

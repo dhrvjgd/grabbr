@@ -454,7 +454,11 @@
         <div class="space-y-1.5">
           <div class="text-sm font-medium">YouTube Player Client</div>
           <p class="text-muted-foreground text-xs leading-tight">
-            Keep Default unless a download hits 403 blocks or missing formats.
+            {#if playerClient !== PlayerClientEnum.DEFAULT}
+              Grabbr combines formats from this client and the default YouTube clients.
+            {:else}
+              Keep Default unless a download hits 403 blocks or missing formats.
+            {/if}
           </p>
           <ToggleGroup
             type="single"

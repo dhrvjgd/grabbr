@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, lstatSync } from "node:fs";
 import {
   chmod,
   copyFile,
+  cp,
   mkdir,
+  mkdtemp,
   readdir,
-  rename,
   rm,
   rmdir,
   stat,
@@ -30,9 +31,11 @@ import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effec
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BinarySetupError } from "../errors.ts";
+import { renameWithRetry } from "../lib/download-staging.ts";
 import {
   cleanupLegacyFfmpegBinDir,
   clearSavedToolchainConfig,
+  findSystemFfmpegPair,
   isExecutableFileSync,
   normalizeNativePath,
   readSavedToolchainConfigSync,
@@ -145,23 +148,6 @@ const resolvePinnedFfmpegBaseUrl = async (signal?: AbortSignal): Promise<string>
   const repo = "yt-dlp/FFmpeg-Builds";
   const tag = await resolveGitHubReleaseTag(repo, signal);
   return `https://github.com/${repo}/releases/download/${tag ?? "latest"}`;
-};
-
-const renameWithRetry = async (src: string, dest: string): Promise<void> => {
-  const maxAttempts = process.platform === "win32" ? 5 : 1;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      await rename(src, dest);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (attempt < maxAttempts && (code === "EBUSY" || code === "EPERM")) {
-        await new Promise((r) => setTimeout(r, 150 * attempt));
-        continue;
-      }
-      throw error;
-    }
-  }
 };
 
 type OS = "win32" | "darwin" | "linux";
@@ -343,7 +329,13 @@ export class BinarySetup extends Context.Service<
                 [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
                 { concurrency: "unbounded" },
               );
-              return { ok: exitCode === ChildProcessSpawner.ExitCode(0), stdout: stdout.trim() };
+              const output = stdout.trim();
+              const matchesTool =
+                args[0] !== "-version" || output.split(/\s+/, 1)[0]?.toLowerCase() === binary;
+              return {
+                ok: exitCode === ChildProcessSpawner.ExitCode(0) && matchesTool,
+                stdout: output,
+              };
             }),
           ).pipe(
             Effect.timeoutOrElse({
@@ -376,6 +368,7 @@ export class BinarySetup extends Context.Service<
         const extractYtDlpLabel = (stdout: string): string | undefined =>
           parseYtDlpVersion(stdout) ?? (stdout.split(/\r?\n/, 1)[0]?.trim() || undefined);
 
+        const recordFfmpegProbe = Option.getOrUndefined(maybeResolver)?.recordFfmpegProbe;
         const probeFfmpegPair = (ffmpegFile: string, ffprobeFile: string) =>
           Effect.gen(function* () {
             const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
@@ -385,6 +378,7 @@ export class BinarySetup extends Context.Service<
               ],
               { concurrency: "unbounded" },
             );
+            recordFfmpegProbe?.(ffmpegFile, ffmpegProbe.ok && ffprobeOk);
             return { ffmpegProbe, ffprobeOk };
           });
 
@@ -406,14 +400,12 @@ export class BinarySetup extends Context.Service<
             yield* Effect.logWarning("Saved FFmpeg toolchain is currently unavailable", saved);
           }
 
-          const sysFfmpeg = findExecutable(exeName("ffmpeg")) ?? findExecutable("ffmpeg");
-          const sysFfprobe = findExecutable(exeName("ffprobe")) ?? findExecutable("ffprobe");
-          if (sysFfmpeg && sysFfprobe) {
-            const probed = yield* probeFfmpegPair(sysFfmpeg, sysFfprobe);
+          const system = findSystemFfmpegPair();
+          if (system) {
+            const probed = yield* probeFfmpegPair(system.ffmpeg, system.ffprobe);
             if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
               return {
-                ffmpeg: sysFfmpeg,
-                ffprobe: sysFfprobe,
+                ...system,
                 source: "system" as const,
                 ffmpegStdout: probed.ffmpegProbe.stdout,
               };
@@ -817,7 +809,10 @@ export class BinarySetup extends Context.Service<
             checksumTarget = filename;
           }
 
-          const staging = join(binDir, `yt-dlp.staging${isWindows ? ".exe" : ""}`);
+          const staging = join(
+            binDir,
+            `yt-dlp-${crypto.randomUUID()}.staging${isWindows ? ".exe" : ""}`,
+          );
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
@@ -888,8 +883,8 @@ export class BinarySetup extends Context.Service<
           });
         };
 
-        const installArchiveBinaries = Effect.fn("BinarySetup.installArchiveBinaries")(function* (
-          installDir: string,
+        const stageArchiveBinaries = Effect.fn("BinarySetup.stageArchiveBinaries")(function* (
+          stagingDir: string,
           url: string,
           checksumUrl: string | undefined,
           strictChecksum: boolean,
@@ -898,8 +893,6 @@ export class BinarySetup extends Context.Service<
           onDownloadProgress?: (downloadedBytes: number, totalBytes?: number) => void,
           onDownloadComplete?: () => void,
         ) {
-          const targetFfmpegPath = join(installDir, exeName("ffmpeg"));
-          const targetFfprobePath = join(installDir, exeName("ffprobe"));
           const isZip = url.endsWith(".zip") || url.includes("/zip");
           const suffix = isZip ? "zip" : url.endsWith(".tar.xz") ? "tar.xz" : "tar";
           const unique = crypto.randomUUID();
@@ -960,88 +953,36 @@ export class BinarySetup extends Context.Service<
                 );
               }
 
-              const stagedPairs: Array<{
-                readonly base: "ffmpeg" | "ffprobe";
-                readonly name: string;
-                readonly staging: string;
-                readonly dest: string;
-                readonly backup: string;
-              }> = [];
-
-              yield* Effect.ensuring(
-                Effect.gen(function* () {
-                  for (const { name, args } of binaries) {
-                    const base: "ffmpeg" | "ffprobe" = name.startsWith("ffprobe")
-                      ? "ffprobe"
-                      : "ffmpeg";
-                    const dest = base === "ffprobe" ? targetFfprobePath : targetFfmpegPath;
-                    const staging = join(installDir, `${base}.staging${isWindows ? ".exe" : ""}`);
-                    const backup = join(installDir, `${base}.bak${isWindows ? ".exe" : ""}`);
-                    const src = yield* Effect.tryPromise({
-                      try: () => findFile(extractDir, name),
-                      catch: (cause) => fail(base, `Failed searching ${name} in archive`, cause),
-                    });
-                    if (!src) {
-                      return yield* fail(base, `${name} not found in archive`);
-                    }
-                    yield* Effect.tryPromise({
-                      try: () => copyFile(src, staging),
-                      catch: (cause) => fail(base, `Failed staging ${name} to ${staging}`, cause),
-                    });
-                    yield* makeExecutable(staging, base);
-                    const probed = yield* probeWithOutput(base, staging, args);
-                    if (!probed.ok) {
-                      return yield* fail(base, `Installed ${name} did not run (${args[0]} failed)`);
-                    }
-                    if (
-                      base === "ffmpeg" &&
-                      !isFfmpegVersionSatisfied(probed.stdout, minVersions.ffmpeg)
-                    ) {
-                      const got = extractFfmpegLabel(probed.stdout) ?? "unknown";
-                      return yield* fail(
-                        "ffmpeg",
-                        `Downloaded FFmpeg (${got}) is older than required version ${ffmpegMinLabel}`,
-                      );
-                    }
-                    stagedPairs.push({ base, name, staging, dest, backup });
-                  }
-
-                  // Swap atomically with rollback if the second binary fails to install.
-                  const installed: typeof stagedPairs = [];
-                  for (const item of stagedPairs) {
-                    if (existsSync(item.dest)) {
-                      yield* Effect.tryPromise({
-                        try: () => copyFile(item.dest, item.backup),
-                        catch: () => fail(item.base, `Failed backing up ${item.dest}`),
-                      });
-                    }
-                    const swapResult = yield* Effect.tryPromise({
-                      try: () => renameWithRetry(item.staging, item.dest),
-                      catch: (cause) =>
-                        fail(item.base, `Failed installing ${item.name} to ${item.dest}`, cause),
-                    }).pipe(Effect.result);
-                    if (swapResult._tag === "Failure") {
-                      for (const prev of installed) {
-                        if (existsSync(prev.backup)) {
-                          yield* Effect.promise(() =>
-                            renameWithRetry(prev.backup, prev.dest).catch(() => undefined),
-                          );
-                        }
-                      }
-                      return yield* Effect.fail(swapResult.failure);
-                    }
-                    installed.push(item);
-                  }
-                }),
-                Effect.promise(() =>
-                  Promise.all(
-                    stagedPairs.flatMap((item) => [
-                      rm(item.staging, { force: true }).catch(() => undefined),
-                      rm(item.backup, { force: true }).catch(() => undefined),
-                    ]),
-                  ).then(() => undefined),
-                ),
-              );
+              for (const { name, args } of binaries) {
+                const base = name.startsWith("ffprobe") ? "ffprobe" : "ffmpeg";
+                const staging = join(stagingDir, name);
+                const src = yield* Effect.tryPromise({
+                  try: () => findFile(extractDir, name),
+                  catch: (cause) => fail(base, `Failed searching ${name} in archive`, cause),
+                });
+                if (!src) {
+                  return yield* fail(base, `${name} not found in archive`);
+                }
+                yield* Effect.tryPromise({
+                  try: () => copyFile(src, staging),
+                  catch: (cause) => fail(base, `Failed staging ${name} to ${staging}`, cause),
+                });
+                yield* makeExecutable(staging, base);
+                const probed = yield* probeWithOutput(base, staging, args);
+                if (!probed.ok) {
+                  return yield* fail(base, `Installed ${name} did not run (${args[0]} failed)`);
+                }
+                if (
+                  base === "ffmpeg" &&
+                  !isFfmpegVersionSatisfied(probed.stdout, minVersions.ffmpeg)
+                ) {
+                  const got = extractFfmpegLabel(probed.stdout) ?? "unknown";
+                  return yield* fail(
+                    "ffmpeg",
+                    `Downloaded FFmpeg (${got}) is older than required version ${ffmpegMinLabel}`,
+                  );
+                }
+              }
             }),
             Effect.promise(() =>
               Promise.all([
@@ -1070,6 +1011,7 @@ export class BinarySetup extends Context.Service<
                 ffmpegPath: installedFfmpeg,
                 ffprobePath: installedFfprobe,
               });
+              recordFfmpegProbe?.(installedFfmpeg, true);
             },
             catch: (cause) => fail("ffmpeg", "Failed to save FFmpeg location", cause),
           });
@@ -1151,49 +1093,113 @@ export class BinarySetup extends Context.Service<
               return { downloaded, total };
             };
 
-            yield* Effect.forEach(
-              archives,
-              ({ url, checksumUrl, binaries }, index) =>
-                installArchiveBinaries(
-                  installDir,
-                  url,
-                  checksumUrl,
-                  Boolean(checksumUrl),
-                  binaries,
-                  os,
-                  (loaded, total) => {
-                    const stat = archiveStats[index]!;
-                    stat.downloaded = loaded;
-                    stat.total = total;
-                    stat.known = true;
-                    const agg = aggregateTotals();
-                    emitProgress({
-                      binary: "ffmpeg",
-                      phase: "downloading",
-                      downloadedBytes: agg.downloaded,
-                      totalBytes: agg.total,
-                    });
-                  },
-                  () => {
-                    remainingDownloads -= 1;
-                    if (remainingDownloads === 0) {
-                      const agg = aggregateTotals();
-                      emitProgress({
-                        binary: "ffmpeg",
-                        phase: "installing",
-                        downloadedBytes: agg.downloaded,
-                        totalBytes: agg.total,
-                      });
-                    }
-                  },
-                ),
-              { concurrency: "unbounded" },
-            );
+            // Stage every archive (including both macOS downloads) on the target
+            // filesystem before replacing either executable.
+            let keepBackups = false;
+            yield* Effect.acquireUseRelease(
+              Effect.tryPromise({
+                try: () => mkdtemp(join(installDir, ".grabbr-install-")),
+                catch: (cause) => fail("ffmpeg", "Failed to create tool staging folder", cause),
+              }),
+              (stagingDir) =>
+                Effect.gen(function* () {
+                  yield* Effect.forEach(
+                    archives,
+                    ({ url, checksumUrl, binaries }, index) =>
+                      stageArchiveBinaries(
+                        stagingDir,
+                        url,
+                        checksumUrl,
+                        Boolean(checksumUrl),
+                        binaries,
+                        os,
+                        (loaded, total) => {
+                          const stat = archiveStats[index]!;
+                          stat.downloaded = loaded;
+                          stat.total = total;
+                          stat.known = true;
+                          const agg = aggregateTotals();
+                          emitProgress({
+                            binary: "ffmpeg",
+                            phase: "downloading",
+                            downloadedBytes: agg.downloaded,
+                            totalBytes: agg.total,
+                          });
+                        },
+                        () => {
+                          remainingDownloads -= 1;
+                          if (remainingDownloads === 0) {
+                            const agg = aggregateTotals();
+                            emitProgress({
+                              binary: "ffmpeg",
+                              phase: "installing",
+                              downloadedBytes: agg.downloaded,
+                              totalBytes: agg.total,
+                            });
+                          }
+                        },
+                      ),
+                    { concurrency: "unbounded" },
+                  );
 
-            yield* persistAndCleanupFfmpeg(
-              targetFfmpegPath,
-              targetFfprobePath,
-              Boolean(normalizedTarget),
+                  // Finish both backups before touching a working pair.
+                  const tools = yield* Effect.forEach(
+                    [targetFfmpegPath, targetFfprobePath],
+                    (dest) =>
+                      Effect.tryPromise({
+                        try: async () => {
+                          const name = basename(dest);
+                          const backup = lstatSync(dest, { throwIfNoEntry: false })
+                            ? join(stagingDir, name + ".bak")
+                            : undefined;
+                          if (backup) await cp(dest, backup, { verbatimSymlinks: true });
+                          return { name, dest, backup };
+                        },
+                        catch: (cause) => fail("ffmpeg", `Failed backing up ${dest}`, cause),
+                      }),
+                  );
+                  const installed: typeof tools = [];
+                  yield* Effect.gen(function* () {
+                    for (const tool of tools) {
+                      yield* Effect.tryPromise({
+                        try: () => renameWithRetry(join(stagingDir, tool.name), tool.dest),
+                        catch: (cause) => fail(tool.name, `Failed installing ${tool.dest}`, cause),
+                      });
+                      installed.push(tool);
+                    }
+                    yield* persistAndCleanupFfmpeg(
+                      targetFfmpegPath,
+                      targetFfprobePath,
+                      Boolean(normalizedTarget),
+                    );
+                  }).pipe(
+                    Effect.catch((error) =>
+                      Effect.gen(function* () {
+                        for (const { dest, backup } of installed.reverse()) {
+                          const restored = yield* Effect.tryPromise(() =>
+                            backup ? renameWithRetry(backup, dest) : rm(dest, { force: true }),
+                          ).pipe(Effect.result);
+                          if (restored._tag === "Failure") keepBackups = true;
+                        }
+                        if (keepBackups) {
+                          return yield* fail(
+                            "ffmpeg",
+                            `${error.message}. Could not restore all tools. Recovery files are in ${stagingDir}`,
+                            error,
+                          );
+                        }
+                        return yield* Effect.fail(error);
+                      }),
+                    ),
+                    Effect.uninterruptible,
+                  );
+                }),
+              (stagingDir) =>
+                keepBackups
+                  ? Effect.void
+                  : Effect.promise(() =>
+                      rm(stagingDir, { recursive: true, force: true }).catch(() => undefined),
+                    ),
             );
           });
 

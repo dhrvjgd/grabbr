@@ -44,7 +44,7 @@ describe("yt-dlp argument builder", () => {
 
     expect(args.slice(0, 9)).toEqual([
       "--print",
-      'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
+      'before_dl:before_dl:{"title":%(title|null)j,"filename":%(filename|null)j,"playlist":%(playlist_id,playlist|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
       "--print",
       'after_move:after_move:{"path":%(filepath)j,"playlistIndex":%(playlist_index|null)j,"duration":%(duration|null)j}',
       "--ffmpeg-location",
@@ -66,6 +66,19 @@ describe("yt-dlp argument builder", () => {
     expect(args).toContain(AudioFormatEnum.MP3);
     expect(args).toContain("--embed-thumbnail");
     expect(args[args.length - 1]).toBe(url);
+  });
+
+  test("requests the ALAC encoder specifically for lossless M4A extraction", () => {
+    const encoder = "ExtractAudio+ffmpeg_o:-c:a alac";
+    const audio = (audioFormat: AudioFormatEnum) =>
+      buildDownloadArgs(
+        url,
+        applyDownloadOverrides(DefaultPreferences, { type: "audio", audioFormat }).prefs,
+        ffmpegPath,
+      );
+    expect(audio("alac")).toContain(encoder);
+    expect(audio("m4a")).not.toContain(encoder);
+    expect(audio("mp3")).not.toContain(encoder);
   });
 
   test("builds audio custom args respecting quality and thumbnail format matrices", () => {
@@ -122,7 +135,9 @@ describe("yt-dlp argument builder", () => {
     prefs = withByPath(prefs, "video.custom.postProcessing.postProcessorArgs.cpu.crf", 20);
 
     const args = buildDownloadArgs(url, prefs, ffmpegPath);
-    expect(args[args.indexOf("--format") + 1]).toBe("bv[height<=1080]+ba/b[height<=1080]/best");
+    expect(args[args.indexOf("--format") + 1]).toBe(
+      "bv[height<=1080]+ba/b[height<=1080]/best/wv+ba",
+    );
     expect(args).not.toContain("--write-subs");
     expect(args).toContain("--embed-subs");
     expect(args[args.indexOf("--compat-options") + 1]).toBe("no-keep-subs");
@@ -171,17 +186,7 @@ describe("yt-dlp argument builder", () => {
     );
   });
 
-  test("adds youtube player_client extractor arg only for non-default spoof clients", () => {
-    const spoofed = withByPath(
-      DefaultPreferences,
-      "base.extractor.playerClient",
-      PlayerClientEnum.TV_SIMPLY,
-    );
-    const spoofedArgs = buildDownloadArgs(url, spoofed, ffmpegPath);
-    const idx = spoofedArgs.indexOf("--extractor-args");
-    expect(idx).toBeGreaterThan(-1);
-    expect(spoofedArgs[idx + 1]).toBe(`youtube:player_client=${PlayerClientEnum.TV_SIMPLY}`);
-
+  test("lets yt-dlp choose clients when the selection is unset or Default", () => {
     const defaulted = withByPath(
       DefaultPreferences,
       "base.extractor.playerClient",
@@ -191,6 +196,17 @@ describe("yt-dlp argument builder", () => {
     expect(buildDownloadArgs(url, DefaultPreferences, ffmpegPath)).not.toContain(
       "--extractor-args",
     );
+  });
+
+  test.each(
+    Object.values(PlayerClientEnum).filter((client) => client !== PlayerClientEnum.DEFAULT),
+  )("lists default clients before %s so duplicate formats use the default URLs", (client) => {
+    const prefs = withByPath(DefaultPreferences, "base.extractor.playerClient", client);
+    const args = buildDownloadArgs(url, prefs, ffmpegPath);
+    expect(args[args.indexOf("--extractor-args") + 1]).toBe(
+      `youtube:player_client=default,${client}`,
+    );
+    expect(args[args.indexOf("--format") + 1]).toBe("bestaudio/best");
   });
 
   test("formats bundled node path and paths.output when provided", () => {
@@ -776,7 +792,7 @@ describe("yt-dlp argument builder", () => {
     expect(args).toContain("--live-from-start");
     expect(args).not.toContain("--no-live-from-start");
     expect(args[args.indexOf("--format") + 1]).toBe(
-      "bv[height<=720]+(ba[language=en-US]/ba)/b[height<=720][language=en-US]/b[height<=720]/best",
+      "bv[height<=720]+(ba[language=en-US]/ba)/b[height<=720][language=en-US]/b[height<=720]/best/wv+(ba[language=en-US]/ba)",
     );
     expect(args[args.indexOf("--merge-output-format") + 1]).toBe("mkv");
     expect(args).not.toContain("--write-subs");

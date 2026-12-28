@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { cleanupStaleStagingRoots, resolveStagingDir } from "../src/main/lib/download-staging.ts";
 import {
   cleanupLegacyFfmpegBinDir,
   isExecutableFileSync,
@@ -31,6 +32,21 @@ describe("main & renderer helpers", () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("startup cleanup protects jobs started while the output folder is being listed", async () => {
+    const home = makeTempDir();
+    const id = crypto.randomUUID();
+    const live = resolveStagingDir(home, id);
+    const stale = resolveStagingDir(home, crypto.randomUUID());
+    mkdirSync(live, { recursive: true });
+    mkdirSync(stale, { recursive: true });
+    const active = new Map<string, string>();
+    const cleanup = cleanupStaleStagingRoots([home], active);
+    active.set(id, live);
+    await cleanup;
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(stale)).toBe(false);
   });
 
   test("findExecutable skips relative PATH entries and directories", () => {

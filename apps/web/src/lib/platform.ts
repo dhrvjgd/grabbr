@@ -77,6 +77,8 @@ const detectArchitecture = async (
   probe: PlatformProbe,
   os: PlatformOS,
 ): Promise<{ readonly arch: PlatformArch; readonly confirmed: boolean } | null> => {
+  const unsupportedCpu =
+    /\b(win32|arm|armv\d\w*|i[3-6]86|x86(?!-64)|riscv\w*|ppc\w*|s390x)\b/i.test(probe.userAgent);
   // Client hints first for every OS: Windows on ARM reports architecture
   // "arm" here, while its UA string still claims Win64/x64 (emulation).
   if (probe.userAgentData?.getHighEntropyValues) {
@@ -87,11 +89,13 @@ const detectArchitecture = async (
       ]);
       if (bitness === "32") return null;
       if (architecture) {
+        // Generic "arm" and "x86" describe a CPU family, not its bitness.
+        if (!bitness && unsupportedCpu && /^(arm|x86)$/i.test(architecture)) return null;
         if (/^(arm|arm64|aarch64)$/i.test(architecture)) {
-          return { arch: "arm64", confirmed: true };
+          return { arch: "arm64", confirmed: bitness === "64" || /64$/.test(architecture) };
         }
         if (/^(x86|x86_64|x64|amd64)$/i.test(architecture)) {
-          return { arch: "x64", confirmed: true };
+          return { arch: "x64", confirmed: bitness === "64" || /64$/.test(architecture) };
         }
         return null;
       }
@@ -106,9 +110,7 @@ const detectArchitecture = async (
   if (/x86_64|x86-64|win64|wow64|x64|amd64/i.test(probe.userAgent)) {
     return { arch: "x64", confirmed: true };
   }
-  if (/\b(armv\d\w*|i[3-6]86|x86|riscv\w*|ppc\w*|s390x)\b/i.test(probe.userAgent)) {
-    return null;
-  }
+  if (unsupportedCpu) return null;
 
   // "Intel Mac OS X" is also reported on Apple Silicon.
   if (os === "macos") {

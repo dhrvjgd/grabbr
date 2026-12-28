@@ -12,7 +12,7 @@ const isExecutableFile = (candidate: string): boolean => {
   }
 };
 
-export const findExecutable = (name: string): string | null => {
+export const findExecutable = (name: string, accept?: (file: string) => boolean): string | null => {
   if (!name) return null;
   const pathEnv = process.env["PATH"] ?? "";
   if (!pathEnv) return null;
@@ -37,7 +37,7 @@ export const findExecutable = (name: string): string | null => {
     if (!cleaned || !isAbsolute(cleaned)) continue;
     for (const filename of candidates) {
       const full = join(cleaned, filename);
-      if (isExecutableFile(full)) {
+      if (isExecutableFile(full) && (!accept || accept(full))) {
         return full;
       }
     }

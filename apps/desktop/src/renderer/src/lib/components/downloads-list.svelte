@@ -34,6 +34,7 @@
   import { Input } from "#lib/components/ui/input";
   import { ScrollArea } from "#lib/components/ui/scroll-area";
   import {
+    buildRetryRequest,
     type DownloadItem,
     downloads,
     ensureOutputDirectory,
@@ -48,9 +49,18 @@
 
   const brokenThumbs = new SvelteSet<string>();
   const busyRetryIds = new SvelteSet<string>();
+  let retryingAll = $state(false);
   let filter = $state<FilterTab>("all");
   let query = $state("");
   let tick = $state(Date.now());
+
+  const showFilters = $derived(downloads.items.length >= 4);
+  $effect(() => {
+    if (!showFilters) {
+      filter = "all";
+      query = "";
+    }
+  });
 
   $effect(() => {
     const hasLiveStage = downloads.items.some(
@@ -197,19 +207,13 @@
     try {
       if (!(await ensureOutputDirectory(false))) return;
       brokenThumbs.delete(item.id);
-      const mediaType = item.overrides?.type ?? preferences.data.type;
-      const summary = summaryForPreferences(preferences.data, item.overrides);
-      const newId = await rpc.request.startDownload({
-        url: item.url,
-        ...(mode === "replace" ? { overwrite: true } : {}),
-        ...(mode === "copy" && item.filePath ? { saveAsPath: item.filePath } : {}),
-        ...(item.playlistItems ? { playlistItems: item.playlistItems } : {}),
-        ...(item.overrides ? { overrides: $state.snapshot(item.overrides) } : {}),
-      });
+      if (!downloads.items.includes(item)) return;
+      const request = buildRetryRequest(item, mode);
+      const summary = summaryForPreferences(preferences.data, request.overrides);
+      const newId = await rpc.request.startDownload(request);
       downloads.applyRetry(item, newId, {
-        mediaType,
+        mediaType: request.overrides.type,
         summary,
-        ...(mode === "replace" && item.filePath ? { dedupeFilePath: item.filePath } : {}),
       });
     } catch (error) {
       toast.error(
@@ -222,9 +226,15 @@
   };
 
   const retryAllFailed = async () => {
-    const failed = downloads.items.filter((item) => item.status === "failed" && item.url);
-    for (const item of failed) {
-      await retry(item);
+    if (retryingAll) return;
+    retryingAll = true;
+    try {
+      const failed = downloads.items.filter((item) => item.status === "failed" && item.url);
+      for (const item of failed) {
+        if (downloads.items.includes(item)) await retry(item);
+      }
+    } finally {
+      retryingAll = false;
     }
   };
 
@@ -250,7 +260,7 @@
   </div>
 {:else}
   <div class="flex min-h-0 flex-1 flex-col gap-2">
-    {#if downloads.items.length >= 4}
+    {#if showFilters}
       <div class="flex flex-none flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-1">
           {#each ["all", "active", "done", "failed"] as const as tab (tab)}
@@ -381,6 +391,7 @@
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={busyRetryIds.has(item.id)}
                         onclick={() => downloads.skipExisting(item.id)}
                       >
                         Skip
@@ -526,12 +537,18 @@
               {/if}
             </ContextMenuContent>
           </ContextMenu>
+        {:else}
+          <p class="text-muted-foreground p-4 text-center text-sm">No matching downloads</p>
         {/each}
       </div>
     </ScrollArea>
     <div class="flex flex-none flex-wrap items-center justify-end gap-2 pt-1.5">
       {#if downloads.hasFailed}
-        <Button size="sm" disabled={isAnyBinaryUpdating()} onclick={() => void retryAllFailed()}>
+        <Button
+          size="sm"
+          disabled={retryingAll || isAnyBinaryUpdating()}
+          onclick={() => void retryAllFailed()}
+        >
           Retry Failed
         </Button>
         <Button variant="outline" size="sm" onclick={() => downloads.clearFailed()}>
@@ -574,18 +591,27 @@
         </p>
       {/if}
       <DialogFooter>
-        <Button variant="outline" onclick={() => downloads.skipExisting(pendingReplace.id)}>
+        <Button
+          variant="outline"
+          disabled={busyRetryIds.has(pendingReplace.id)}
+          onclick={() => downloads.skipExisting(pendingReplace.id)}
+        >
           Skip
         </Button>
         <Button
           variant="outline"
-          disabled={!pendingReplace.url || !pendingReplace.filePath || isAnyBinaryUpdating()}
+          disabled={!pendingReplace.url ||
+            !pendingReplace.filePath ||
+            isAnyBinaryUpdating() ||
+            busyRetryIds.has(pendingReplace.id)}
           onclick={() => retry(pendingReplace, "copy")}
         >
           Keep Both
         </Button>
         <Button
-          disabled={!pendingReplace.url || isAnyBinaryUpdating()}
+          disabled={!pendingReplace.url ||
+            isAnyBinaryUpdating() ||
+            busyRetryIds.has(pendingReplace.id)}
           onclick={() => retry(pendingReplace, "replace")}
         >
           Replace

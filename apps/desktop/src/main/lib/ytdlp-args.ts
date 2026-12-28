@@ -21,6 +21,7 @@ import { isPlaylistUrl } from "@grabbr/shared/url";
 import {
   applyAudioLanguageToFormat,
   applyMultistreamsToFormat,
+  AudioFormatEnum,
   type AudioPreferences,
   AudioQualityEnum,
   type BasePreferences,
@@ -34,6 +35,7 @@ import {
   normalizePlaylistItems,
   normalizeSubtitleLangs,
   normalizeVideoFormatSelector,
+  PlayerClientEnum,
   QLTY_CHNG_AUDIO_FMTS,
   sanitizeCliArgsForDisplay,
   SPONSORBLOCK_CATEGORIES,
@@ -330,6 +332,13 @@ export const buildNetworkArgs = ({
   return args;
 };
 
+export const buildPlayerClientArgs = (client?: PlayerClientEnum): string[] => {
+  if (!client || client === PlayerClientEnum.DEFAULT) return [];
+  // A single client may expose only storyboards or blocked URLs. Prefer the
+  // defaults for duplicate IDs and include any extra formats from this client.
+  return ["--extractor-args", `youtube:player_client=default,${client}`];
+};
+
 export const buildBaseArgs = (
   base: BasePreferences,
   nodePath?: string,
@@ -552,9 +561,9 @@ export const buildBaseArgs = (
   if (filesystem.writeComments) args.push("--write-comments");
   if (filesystem.noWriteComments) args.push("--no-write-comments");
   if (filesystem.loadInfoJson) args.push("--load-info-json", filesystem.loadInfoJson);
-  if (filesystem.cookies) args.push("--cookies", filesystem.cookies);
+  if (filesystem.cookies && !filesystem.noCookies) args.push("--cookies", filesystem.cookies);
   if (filesystem.noCookies) args.push("--no-cookies");
-  if (filesystem.cookiesFromBrowser) {
+  if (filesystem.cookiesFromBrowser && !filesystem.noCookiesFromBrowser) {
     args.push("--cookies-from-browser", filesystem.cookiesFromBrowser);
   }
   if (filesystem.noCookiesFromBrowser) args.push("--no-cookies-from-browser");
@@ -650,9 +659,7 @@ export const buildBaseArgs = (
         args.push("--extractor-args", `${key}:${value}`);
       }
     }
-    if (extractor.playerClient && extractor.playerClient !== "default") {
-      args.push("--extractor-args", `youtube:player_client=${extractor.playerClient}`);
-    }
+    args.push(...buildPlayerClientArgs(extractor.playerClient));
   }
 
   return args;
@@ -668,6 +675,11 @@ export const buildAudioArgs = (audio: AudioPreferences): string[] => {
   const { postProcessing } = audio.custom;
 
   args.push("--audio-format", postProcessing.audioFormat);
+  // Some yt-dlp builds choose the M4A container for ALAC but leave FFmpeg
+  // to choose its default AAC encoder.
+  if (postProcessing.audioFormat === AudioFormatEnum.ALAC) {
+    args.push("--postprocessor-args", "ExtractAudio+ffmpeg_o:-c:a alac");
+  }
   args.push(
     "--audio-quality",
     QLTY_CHNG_AUDIO_FMTS.includes(postProcessing.audioFormat)
@@ -1161,10 +1173,12 @@ export const buildReencodeFfmpegArgs = (
   const videos = options.streams?.videos ?? [
     { hdr: options.convertHdrToSdr ? (options.hdrFilterOptions ?? {}) : undefined },
   ];
-  const videoArgs = videos.flatMap(({ hdr }, i) => {
+  const videoArgs = videos.flatMap(({ hdr: sourceHdr }, i) => {
+    const hdr = ppa.keepHdr === false || options.convertHdrToSdr ? sourceHdr : undefined;
     const filters: string[] = [];
     if (hdr) filters.push(buildHdrToSdrFilter(hdr));
-    if (isVaapi) filters.push("format=nv12,hwupload");
+    if (isVaapi)
+      filters.push(sourceHdr && !hdr ? "format=p010le,hwupload" : "format=nv12,hwupload");
     const encoderArgs = buildVideoEncoderArgs(ppa, {
       containerFormat: options.containerFormat,
       convertHdrToSdr: Boolean(hdr),
@@ -1259,7 +1273,11 @@ export const buildContainerRemuxFfmpegArgs = (
 
 export const buildVideoArgs = (
   video: VideoPreferences,
-  options?: { readonly progressFile?: string; readonly hasExactFormat?: boolean },
+  options?: {
+    readonly progressFile?: string;
+    readonly hasExactFormat?: boolean;
+    readonly deferReencode?: boolean;
+  },
 ): string[] => {
   const args: string[] = [];
 
@@ -1306,7 +1324,9 @@ export const buildVideoArgs = (
   // directly into the requested container. DownloadManager converts it after move.
   const container = videoFormat.mergeOutputFormat;
   const encodingDuringMerge =
-    postProcessing.postProcessorArgs.enabled && postProcessing.postProcessorArgs.keepHdr !== false;
+    !options?.deferReencode &&
+    postProcessing.postProcessorArgs.enabled &&
+    postProcessing.postProcessorArgs.keepHdr !== false;
   args.push(
     "--merge-output-format",
     container === "mkv" || encodingDuringMerge ? container : `${container}/mkv`,
@@ -1331,8 +1351,12 @@ export const buildVideoArgs = (
     args.push("--compat-options", "no-keep-subs");
   }
 
-  if (postProcessing.remuxVideo) args.push("--remux-video", postProcessing.remuxVideo);
-  if (postProcessing.recodeVideo) args.push("--recode-video", postProcessing.recodeVideo);
+  // yt-dlp can skip re-encoding a matching container. The managed download
+  // path applies the user's encoder once to the final, probed streams.
+  if (!options?.deferReencode) {
+    if (postProcessing.remuxVideo) args.push("--remux-video", postProcessing.remuxVideo);
+    if (postProcessing.recodeVideo) args.push("--recode-video", postProcessing.recodeVideo);
+  }
   if (postProcessing.keepVideo) args.push("--keep-video");
   if (postProcessing.noKeepVideo) args.push("--no-keep-video");
   if (postProcessing.postOverwrites) args.push("--post-overwrites");
@@ -1375,10 +1399,7 @@ export const buildVideoArgs = (
     args.push("--use-postprocessor", postProcessing.usePostprocessor);
   }
 
-  if (
-    postProcessing.postProcessorArgs.enabled &&
-    postProcessing.postProcessorArgs.keepHdr !== false
-  ) {
+  if (encodingDuringMerge) {
     const ppa = postProcessing.postProcessorArgs;
     const outputContainer =
       postProcessing.recodeVideo ?? postProcessing.remuxVideo ?? videoFormat.mergeOutputFormat;
@@ -1527,12 +1548,13 @@ export const buildDownloadArgs = (
     readonly clipLabel?: string;
     readonly progressFile?: string;
     readonly archivePath?: string;
+    readonly deferReencode?: boolean;
     readonly hasExactFormat?: boolean;
   },
 ): string[] => {
   const defaultArgs = [
     "--print",
-    'before_dl:before_dl:{"title":%(title|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
+    'before_dl:before_dl:{"title":%(title|null)j,"filename":%(filename|null)j,"playlist":%(playlist_id,playlist|null)j,"thumbnail":%(thumbnail|null)j,"duration":%(duration|null)j,"filesize":%(filesize,filesize_approx|null)j,"playlistIndex":%(playlist_autonumber,playlist_index|null)j,"playlistCount":%(n_entries,playlist_count|null)j}',
     "--print",
     'after_move:after_move:{"path":%(filepath)j,"playlistIndex":%(playlist_index|null)j,"duration":%(duration|null)j}',
     "--ffmpeg-location",
@@ -1557,6 +1579,7 @@ export const buildDownloadArgs = (
       ? buildAudioArgs(preferences.audio)
       : buildVideoArgs(preferences.video, {
           progressFile: options?.progressFile,
+          deferReencode: options?.deferReencode,
           hasExactFormat: options?.hasExactFormat,
         });
 

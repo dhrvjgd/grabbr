@@ -225,7 +225,7 @@ export class YtDlpService extends Context.Service<
                 command: "--update",
                 message:
                   lockResult === "downloads-active"
-                    ? "Cannot update yt-dlp while downloads are in progress"
+                    ? "Cannot update yt-dlp while downloads or previews are in progress"
                     : "Another binary update is already in progress",
               });
             }
