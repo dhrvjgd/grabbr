@@ -17,10 +17,9 @@ const asset = (name: string) => ({
 const windows = asset("Grabbr-0.7.0-win-x64-setup.exe");
 
 describe("release installers", () => {
-  test("matches the five installer filenames produced by electron-builder", () => {
+  test("matches the four installer filenames produced by electron-builder", () => {
     const assets = [
       asset("Grabbr-0.7.0-mac-arm64.dmg"),
-      asset("Grabbr-0.7.0-mac-x64.dmg"),
       windows,
       asset("Grabbr-0.7.0-linux-x86_64.AppImage"),
       asset("Grabbr-0.7.0-linux-arm64.AppImage"),
@@ -37,6 +36,7 @@ describe("release installers", () => {
       asset("Grabbr-0.7.0-win-arm64-setup.exe"),
       asset("Grabbr-0.7.0-win-x64-setup.exe.blockmap"),
       asset("Grabbr-0.7.0-linux-arm64.deb"),
+      asset("Grabbr-0.7.0-mac-x64.dmg"),
       asset("Grabbr-0.7.0-mac-x64.zip"),
       asset("Other-0.7.0-mac-arm64.dmg"),
     ]);
@@ -44,7 +44,7 @@ describe("release installers", () => {
   });
 
   test("skips malformed entries and unsafe download links without dropping good installers", async () => {
-    const mac = asset("Grabbr-0.7.0-mac-x64.dmg");
+    const mac = asset("Grabbr-0.7.0-mac-arm64.dmg");
     const builds = await fetchLatestBuilds(async () =>
       Response.json({
         assets: [
@@ -63,7 +63,9 @@ describe("release installers", () => {
       downloadUrl: windows.browser_download_url,
       size: "79.5 MB",
     });
-    expect(builds.find((build) => build.id === "macos-x64")?.downloadUrl).toBe(LATEST_RELEASE_URL);
+    expect(builds.find((build) => build.id === "macos-arm64")?.downloadUrl).toBe(
+      LATEST_RELEASE_URL,
+    );
   });
 
   test("requires the resolved installer URL to belong to a release tag", async () => {

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, rm } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { BlockList, isIP } from "node:net";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 
 import type { DownloadOverrides, MediaProbeResult } from "@grabbr/contracts/rpc";
 import { DEFAULT_MAX_CONCURRENT_DOWNLOADS, type Preferences } from "@grabbr/shared/preferences";
@@ -47,6 +48,7 @@ import {
   buildPlayerClientArgs,
   buildReencodeFfmpegArgs,
   computeCopyOutputLocation,
+  computeReplacementOutputLocation,
   formatReencodeLabel,
   inspectConversionStreams,
   validateReencodeSettings,
@@ -59,6 +61,29 @@ import { SystemEncoders } from "./SystemEncoders.ts";
 /** Maximum number of downloads running at the same time. */
 const MAX_CONCURRENT_DOWNLOADS = DEFAULT_MAX_CONCURRENT_DOWNLOADS;
 const PROGRESS_TAIL_BYTES = 8192;
+
+// A local media server may serve the file without accepting HEAD on its root.
+// Let yt-dlp try the actual URL in that case.
+const localAddresses = new BlockList();
+localAddresses.addSubnet("127.0.0.0", 8);
+localAddresses.addSubnet("10.0.0.0", 8);
+localAddresses.addSubnet("172.16.0.0", 12);
+localAddresses.addSubnet("192.168.0.0", 16);
+localAddresses.addSubnet("169.254.0.0", 16);
+localAddresses.addAddress("::1", "ipv6");
+localAddresses.addSubnet("fc00::", 7, "ipv6");
+localAddresses.addSubnet("fe80::", 10, "ipv6");
+
+const connectivityProbeUrl = (mediaUrl: string): string | undefined => {
+  const parsed = new URL(mediaUrl);
+  const hostname = parsed.hostname.replace(/\.$/, "");
+  if (/(^|\.)localhost$|\.local$/.test(hostname)) return;
+  const address = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+  const family = isIP(address);
+  if (family && localAddresses.check(address, family === 6 ? "ipv6" : "ipv4")) return;
+  if (sourceForUrl(mediaUrl) === "YouTube") return "https://www.youtube.com/generate_204";
+  return `${parsed.origin}/`;
+};
 
 const readFileTail = async (filePath: string, maxBytes = PROGRESS_TAIL_BYTES): Promise<string> => {
   let handle;
@@ -402,10 +427,7 @@ export const friendlyDownloadError = (
   ) {
     return msg;
   }
-  if (/ffmpeg|post-processing failed|postprocessing/.test(t)) {
-    return "Conversion failed (FFmpeg). Try a different container/codec, or turn off encoding in Options.";
-  }
-  if (/no space left on device|disk quota exceeded|edquot/.test(t)) {
+  if (/no space left on device|disk quota exceeded|\b(enospc|edquot)\b/.test(t)) {
     return "No space left on the destination disk.";
   }
   if (/ebusy|resource busy|being used by another process/.test(t)) {
@@ -414,7 +436,7 @@ export const friendlyDownloadError = (
   if (/file name too long|enametoolong/.test(t)) {
     return "The output filename is too long for this folder. Choose a shorter path or restrict filenames.";
   }
-  if (/permission denied|access is denied|eperm/.test(t)) {
+  if (/permission denied|access is denied|\b(eperm|eacces)\b/.test(t)) {
     return "Permission denied writing to the download folder. Choose a different folder in Settings.";
   }
   if (
@@ -423,6 +445,9 @@ export const friendlyDownloadError = (
     )
   ) {
     return "No internet connection, or the source is unreachable. Check your connection and try again.";
+  }
+  if (/ffmpeg|post-processing failed|postprocessing/.test(t)) {
+    return "Conversion failed (FFmpeg). Try a different container/codec, or turn off encoding in Options.";
   }
   return msg;
 };
@@ -513,14 +538,6 @@ export class DownloadManager extends Context.Service<
         const pendingPauseJobs = new Map<string, JobSpec>();
         let binaryUpdateInProgress: "yt-dlp" | "ffmpeg" | null = null;
 
-        const connectivityProbeUrl = (mediaUrl: string): string => {
-          const parsed = new URL(mediaUrl);
-          const hostname = parsed.hostname.toLowerCase();
-          if (hostname.includes("youtube") || hostname === "youtu.be") {
-            return "https://www.youtube.com/generate_204";
-          }
-          return `${parsed.protocol}//${parsed.host}/`;
-        };
         const rawCheckOnline =
           options?.checkOnline ??
           ((probeUrl: string) =>
@@ -533,23 +550,19 @@ export class DownloadManager extends Context.Service<
                 return false;
               }
             }));
-        const onlineCache = new Map<
-          string,
-          { readonly checkedAt: number; readonly online: boolean }
-        >();
-        const checkOnline = (mediaUrl: string) =>
-          Effect.gen(function* () {
-            const probeUrl = connectivityProbeUrl(mediaUrl);
-            const cached = onlineCache.get(probeUrl);
-            const cacheDuration = cached?.online ? 30_000 : 3_000;
-            if (cached && Date.now() - cached.checkedAt < cacheDuration) return cached.online;
-            const result = yield* rawCheckOnline(probeUrl).pipe(
+        // Share pending probes too, but let failed checks expire quickly for retries.
+        const onlineCache = yield* Cache.makeWith(
+          (probeUrl: string) =>
+            rawCheckOnline(probeUrl).pipe(
               Effect.catch(() => Effect.succeed(false)),
               Effect.timeoutOrElse({ duration: "6 seconds", orElse: () => Effect.succeed(false) }),
-            );
-            onlineCache.set(probeUrl, { checkedAt: Date.now(), online: result });
-            return result;
-          });
+            ),
+          {
+            capacity: 128,
+            timeToLive: (exit) =>
+              Exit.isSuccess(exit) ? (exit.value ? "30 seconds" : "3 seconds") : 0,
+          },
+        );
 
         const awaitPauseGate = (id: string) =>
           Effect.gen(function* () {
@@ -651,7 +664,10 @@ export class DownloadManager extends Context.Service<
                 );
                 return { ok: code === ChildProcessSpawner.ExitCode(0), out };
               }),
-            ).pipe(Effect.catch(() => Effect.succeed({ ok: false, out: "" })));
+            ).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.orElseSucceed(() => ({ ok: false, out: "" })),
+            );
             return {
               encoders: [],
               availableVideoCodecs: [],
@@ -757,6 +773,7 @@ export class DownloadManager extends Context.Service<
           let wroteDestination = false;
           let downloadedAnyBytes = false;
           let lastPublishedBytes = -1;
+          let lastPublishedTotal: number | undefined;
           let lastPublishedAt = 0;
           // Audio+video downloads report progress per stream; aggregate
           // completed streams so the bar never jumps backwards.
@@ -829,7 +846,7 @@ export class DownloadManager extends Context.Service<
               ),
             );
 
-            yield* Effect.logInfo("Starting yt-dlp download", { id, url });
+            yield* Effect.logInfo("Starting yt-dlp download", { id, source });
             yield* events.publish({ _tag: "DownloadInit", id, url, source });
 
             const handle = yield* spawner.spawn(
@@ -851,7 +868,7 @@ export class DownloadManager extends Context.Service<
 
             const publishProgress = (line: string) =>
               Effect.gen(function* () {
-                const [downloadedRaw, totalRaw, speedRaw, etaRaw] = line
+                const [downloadedRaw, totalRaw, speedRaw, etaRaw, status] = line
                   .slice("progress:".length)
                   .split("|");
                 const downloadedBytes = parseOptionalNumber(downloadedRaw);
@@ -859,12 +876,24 @@ export class DownloadManager extends Context.Service<
                 if (downloadedBytes > 0) {
                   downloadedAnyBytes = true;
                 }
-                const totalBytesEstimate = parseOptionalNumber(totalRaw);
+                const reportedTotal = parseOptionalNumber(totalRaw);
 
                 const now = performance.now();
+                // An estimated size can be reached before the last fragment. Fall
+                // back to the byte counters only for progress lines without status.
+                const hasStatus = status === "downloading" || status === "finished";
                 const rawCompleted =
-                  totalBytesEstimate !== undefined && downloadedBytes >= totalBytesEstimate;
-                if (downloadedBytes < lastStreamBytes && lastStreamCompleted) {
+                  status === "finished" ||
+                  (!hasStatus && reportedTotal !== undefined && downloadedBytes >= reportedTotal);
+                // A stale estimate would pin the UI at 100% and hide the transfer speed.
+                const totalBytesEstimate = rawCompleted
+                  ? downloadedBytes
+                  : reportedTotal !== undefined && reportedTotal >= downloadedBytes
+                    ? reportedTotal
+                    : undefined;
+                // Each finished event closes one track. External downloaders
+                // such as curl may emit no intermediate updates at all.
+                if (lastStreamCompleted && (hasStatus || downloadedBytes < lastStreamBytes)) {
                   streamBaseBytes += lastStreamBytes;
                   lastPublishedBytes = -1;
                   lastPublishedAt = 0;
@@ -876,6 +905,13 @@ export class DownloadManager extends Context.Service<
                   totalBytesEstimate !== undefined
                     ? streamBaseBytes + totalBytesEstimate
                     : undefined;
+                // yt-dlp can report the final bytes as both downloading and finished.
+                if (
+                  rawCompleted &&
+                  aggregatedBytes === lastPublishedBytes &&
+                  aggregatedTotal === lastPublishedTotal
+                )
+                  return;
                 // Fast links can cross the byte threshold hundreds of times per second.
                 // Limit intermediate UI updates to 10 Hz, preserving the first and final values.
                 const elapsed = now - lastPublishedAt;
@@ -883,6 +919,7 @@ export class DownloadManager extends Context.Service<
                 if (!rawCompleted && lastPublishedBytes >= 0 && elapsed < (advanced ? 100 : 500))
                   return;
                 lastPublishedBytes = aggregatedBytes;
+                lastPublishedTotal = aggregatedTotal;
                 lastPublishedAt = now;
 
                 if (yield* Ref.get(stageActiveRef)) {
@@ -1706,9 +1743,11 @@ export class DownloadManager extends Context.Service<
             });
             return id;
           }
-          const hasProxy = Boolean(prefs.base.network?.proxy?.trim());
+          const probeUrl = prefs.base.network?.proxy?.trim()
+            ? undefined
+            : connectivityProbeUrl(normalizedUrl);
 
-          if (!hasProxy && !(yield* checkOnline(normalizedUrl))) {
+          if (probeUrl && !(yield* Cache.get(onlineCache, probeUrl))) {
             const source = sourceForUrl(normalizedUrl);
             yield* events.publish({
               _tag: "DownloadError",
@@ -1719,8 +1758,23 @@ export class DownloadManager extends Context.Service<
             return id;
           }
 
+          const saveAsPath = startOptions?.saveAsPath;
+          if (
+            saveAsPath !== undefined &&
+            (!isAbsolute(saveAsPath) ||
+              saveAsPath.includes("\0") ||
+              ["", ".", ".."].includes(basename(saveAsPath)))
+          ) {
+            yield* events.publish({
+              _tag: "DownloadError",
+              id,
+              name: "Invalid destination",
+              msg: "The saved file path is invalid. Start a new download to choose another destination.",
+            });
+            return id;
+          }
           const outputDir = prefs.base.filesystem.output.trim();
-          if (!outputDir) {
+          if (!saveAsPath && !outputDir) {
             yield* events.publish({
               _tag: "DownloadError",
               id,
@@ -1753,11 +1807,14 @@ export class DownloadManager extends Context.Service<
           }
 
           const overwrite = Boolean(startOptions?.overwrite);
-          const saveAsPath = startOptions?.saveAsPath?.trim();
-          const copy = !overwrite && saveAsPath ? computeCopyOutputLocation(saveAsPath) : undefined;
-          const outputTemplate = copy?.relativeTemplate;
+          const destination = saveAsPath
+            ? overwrite
+              ? computeReplacementOutputLocation(saveAsPath)
+              : computeCopyOutputLocation(saveAsPath)
+            : undefined;
+          const outputTemplate = destination?.relativeTemplate;
           const paths = prefs.base.filesystem.paths;
-          const home = copy?.homeDir || paths?.home || paths?.output || outputDir;
+          const home = destination?.homeDir || paths?.home || paths?.output || outputDir;
           const stagingDir = resolveStagingDir(home, id);
           const stagingHomeDir = resolve(home);
           const started = yield* operationGate.withPermit(

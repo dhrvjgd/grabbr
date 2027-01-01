@@ -104,15 +104,25 @@
     return null;
   });
 
-  const ffmpegProgressText = $derived.by(() => {
-    if (!ffmpegProgress) return "";
-    if (ffmpegProgress.phase === "installing") return "Installing FFmpeg...";
+  const ffmpegProgressPercent = $derived.by(() => {
+    if (!ffmpegProgress || ffmpegProgress.phase !== "downloading") return undefined;
     const { downloadedBytes, totalBytes } = ffmpegProgress;
     if (totalBytes && totalBytes > 0) {
-      const pct = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
-      return `${pct}% · ${formatBytes(downloadedBytes)} of ${formatBytes(totalBytes)}`;
+      return Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
     }
-    return downloadedBytes > 0 ? `${formatBytes(downloadedBytes)} downloaded` : "Downloading...";
+    return undefined;
+  });
+
+  const ffmpegProgressText = $derived.by(() => {
+    if (!ffmpegProgress) return "";
+    if (ffmpegProgress.phase === "installing") {
+      return ffmpegProgress.message ?? "Installing FFmpeg…";
+    }
+    const { downloadedBytes, totalBytes } = ffmpegProgress;
+    if (totalBytes && totalBytes > 0) {
+      return `${ffmpegProgressPercent}% · ${formatBytes(downloadedBytes)} of ${formatBytes(totalBytes)}`;
+    }
+    return downloadedBytes > 0 ? `${formatBytes(downloadedBytes)} downloaded` : "Downloading…";
   });
 
   const applyBinariesStatus = (status: BinariesStatus): void => {
@@ -302,6 +312,10 @@
         lastPickedFolder ? { startingFolder: lastPickedFolder } : undefined,
       );
       if (result.cancelled) return;
+      if (result.status.ffmpegPath) {
+        const parent = result.status.ffmpegPath.replace(/[\\/][^\\/]+$/, "");
+        if (parent) lastPickedFolder = parent;
+      }
       applyBinariesStatus(result.status);
       if (result.error) {
         toast.error(result.error, { id: "ffmpeg-update", richColors: true });
@@ -507,7 +521,26 @@
       </div>
     {/if}
     {#if ffmpegUpdating && ffmpegProgressText}
-      <p class="text-muted-foreground text-xs">{ffmpegProgressText}</p>
+      <div class="space-y-1.5">
+        <p class="text-muted-foreground text-xs">{ffmpegProgressText}</p>
+        <div
+          class="bg-secondary relative h-1.5 w-full overflow-hidden rounded-full"
+          role="progressbar"
+          aria-label="Updating FFmpeg"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={ffmpegProgressPercent}
+        >
+          {#if ffmpegProgressPercent !== undefined}
+            <div
+              class="bg-primary h-full rounded-full transition-all duration-150"
+              style="width:{ffmpegProgressPercent}%"
+            ></div>
+          {:else}
+            <div class="bg-primary h-full w-1/3 animate-pulse rounded-full"></div>
+          {/if}
+        </div>
+      </div>
     {:else if ffmpegDisabledReason}
       <p class="text-muted-foreground text-xs">{ffmpegDisabledReason}</p>
     {/if}

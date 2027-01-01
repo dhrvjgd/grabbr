@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import {
-  mergeMacUpdateManifests,
-  prepareReleaseAssets,
-} from "../../../.github/scripts/prepare-release-assets.ts";
+import { prepareReleaseAssets } from "../../../.github/scripts/prepare-release-assets.ts";
 
 const makeTempDir = (): string => {
   const temp = Bun.env.TMPDIR || Bun.env.TEMP || Bun.env.TMP || "/tmp";
@@ -19,8 +16,6 @@ const writeArtifact = (root: string, group: string, name: string, content: strin
 const writeFullReleaseSet = async (input: string, version = "0.6.0"): Promise<void> => {
   const armZip = "arm-zip";
   const armDmg = "arm-dmg!!";
-  const x64Zip = "x64-zip!";
-  const x64Dmg = "x64-dmg!!!";
   const appImg = "appimg";
   const armImg = "armimg";
   const winExe = "winexe";
@@ -45,39 +40,6 @@ const writeFullReleaseSet = async (input: string, version = "0.6.0"): Promise<vo
       `path: Grabbr-${version}-mac-arm64.zip`,
       `sha512: ${sha512(armZip)}`,
       "releaseDate: '2026-12-23T10:00:00.000Z'",
-    ].join("\n"),
-  );
-
-  await writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.zip`, x64Zip);
-  await writeArtifact(
-    input,
-    "grabbr-macos-26-intel",
-    `Grabbr-${version}-mac-x64.zip.blockmap`,
-    "bm",
-  );
-  await writeArtifact(input, "grabbr-macos-26-intel", `Grabbr-${version}-mac-x64.dmg`, x64Dmg);
-  await writeArtifact(
-    input,
-    "grabbr-macos-26-intel",
-    `Grabbr-${version}-mac-x64.dmg.blockmap`,
-    "bm",
-  );
-  await writeArtifact(
-    input,
-    "grabbr-macos-26-intel",
-    "latest-mac.yml",
-    [
-      `version: ${version}`,
-      "files:",
-      `  - url: Grabbr-${version}-mac-x64.zip`,
-      `    sha512: ${sha512(x64Zip)}`,
-      `    size: ${x64Zip.length}`,
-      `  - url: Grabbr-${version}-mac-x64.dmg`,
-      `    sha512: ${sha512(x64Dmg)}`,
-      `    size: ${x64Dmg.length}`,
-      `path: Grabbr-${version}-mac-x64.zip`,
-      `sha512: ${sha512(x64Zip)}`,
-      "releaseDate: '2026-12-23T10:01:00.000Z'",
     ].join("\n"),
   );
 
@@ -164,54 +126,6 @@ const writeFullReleaseSet = async (input: string, version = "0.6.0"): Promise<vo
 };
 
 describe("prepare-release-assets", () => {
-  test("merges arm64 and x64 latest-mac.yml keeping both zips first and preserving metadata", () => {
-    const merged = mergeMacUpdateManifests([
-      {
-        version: "0.5.1",
-        files: [
-          { url: "Grabbr-0.5.1-mac-x64.dmg", sha512: "dmg-x64", size: 20 },
-          { url: "Grabbr-0.5.1-mac-x64.zip", sha512: "zip-x64", size: 10 },
-        ],
-        path: "Grabbr-0.5.1-mac-x64.zip",
-        sha512: "zip-x64",
-        releaseDate: "2026-12-23T10:00:00.000Z",
-      },
-      {
-        version: "0.5.1",
-        files: [
-          { url: "Grabbr-0.5.1-mac-arm64.zip", sha512: "zip-arm64", size: 11 },
-          { url: "Grabbr-0.5.1-mac-arm64.dmg", sha512: "dmg-arm64", size: 21 },
-        ],
-        path: "Grabbr-0.5.1-mac-arm64.zip",
-        sha512: "zip-arm64",
-        releaseDate: "2026-12-23T10:05:00.000Z",
-      },
-    ]);
-
-    expect(merged.version).toBe("0.5.1");
-    expect(merged.path).toBe("Grabbr-0.5.1-mac-arm64.zip");
-    expect(merged.sha512).toBe("zip-arm64");
-    expect(merged.releaseDate).toBe("2026-12-23T10:05:00.000Z");
-    expect(merged.files.map((file) => file.url)).toEqual([
-      "Grabbr-0.5.1-mac-arm64.zip",
-      "Grabbr-0.5.1-mac-x64.zip",
-      "Grabbr-0.5.1-mac-arm64.dmg",
-      "Grabbr-0.5.1-mac-x64.dmg",
-    ]);
-  });
-
-  test("rejects invalid releaseDate when merging latest-mac.yml", () => {
-    expect(() =>
-      mergeMacUpdateManifests([
-        {
-          version: "0.6.0",
-          files: [{ url: "Grabbr-0.6.0-mac-arm64.zip", sha512: "x", size: 1 }],
-          releaseDate: "not-a-date",
-        },
-      ]),
-    ).toThrow("Invalid releaseDate");
-  });
-
   test("prepares release-dist, verifies SHA-512/size/blockmaps/debs, and writes SHA256SUMS.txt", async () => {
     const root = makeTempDir();
     try {
@@ -231,9 +145,7 @@ describe("prepare-release-assets", () => {
       expect(parsed.path).toBe("Grabbr-0.6.0-mac-arm64.zip");
       expect(parsed.files.map((file) => file.url)).toEqual([
         "Grabbr-0.6.0-mac-arm64.zip",
-        "Grabbr-0.6.0-mac-x64.zip",
         "Grabbr-0.6.0-mac-arm64.dmg",
-        "Grabbr-0.6.0-mac-x64.dmg",
       ]);
 
       const sums = await Bun.file(`${output}/SHA256SUMS.txt`).text();
@@ -443,14 +355,14 @@ describe("prepare-release-assets", () => {
     }
   });
 
-  test("fails when latest-mac.yml is missing one of the macOS architectures", async () => {
+  test("fails when latest-mac.yml is missing the arm64 zip update artifact", async () => {
     const root = makeTempDir();
     try {
       const input = `${root}/in`;
       const output = `${root}/out`;
-      const armZip = "arm-zip";
+      const x64Zip = "x64-zip";
 
-      await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-arm64.zip", armZip);
+      await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac-x64.zip", x64Zip);
       await writeArtifact(
         input,
         "grabbr-macos-26",
@@ -458,22 +370,21 @@ describe("prepare-release-assets", () => {
         [
           "version: 0.5.1",
           "files:",
-          "  - url: Grabbr-0.5.1-mac-arm64.zip",
-          `    sha512: ${sha512(armZip)}`,
-          `    size: ${armZip.length}`,
-          "path: Grabbr-0.5.1-mac-arm64.zip",
-          `sha512: ${sha512(armZip)}`,
+          "  - url: Grabbr-0.5.1-mac-x64.zip",
+          `    sha512: ${sha512(x64Zip)}`,
+          `    size: ${x64Zip.length}`,
+          "path: Grabbr-0.5.1-mac-x64.zip",
+          `sha512: ${sha512(x64Zip)}`,
         ].join("\n"),
       );
 
       await expect(
         prepareReleaseAssets(input, output, {
           expectedManifests: ["latest-mac.yml"],
-          expectedMacZipArches: ["arm64", "x64"],
           expectedLinuxDebArches: [],
           requireBlockmaps: false,
         }),
-      ).rejects.toThrow('missing a .zip update artifact for macOS arch "x64"');
+      ).rejects.toThrow('missing a .zip update artifact for macOS arch "arm64"');
     } finally {
       await Bun.$`rm -rf ${root}`;
     }
@@ -486,7 +397,7 @@ describe("prepare-release-assets", () => {
       const output = `${root}/out`;
 
       await writeArtifact(input, "grabbr-macos-26", "Grabbr-0.5.1-mac.zip", "one");
-      await writeArtifact(input, "grabbr-macos-26-intel", "Grabbr-0.5.1-mac.zip", "two");
+      await writeArtifact(input, "grabbr-ubuntu-latest", "Grabbr-0.5.1-mac.zip", "two");
 
       await expect(
         prepareReleaseAssets(input, output, {

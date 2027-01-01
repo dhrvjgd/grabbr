@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 const mocks = vi.hoisted(() => ({
+  on: vi.fn((_event: string, _listener: () => void) => () => {}),
   selectFolder: vi.fn(),
   setPreferences: vi.fn(),
   getPreferences: vi.fn(),
+  startDownload: vi.fn(async () => "mock-id"),
 }));
 
 vi.mock("#lib/rpc", () => ({
   rpc: {
+    on: mocks.on,
     request: {
       selectFolder: mocks.selectFolder,
       setPreferences: mocks.setPreferences,
       getPreferences: mocks.getPreferences,
-      startDownload: vi.fn(async () => "mock-id"),
+      startDownload: mocks.startDownload,
     },
   },
 }));
@@ -21,6 +24,7 @@ vi.mock("svelte-sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
+import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
 import {
   DefaultPreferences,
   DownloadModeEnum,
@@ -38,6 +42,7 @@ import {
   sourceForUrl,
   summaryForPreferences,
 } from "#lib/downloads.svelte";
+import { registerUpdaterListeners } from "#lib/listeners/updater";
 import { preferences } from "#lib/preferences.svelte";
 
 const makeItem = (overrides: Partial<DownloadItem> = {}): DownloadItem => ({
@@ -224,6 +229,18 @@ describe("downloads state", () => {
     expect(downloads.items[0]?.totalBytes).toBe(500);
   });
 
+  it("shows active progress when the next track has no size estimate", () => {
+    downloads.add(makeItem({ downloadedBytes: 1000, totalBytes: 1000 }));
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 1100, speed: 50, eta: 4 });
+    const item = downloads.items[0]!;
+    expect(item.totalBytes).toBeUndefined();
+    expect(item.speed).toBe(50);
+    expect(item.eta).toBe(4);
+    downloads.applyProgress({ id: "id-1", downloadedBytes: 1300, totalBytesEstimate: 1300 });
+    expect(item.totalBytes).toBe(1300);
+    expect(item.speed).toBeUndefined();
+  });
+
   it("does not resurrect a cancelled or dismissed job when the RPC returns late", () => {
     downloads.applyInit({ id: "cancel-fast", url: "https://youtu.be/abc" });
     downloads.applyCancel({ id: "cancel-fast", name: "Cancelled" });
@@ -324,6 +341,38 @@ describe("downloads state", () => {
     });
   });
 
+  it("retries every failed download when an early error arrives at the history limit", async () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 2);
+    downloads.add(makeItem({ id: "first", status: "failed", completedAt: 20 }));
+    downloads.add(makeItem({ id: "second", status: "failed", completedAt: 10 }));
+    const failed = downloads.items.slice();
+    for (const item of failed) {
+      mocks.startDownload.mockImplementationOnce(async () => {
+        const id = item.id + "-retry";
+        downloads.applyError({ id, name: "Source unavailable", msg: "Offline" });
+        return id;
+      });
+    }
+
+    await downloads.runBatch(failed, (item) => downloads.retry(item));
+
+    expect(downloads.items.map(({ id }) => id)).toEqual(["second-retry", "first-retry"]);
+    expect(downloads.items.every((item) => item.error === "Offline")).toBe(true);
+  });
+
+  it("restores history limits and unlocks retry if the request is rejected", async () => {
+    preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
+    downloads.add(makeItem({ id: "original", status: "failed", completedAt: 10 }));
+    const original = downloads.items[0]!;
+    mocks.startDownload.mockImplementationOnce(async () => {
+      downloads.applyComplete({ id: "other", name: "Done", filePath: "/saved.mp3" });
+      throw new Error("Request failed");
+    });
+    await expect(downloads.retry(original)).rejects.toThrow("Request failed");
+    expect(downloads.busyRetryIds.has(original.id)).toBe(false);
+    expect(downloads.items.map((item) => item.id)).toEqual(["other"]);
+  });
+
   it("tracks the new download when another job prunes the pending retry", () => {
     preferences.data = withByPath(preferences.data, "downloadHistoryLimit", 1);
     downloads.add(makeItem({ id: "old-retry", status: "failed", completedAt: 1 }));
@@ -333,7 +382,7 @@ describe("downloads state", () => {
 
     downloads.applyRetry(original, "pending-retry", { mediaType: "audio", summary: "MP3" });
 
-    expect(downloads.items[1]).toMatchObject({
+    expect(downloads.items[0]).toMatchObject({
       id: "pending-retry",
       status: "downloading",
       url: original.url,
@@ -362,10 +411,19 @@ describe("downloads state", () => {
 
     downloads.applyRetry(downloads.items[1]!, "id-new", { mediaType: "video", summary: "4K MP4" });
 
-    expect(downloads.items.map((item) => item.id)).toEqual(["id-new", "id-after"]);
-    expect(downloads.items[0]?.url).toBe("https://www.youtube.com/watch?v=abc");
-    expect(downloads.items[0]?.title).toBe("Early Start");
-    expect(downloads.items[0]?.mediaType).toBe("video");
+    expect(downloads.items.map((item) => item.id)).toEqual(["id-after", "id-new"]);
+    expect(downloads.items[1]?.url).toBe("https://www.youtube.com/watch?v=abc");
+    expect(downloads.items[1]?.title).toBe("Early Start");
+    expect(downloads.items[1]?.mediaType).toBe("video");
+  });
+
+  it("announces the most recent result when downloads finish out of queue order", () => {
+    downloads.add(makeItem({ id: "first", status: "done", completedAt: 30 }));
+    downloads.add(makeItem({ id: "second", status: "failed", completedAt: 30 }));
+    downloads.add(makeItem({ id: "third", status: "done", completedAt: 10 }));
+    expect(downloads.latestResult?.id).toBe("second");
+    downloads.remove("second");
+    expect(downloads.latestResult?.id).toBe("first");
   });
 
   it("counts paused as active and clears only completed items", () => {
@@ -378,10 +436,10 @@ describe("downloads state", () => {
     expect(downloads.activeCountExcluding("a")).toBe(1);
 
     downloads.clearCompleted();
-    expect(downloads.items.map((item) => item.id)).toEqual(["a", "b", "d"]);
+    expect(downloads.items.map((item) => item.id)).toEqual(["d", "b", "a"]);
 
     downloads.clearFailed();
-    expect(downloads.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(downloads.items.map((item) => item.id)).toEqual(["b", "a"]);
   });
 
   it("handles pause/progress guards, late add preserving live fields, and a failed replacement", () => {
@@ -419,13 +477,13 @@ describe("downloads state", () => {
     downloads.items.splice(0, downloads.items.length);
     downloads.add(makeItem({ id: "d1", status: "done", filePath: "/tmp/video.mp4" }));
     downloads.add(makeItem({ id: "d2", status: "exists", filePath: "/tmp/video.mp4" }));
-    downloads.applyRetry(downloads.items[1]!, "d3", {
+    downloads.applyRetry(downloads.items[0]!, "d3", {
       mediaType: "video",
       summary: "Best",
     });
     downloads.applyError({ id: "d3", name: "Video", msg: "Download failed" });
-    expect(downloads.items.map((i) => i.id)).toEqual(["d1", "d3"]);
-    expect(downloads.items[0]?.status).toBe("done");
+    expect(downloads.items.map((i) => i.id)).toEqual(["d3", "d1"]);
+    expect(downloads.items[1]?.status).toBe("done");
   });
 });
 
@@ -451,14 +509,15 @@ describe("post-processing stage tracking", () => {
 
 describe("session persistence", () => {
   const storage = new Map<string, string>();
+  const save = vi.fn((key: string, value: string) => {
+    storage.set(key, value);
+  });
 
   beforeEach(() => {
     storage.clear();
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        storage.set(key, String(value));
-      },
+      setItem: save,
       removeItem: (key: string) => {
         storage.delete(key);
       },
@@ -479,6 +538,7 @@ describe("session persistence", () => {
         makeItem({ id: "bad-type", mediaType: "other" as never }),
         makeItem({ id: "bad-format", overrides: { audioFormat: 12 as never } }),
         makeItem({ id: "bad-image", thumbnail: {} as never }),
+        makeItem({ id: "missing-target", status: "exists", filePath: " " }),
         makeItem({ id: "a", status: "done" }),
         makeItem({ id: "a", status: "waiting" }),
         makeItem({ id: "b", status: "failed" }),
@@ -490,7 +550,7 @@ describe("session persistence", () => {
     ]);
   });
 
-  it("restores mid-flight downloads as failed with a resume hint", () => {
+  it("restores mid-flight downloads as failed with a retry hint", () => {
     downloads.add(makeItem({ id: "live", status: "downloading", downloadedBytes: 1234 }));
     downloads.add(makeItem({ id: "done", status: "done", filePath: "/tmp/f.mp3" }));
 
@@ -499,7 +559,7 @@ describe("session persistence", () => {
 
     const live = restored.find((item) => item.id === "live");
     expect(live?.status).toBe("failed");
-    expect(live?.error).toContain("Retry to resume");
+    expect(live?.error).toContain("Retry to restart");
     expect(live?.url).toBe("https://www.youtube.com/watch?v=abc");
 
     const done = restored.find((item) => item.id === "done");
@@ -512,6 +572,56 @@ describe("session persistence", () => {
     downloads.remove("gone");
     expect(loadPersistedDownloads()).toEqual([]);
   });
+
+  it("saves a burst of queued downloads in one write, including any early results", async () => {
+    await downloads.runBatch(["first", "second", "third"], async (id) => {
+      downloads.add(makeItem({ id }));
+      if (id === "second") downloads.applyComplete({ id, name: "Clip", filePath: "/tmp/clip" });
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(loadPersistedDownloads().map(({ id, status }) => [id, status])).toEqual([
+      ["third", "failed"],
+      ["second", "done"],
+      ["first", "failed"],
+    ]);
+  });
+
+  it("checkpoints a slow batch and saves remaining items on close or failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const batch = downloads.runBatch(["slow", "close", "failure"], async (id) => {
+        downloads.add(makeItem({ id }));
+        if (id === "slow") vi.advanceTimersByTime(100);
+        if (id === "close") downloads.flushPendingHistory();
+        if (id === "failure") throw new Error("Request failed");
+        expect(loadPersistedDownloads()[0]?.id).toBe(id);
+      });
+      await expect(batch).rejects.toThrow("Request failed");
+      expect(loadPersistedDownloads()[0]?.id).toBe("failure");
+      downloads.remove("failure");
+      expect(loadPersistedDownloads()[0]?.id).toBe("close");
+      vi.runAllTimers();
+      expect(save).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["waiting", "downloading", "paused"] as const)(
+    "keeps an interrupted %s item available for retry when history was full",
+    (status) => {
+      downloads.add(makeItem({ id: "old", status: "done", completedAt: 100 }));
+      downloads.add(makeItem({ id: "interrupted", status, stagePercent: 75 }));
+
+      downloads.items = loadPersistedDownloads();
+      downloads.trimHistory(1);
+
+      expect(downloads.items.map((item) => item.id)).toEqual(["interrupted"]);
+      expect(downloads.items[0]?.status).toBe("failed");
+      expect(downloads.items[0]?.stagePercent).toBeUndefined();
+      expect(loadPersistedDownloads()[0]?.id).toBe("interrupted");
+    },
+  );
 
   it("handles existing download prompt dismiss, skip, and replace deduplication", () => {
     downloads.add({
@@ -545,12 +655,12 @@ describe("session persistence", () => {
       url: "https://www.youtube.com/watch?v=abc123",
     });
 
-    expect(downloads.items[1]?.status).toBe("exists");
+    expect(downloads.items[0]?.status).toBe("exists");
     expect(downloads.pendingReplaceItem?.id).toBe("dup-1");
 
     downloads.dismissReplacePrompt("dup-1");
     expect(downloads.pendingReplaceItem).toBeUndefined();
-    expect(downloads.items[1]?.status).toBe("exists");
+    expect(downloads.items[0]?.status).toBe("exists");
 
     // Skipping removes the duplicate without adding extra history.
     downloads.skipExisting("dup-1");
@@ -574,16 +684,16 @@ describe("session persistence", () => {
       filePath: "/tmp/dl/Sample_Video.mp4",
       url: "https://www.youtube.com/watch?v=abc123",
     });
-    expect(buildRetryRequest(downloads.items[1]!, "replace")).toMatchObject({
+    expect(buildRetryRequest(downloads.items[0]!, "replace")).toMatchObject({
       overwrite: true,
       saveAsPath: "/tmp/dl/Sample_Video.mp4",
     });
-    downloads.applyRetry(downloads.items[1]!, "dup-3", {
+    downloads.applyRetry(downloads.items[0]!, "dup-3", {
       mediaType: "video",
       summary: "720p MP4",
     });
     expect(downloads.pendingReplaceItem).toBeUndefined();
-    expect(downloads.items.map((i) => i.id)).toEqual(["orig-1", "dup-3"]);
+    expect(downloads.items.map((i) => i.id)).toEqual(["dup-3", "orig-1"]);
     downloads.applyComplete({
       id: "dup-3",
       name: "Sample Video",
@@ -592,6 +702,77 @@ describe("session persistence", () => {
     expect(downloads.items.map((i) => i.id)).toEqual(["dup-3"]);
     expect(downloads.items[0]?.status).toBe("done");
   });
+
+  it("keeps an unresolved file conflict actionable after restarting", () => {
+    downloads.add(makeItem({ playlistItems: "1-3" }));
+    downloads.applyExists({
+      id: "id-1",
+      name: "Track",
+      filePath: "/tmp/track.mp3",
+      url: "https://example.org/list",
+      playlistItem: 2,
+    });
+    downloads = new DownloadsState();
+    downloads.items = loadPersistedDownloads();
+    expect(downloads.hasCompleted).toBe(false);
+    expect(downloads.pendingReplaceItem?.id).toBe("id-1");
+    expect(buildRetryRequest(downloads.items[0]!, "replace")).toMatchObject({
+      url: "https://example.org/list",
+      playlistItems: "2",
+      overwrite: true,
+      saveAsPath: "/tmp/track.mp3",
+    });
+
+    downloads.dismissReplacePrompt("id-1");
+    downloads = new DownloadsState();
+    downloads.items = loadPersistedDownloads();
+    expect(downloads.pendingReplaceItem).toBeUndefined();
+    expect(downloads.items[0]?.status).toBe("exists");
+    downloads.skipExisting("id-1");
+    expect(loadPersistedDownloads()).toEqual([]);
+  });
+
+  it.each(["replace", "copy"] as const)(
+    "can %s a restored conflict without picking a new default folder",
+    async (mode) => {
+      downloads.add(makeItem({ status: "exists", filePath: "/tmp/clip.mp3" }));
+      downloads.items = loadPersistedDownloads();
+      await downloads.retry(downloads.items[0]!, mode);
+      expect(mocks.selectFolder).not.toHaveBeenCalled();
+      expect(mocks.startDownload).toHaveBeenCalledWith({
+        url: "https://www.youtube.com/watch?v=abc",
+        saveAsPath: "/tmp/clip.mp3",
+        ...(mode === "replace" ? { overwrite: true } : {}),
+        overrides: { type: "audio" },
+      });
+    },
+  );
+});
+
+it("refreshes late encoder results after pending preference writes", async () => {
+  const unregister = registerUpdaterListeners();
+  try {
+    const changed = mocks.on.mock.calls.find(([event]) => event === "encodersChanged")?.[1];
+    expect(changed).toBeDefined();
+    const pending = Promise.withResolvers<void>();
+    mocks.setPreferences.mockReturnValueOnce(pending.promise);
+    const encoders = [FFmpegEncoderEnum.CPU, FFmpegEncoderEnum.INTEL];
+    mocks.getPreferences.mockResolvedValueOnce({
+      ...withByPath(clonePrefs(), "base.filesystem.output", "/new"),
+      supportedEncoders: encoders,
+    });
+    const save = preferences.update("base.filesystem.output", "/new");
+    changed!();
+    await Promise.resolve();
+    expect(mocks.getPreferences).not.toHaveBeenCalled();
+    pending.resolve();
+    await save;
+    await preferences.whenSaved();
+    expect(preferences.data.supportedEncoders).toEqual(encoders);
+    expect(preferences.data.base.filesystem.output).toBe("/new");
+  } finally {
+    unregister();
+  }
 });
 
 describe("ensureOutputDirectory", () => {

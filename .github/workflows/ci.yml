@@ -35,10 +35,6 @@ jobs:
             os: macos-26
             build-script: build:mac
             artifact-name: grabbr-macos-arm64
-          - label: macOS x64
-            os: macos-26-intel
-            build-script: build:mac
-            artifact-name: grabbr-macos-x64
           - label: Windows x64
             os: windows-latest
             build-script: build:win

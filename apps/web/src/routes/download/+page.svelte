@@ -145,7 +145,9 @@
         <p class="lead">
           {detection.os === "unknown"
             ? "We couldn’t detect your system. Choose an installer from the list or try again."
-            : "There’s no matching installer for this processor. Check the available 64-bit builds."}
+            : detection.os === "macos" && detection.arch === "x64"
+              ? "Grabbr for macOS requires Apple Silicon (M1 or newer)."
+              : "There’s no matching installer for this processor. Check the available 64-bit builds."}
         </p>
         <button class="action outline-action mt-7" type="button" onclick={detect}>
           <Icon icon={RefreshIcon} size={20} /> Detect again

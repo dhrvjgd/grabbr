@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createReadStream, createWriteStream, existsSync, lstatSync } from "node:fs";
+import { createReadStream, createWriteStream, lstatSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -27,7 +27,7 @@ import {
   parseYtDlpVersion,
 } from "@grabbr/shared/binaries";
 import { type YtdlpUpdateChannel, YtdlpUpdateChannelEnum } from "@grabbr/shared/ytdlp";
-import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
+import { Cache, Context, Effect, Layer, Option, PubSub, Schedule, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { BinarySetupError } from "../errors.ts";
@@ -50,6 +50,51 @@ import { PreferencesRepository } from "./PreferencesRepository.ts";
 
 const DOWNLOAD_STALL_TIMEOUT_MS = 45_000;
 const CHECKSUM_TIMEOUT_MS = 15_000;
+const DOWNLOAD_MAX_RETRIES = 2;
+
+class HttpStatusError extends Error {
+  constructor(
+    readonly status: number,
+    url: string,
+  ) {
+    super(`HTTP ${status} downloading ${url}`);
+    this.name = "HttpStatusError";
+  }
+}
+
+const requestHeadersForUrl = (rawUrl: string): Record<string, string> => {
+  const headers: Record<string, string> = { "User-Agent": "grabbr" };
+  const ghToken = process.env["GITHUB_TOKEN"]?.trim();
+  if (!ghToken) return headers;
+  try {
+    // Only attach GitHub credentials to exact github.com requests.
+    if (new URL(rawUrl).origin === "https://github.com") {
+      headers["Authorization"] = `Bearer ${ghToken}`;
+    }
+  } catch {
+    // Invalid URLs fail when passed to fetch.
+  }
+  return headers;
+};
+
+const isRetryableDownloadError = (err: BinarySetupError): boolean => {
+  if (err.cause instanceof HttpStatusError) {
+    const { status } = err.cause;
+    return status >= 500 || status === 408 || status === 429;
+  }
+  return true;
+};
+
+const buildWindowsZipExtractScript = (archive: string, extractDir: string): string => {
+  const escapedArchive = archive.replace(/'/g, "''");
+  const escapedDest = extractDir.replace(/'/g, "''");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+    `[System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedArchive}', '${escapedDest}')`,
+  ].join("; ");
+  return Buffer.from(script, "utf16le").toString("base64");
+};
 
 export type BinarySetupConfig = {
   /** Grabbr's app-local bin dir (`userData/bin`) used for yt-dlp and legacy FFmpeg cleanup. */
@@ -109,9 +154,11 @@ const resolveGitHubReleaseTag = async (
     const onParentAbort = () => controller.abort();
     signal?.addEventListener("abort", onParentAbort, { once: true });
     try {
-      const res = await fetch(`https://github.com/${repo}/releases/latest`, {
+      const releaseUrl = `https://github.com/${repo}/releases/latest`;
+      const res = await fetch(releaseUrl, {
         method: "HEAD",
         redirect: "manual",
+        headers: requestHeadersForUrl(releaseUrl),
         signal: controller.signal,
       });
       const location = res.headers.get("location");
@@ -153,13 +200,12 @@ const resolvePinnedFfmpegBaseUrl = async (signal?: AbortSignal): Promise<string>
 type OS = "win32" | "darwin" | "linux";
 type ARCH = "x64" | "arm64";
 
-const YTDLP_FILENAMES: Record<OS, Record<ARCH, string>> = {
+const YTDLP_FILENAMES: Record<OS, Partial<Record<ARCH, string>>> = {
   win32: {
     x64: "yt-dlp.exe",
     arm64: "yt-dlp.exe",
   },
   darwin: {
-    x64: "yt-dlp_macos",
     arm64: "yt-dlp_macos",
   },
   linux: {
@@ -169,7 +215,9 @@ const YTDLP_FILENAMES: Record<OS, Record<ARCH, string>> = {
 };
 
 const ytDlpFilenameFor = (os: string, arch: string): string | undefined => {
-  const osMap = (YTDLP_FILENAMES as Record<string, Record<string, string> | undefined>)[os];
+  const osMap = (YTDLP_FILENAMES as Record<string, Partial<Record<string, string>> | undefined>)[
+    os
+  ];
   return osMap?.[arch];
 };
 
@@ -221,6 +269,9 @@ const ffmpegArchivesFor = (
         },
       ];
     case "darwin":
+      if (arch !== "arm64") {
+        return undefined;
+      }
       // evermeet.cx publishes no checksum manifest for these endpoints
       // (and yt-dlp FFmpeg-Builds publishes no macOS artifacts), so the
       // downloaded binaries are verified by probing `-version`.
@@ -369,81 +420,88 @@ export class BinarySetup extends Context.Service<
           parseYtDlpVersion(stdout) ?? (stdout.split(/\r?\n/, 1)[0]?.trim() || undefined);
 
         const recordFfmpegProbe = Option.getOrUndefined(maybeResolver)?.recordFfmpegProbe;
+        // Share overlapping version checks from startup, status and settings.
+        // A later check must be able to see a repaired or replaced executable.
+        const pendingPairProbes = yield* Cache.make({
+          capacity: 4,
+          timeToLive: 0,
+          lookup: ([ffmpegFile, ffprobeFile]: readonly [string, string]) =>
+            Effect.gen(function* () {
+              const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
+                [
+                  probeWithOutput("ffmpeg", ffmpegFile, ["-version"]),
+                  probe("ffprobe", ffprobeFile, ["-version"]),
+                ],
+                { concurrency: "unbounded" },
+              );
+              recordFfmpegProbe?.(ffmpegFile, ffmpegProbe.ok && ffprobeOk);
+              return { ffmpegProbe, ffprobeOk };
+            }),
+        });
         const probeFfmpegPair = (ffmpegFile: string, ffprobeFile: string) =>
-          Effect.gen(function* () {
-            const [ffmpegProbe, ffprobeOk] = yield* Effect.all(
-              [
-                probeWithOutput("ffmpeg", ffmpegFile, ["-version"]),
-                probe("ffprobe", ffprobeFile, ["-version"]),
-              ],
-              { concurrency: "unbounded" },
-            );
-            recordFfmpegProbe?.(ffmpegFile, ffmpegProbe.ok && ffprobeOk);
-            return { ffmpegProbe, ffprobeOk };
-          });
+          Cache.get(pendingPairProbes, [ffmpegFile, ffprobeFile]);
 
         const resolveFfmpegCandidate = Effect.gen(function* () {
+          // Match the resolver's search order. Test each installation at most
+          // once per check, including when the saved or shared folder is on PATH.
+          const failed = new Set<string>();
+          const checkPair = (
+            ffmpeg: string,
+            ffprobe: string,
+            source: NonNullable<BinariesStatus["ffmpegSource"]>,
+          ) =>
+            Effect.gen(function* () {
+              const { ffmpegProbe, ffprobeOk } = yield* probeFfmpegPair(ffmpeg, ffprobe);
+              if (ffmpegProbe.ok && ffprobeOk) {
+                return { ffmpeg, ffprobe, source, ffmpegStdout: ffmpegProbe.stdout };
+              }
+              failed.add(ffmpeg);
+              return null;
+            });
+
           const saved = readSavedToolchainConfigSync(userDataDir);
           if (saved) {
             if (isExecutableFileSync(saved.ffmpegPath) && isExecutableFileSync(saved.ffprobePath)) {
-              const probed = yield* probeFfmpegPair(saved.ffmpegPath, saved.ffprobePath);
-              if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
-                return {
-                  ffmpeg: saved.ffmpegPath,
-                  ffprobe: saved.ffprobePath,
-                  source: "custom" as const,
-                  ffmpegStdout: probed.ffmpegProbe.stdout,
-                };
-              }
+              const pair = yield* checkPair(saved.ffmpegPath, saved.ffprobePath, "custom");
+              if (pair) return pair;
             }
-            // Do not erase toolchain.json on transient read failures (unmounted drive or slow probe).
+            // Keep toolchain.json so a temporary failure can recover on the next check.
             yield* Effect.logWarning("Saved FFmpeg toolchain is currently unavailable", saved);
           }
 
-          const system = findSystemFfmpegPair();
-          if (system) {
-            const probed = yield* probeFfmpegPair(system.ffmpeg, system.ffprobe);
-            if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
-              return {
-                ...system,
-                source: "system" as const,
-                ffmpegStdout: probed.ffmpegProbe.stdout,
-              };
-            }
+          while (true) {
+            const system = findSystemFfmpegPair(failed);
+            if (!system) break;
+            const pair = yield* checkPair(system.ffmpeg, system.ffprobe, "system");
+            if (pair) return pair;
           }
 
-          if (existsSync(defaultFfmpegPath) && existsSync(defaultFfprobePath)) {
-            const probed = yield* probeFfmpegPair(defaultFfmpegPath, defaultFfprobePath);
-            if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
-              return {
-                ffmpeg: defaultFfmpegPath,
-                ffprobe: defaultFfprobePath,
-                source: "managed" as const,
-                ffmpegStdout: probed.ffmpegProbe.stdout,
-              };
-            }
+          if (
+            !failed.has(defaultFfmpegPath) &&
+            isExecutableFileSync(defaultFfmpegPath) &&
+            isExecutableFileSync(defaultFfprobePath)
+          ) {
+            const pair = yield* checkPair(defaultFfmpegPath, defaultFfprobePath, "managed");
+            if (pair) return pair;
           }
 
           if (Option.isSome(maybeResolver)) {
-            const resolved = yield* maybeResolver.value.resolveBinary("ffmpeg").pipe(Effect.option);
-            const resolvedProbe = yield* maybeResolver.value
-              .resolveBinary("ffprobe")
-              .pipe(Effect.option);
-            if (Option.isSome(resolved) && Option.isSome(resolvedProbe)) {
-              const probed = yield* probeFfmpegPair(resolved.value, resolvedProbe.value);
-              if (probed.ffmpegProbe.ok && probed.ffprobeOk) {
-                const source =
-                  resolve(resolved.value) === resolve(defaultFfmpegPath) &&
-                  resolve(resolvedProbe.value) === resolve(defaultFfprobePath)
-                    ? ("managed" as const)
-                    : ("system" as const);
-                return {
-                  ffmpeg: resolved.value,
-                  ffprobe: resolvedProbe.value,
-                  source,
-                  ffmpegStdout: probed.ffmpegProbe.stdout,
-                };
-              }
+            const resolver = maybeResolver.value;
+            // Recording a failed probe lets the resolver try the next bundled pair.
+            while (true) {
+              const ffmpeg = yield* resolver.resolveBinary("ffmpeg").pipe(Effect.option);
+              if (Option.isNone(ffmpeg) || failed.has(ffmpeg.value)) break;
+              const ffprobe = yield* resolver.resolveBinary("ffprobe").pipe(Effect.option);
+              if (Option.isNone(ffprobe)) break;
+              const managed =
+                resolve(ffmpeg.value) === resolve(defaultFfmpegPath) &&
+                resolve(ffprobe.value) === resolve(defaultFfprobePath);
+              const pair = yield* checkPair(
+                ffmpeg.value,
+                ffprobe.value,
+                managed ? "managed" : "system",
+              );
+              if (pair) return pair;
             }
           }
 
@@ -624,9 +682,12 @@ export class BinarySetup extends Context.Service<
 
               resetStallTimer();
               try {
-                const response = await fetch(url, { signal: controller.signal });
+                const response = await fetch(url, {
+                  headers: requestHeadersForUrl(url),
+                  signal: controller.signal,
+                });
                 if (!response.ok) {
-                  throw new Error(`HTTP ${response.status} downloading ${url}`);
+                  throw new HttpStatusError(response.status, url);
                 }
 
                 const contentLengthRaw = response.headers.get("content-length");
@@ -635,13 +696,19 @@ export class BinarySetup extends Context.Service<
                   Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : undefined;
 
                 onProgress?.(0, totalBytes);
+                const hasher = createHash("sha256");
 
                 if (!response.body) {
                   const bytes = new Uint8Array(await response.arrayBuffer());
+                  hasher.update(bytes);
                   await writeFile(dest, bytes);
                   const resolvedTotal = totalBytes ?? bytes.byteLength;
                   onProgress?.(bytes.byteLength, resolvedTotal);
-                  return { downloadedBytes: bytes.byteLength, totalBytes: resolvedTotal };
+                  return {
+                    downloadedBytes: bytes.byteLength,
+                    totalBytes: resolvedTotal,
+                    sha256: hasher.digest("hex"),
+                  };
                 }
 
                 const reader = response.body.getReader();
@@ -655,6 +722,7 @@ export class BinarySetup extends Context.Service<
                     resetStallTimer();
                     const { done, value } = await reader.read();
                     if (done) break;
+                    hasher.update(value);
                     if (!writer.write(value)) {
                       await once(writer, "drain", { signal: controller.signal });
                     }
@@ -682,7 +750,7 @@ export class BinarySetup extends Context.Service<
                 }
 
                 onProgress?.(downloadedBytes, totalBytes);
-                return { downloadedBytes, totalBytes };
+                return { downloadedBytes, totalBytes, sha256: hasher.digest("hex") };
               } finally {
                 if (stallTimer) clearTimeout(stallTimer);
                 signal.removeEventListener("abort", onAbort);
@@ -722,12 +790,27 @@ export class BinarySetup extends Context.Service<
               ),
           });
 
+        const downloadWithRetry = (
+          binary: string,
+          url: string,
+          dest: string,
+          onProgress?: (downloadedBytes: number, totalBytes?: number) => void,
+        ) =>
+          downloadTo(binary, url, dest, onProgress).pipe(
+            Effect.retry({
+              schedule: Schedule.exponential("500 millis"),
+              times: DOWNLOAD_MAX_RETRIES,
+              while: isRetryableDownloadError,
+            }),
+          );
+
         const verifyChecksum = Effect.fn("BinarySetup.verifyChecksum")(function* (
           binary: string,
           filePath: string,
           checksumUrl: string,
           targetFilename: string,
           strict: boolean,
+          precomputedSha256?: string,
         ) {
           const checksumText = yield* Effect.tryPromise({
             try: async (signal) => {
@@ -736,7 +819,10 @@ export class BinarySetup extends Context.Service<
               const onAbort = () => controller.abort(signal.reason);
               signal.addEventListener("abort", onAbort, { once: true });
               try {
-                const res = await fetch(checksumUrl, { signal: controller.signal });
+                const res = await fetch(checksumUrl, {
+                  headers: requestHeadersForUrl(checksumUrl),
+                  signal: controller.signal,
+                });
                 if (!res.ok) {
                   throw new Error(`HTTP ${res.status} fetching ${checksumUrl}`);
                 }
@@ -768,10 +854,13 @@ export class BinarySetup extends Context.Service<
             return;
           }
 
-          const actual = yield* Effect.tryPromise({
-            try: () => sha256File(filePath),
-            catch: (cause) => fail(binary, `Failed computing SHA-256 for ${targetFilename}`, cause),
-          });
+          const actual =
+            precomputedSha256 ??
+            (yield* Effect.tryPromise({
+              try: () => sha256File(filePath),
+              catch: (cause) =>
+                fail(binary, `Failed computing SHA-256 for ${targetFilename}`, cause),
+            }));
           if (actual !== expected) {
             return yield* fail(
               binary,
@@ -816,7 +905,7 @@ export class BinarySetup extends Context.Service<
 
           yield* Effect.ensuring(
             Effect.gen(function* () {
-              const { downloadedBytes, totalBytes } = yield* downloadTo(
+              const { downloadedBytes, totalBytes, sha256 } = yield* downloadWithRetry(
                 "yt-dlp",
                 url!,
                 staging,
@@ -834,11 +923,19 @@ export class BinarySetup extends Context.Service<
                 phase: "installing",
                 downloadedBytes,
                 totalBytes,
+                message: checksumUrl ? "Verifying checksum…" : "Verifying yt-dlp…",
               });
               if (checksumUrl) {
-                yield* verifyChecksum("yt-dlp", staging, checksumUrl, checksumTarget, true);
+                yield* verifyChecksum("yt-dlp", staging, checksumUrl, checksumTarget, true, sha256);
               }
               yield* makeExecutable(staging, "yt-dlp");
+              emitProgress({
+                binary: "yt-dlp",
+                phase: "installing",
+                downloadedBytes,
+                totalBytes,
+                message: "Verifying yt-dlp…",
+              });
               const probed = yield* probeWithOutput("yt-dlp", staging, ["--version"]);
               if (!probed.ok) {
                 return yield* fail("yt-dlp", "Downloaded yt-dlp did not run (--version failed)");
@@ -883,6 +980,40 @@ export class BinarySetup extends Context.Service<
           });
         };
 
+        const runExtractor = (cmd: ChildProcess.Command, archive: string) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(cmd);
+              const [errOut, code] = yield* Effect.all(
+                [handle.stderr.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
+                { concurrency: "unbounded" },
+              );
+              return { exitCode: code, stderr: errOut.trim() };
+            }),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: "2 minutes",
+              orElse: () => Effect.fail(fail("ffmpeg", `Extraction timed out for ${archive}`)),
+            }),
+            Effect.catch((cause) =>
+              cause instanceof BinarySetupError
+                ? Effect.fail(cause)
+                : Effect.fail(fail("ffmpeg", `Extraction failed for ${archive}`, cause)),
+            ),
+            Effect.flatMap(({ exitCode, stderr }) =>
+              exitCode === ChildProcessSpawner.ExitCode(0)
+                ? Effect.void
+                : Effect.fail(
+                    fail(
+                      "ffmpeg",
+                      stderr
+                        ? `Extractor exited with code ${exitCode}: ${stderr}`
+                        : `Extractor exited with code ${exitCode}`,
+                    ),
+                  ),
+            ),
+          );
+
         const stageArchiveBinaries = Effect.fn("BinarySetup.stageArchiveBinaries")(function* (
           stagingDir: string,
           url: string,
@@ -892,6 +1023,7 @@ export class BinarySetup extends Context.Service<
           os: OS,
           onDownloadProgress?: (downloadedBytes: number, totalBytes?: number) => void,
           onDownloadComplete?: () => void,
+          onStage?: (message: string) => void,
         ) {
           const isZip = url.endsWith(".zip") || url.includes("/zip");
           const suffix = isZip ? "zip" : url.endsWith(".tar.xz") ? "tar.xz" : "tar";
@@ -905,18 +1037,26 @@ export class BinarySetup extends Context.Service<
                 try: () => mkdir(extractDir, { recursive: true }),
                 catch: (cause) => fail("ffmpeg", `Failed to create ${extractDir}`, cause),
               });
-              yield* downloadTo("ffmpeg", url, archive, onDownloadProgress);
+              const { sha256 } = yield* downloadWithRetry(
+                "ffmpeg",
+                url,
+                archive,
+                onDownloadProgress,
+              );
+              onDownloadComplete?.();
               if (checksumUrl) {
+                onStage?.("Verifying checksum…");
                 yield* verifyChecksum(
                   "ffmpeg",
                   archive,
                   checksumUrl,
                   safeUrlBasename(url, "ffmpeg"),
                   strictChecksum,
+                  sha256,
                 );
               }
-              onDownloadComplete?.();
 
+              onStage?.("Extracting archive…");
               const cmd = extractArchive(archive, extractDir, isZip, os);
               if (!cmd) {
                 return yield* fail(
@@ -924,35 +1064,37 @@ export class BinarySetup extends Context.Service<
                   "Cannot extract .zip archive because `unzip` is not installed.",
                 );
               }
-              const { exitCode, stderr } = yield* Effect.scoped(
-                Effect.gen(function* () {
-                  const handle = yield* spawner.spawn(cmd);
-                  const [errOut, code] = yield* Effect.all(
-                    [handle.stderr.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
-                    { concurrency: "unbounded" },
-                  );
-                  return { exitCode: code, stderr: errOut.trim() };
-                }),
-              ).pipe(
-                Effect.timeoutOrElse({
-                  duration: "2 minutes",
-                  orElse: () => Effect.fail(fail("ffmpeg", `Extraction timed out for ${archive}`)),
-                }),
-                Effect.catch((cause) =>
-                  cause instanceof BinarySetupError
-                    ? Effect.fail(cause)
-                    : Effect.fail(fail("ffmpeg", `Extraction failed for ${archive}`, cause)),
-                ),
-              );
-              if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-                return yield* fail(
-                  "ffmpeg",
-                  stderr
-                    ? `Extractor exited with code ${exitCode}: ${stderr}`
-                    : `Extractor exited with code ${exitCode}`,
+              const extractResult = yield* runExtractor(cmd, archive).pipe(Effect.result);
+              if (extractResult._tag === "Failure") {
+                if (!(os === "win32" && isZip)) {
+                  return yield* Effect.fail(extractResult.failure);
+                }
+                // Fall back to .NET ZipFile on Windows if tar.exe is unavailable or fails.
+                yield* Effect.tryPromise({
+                  try: async () => {
+                    await rm(extractDir, { recursive: true, force: true });
+                    await mkdir(extractDir, { recursive: true });
+                  },
+                  catch: (cause) => fail("ffmpeg", `Failed to reset ${extractDir}`, cause),
+                });
+                const psCmd = ChildProcess.make(
+                  "powershell",
+                  [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-EncodedCommand",
+                    buildWindowsZipExtractScript(archive, extractDir),
+                  ],
+                  { windowsHide: true, stdout: "ignore" },
                 );
+                yield* runExtractor(psCmd, archive);
               }
 
+              onStage?.(
+                binaries.length === 1
+                  ? `Verifying ${binaries[0]!.name.replace(/\.exe$/i, "")}…`
+                  : "Verifying ffmpeg and ffprobe…",
+              );
               for (const { name, args } of binaries) {
                 const base = name.startsWith("ffprobe") ? "ffprobe" : "ffmpeg";
                 const staging = join(stagingDir, name);
@@ -1093,6 +1235,18 @@ export class BinarySetup extends Context.Service<
               return { downloaded, total };
             };
 
+            const emitInstallStage = (message: string) => {
+              if (remainingDownloads > 0) return;
+              const agg = aggregateTotals();
+              emitProgress({
+                binary: "ffmpeg",
+                phase: "installing",
+                downloadedBytes: agg.downloaded,
+                totalBytes: agg.total,
+                message,
+              });
+            };
+
             // Stage every archive (including both macOS downloads) on the target
             // filesystem before replacing either executable.
             let keepBackups = false;
@@ -1128,20 +1282,13 @@ export class BinarySetup extends Context.Service<
                         },
                         () => {
                           remainingDownloads -= 1;
-                          if (remainingDownloads === 0) {
-                            const agg = aggregateTotals();
-                            emitProgress({
-                              binary: "ffmpeg",
-                              phase: "installing",
-                              downloadedBytes: agg.downloaded,
-                              totalBytes: agg.total,
-                            });
-                          }
                         },
+                        emitInstallStage,
                       ),
                     { concurrency: "unbounded" },
                   );
 
+                  emitInstallStage("Installing FFmpeg…");
                   // Finish both backups before touching a working pair.
                   const tools = yield* Effect.forEach(
                     [targetFfmpegPath, targetFfprobePath],

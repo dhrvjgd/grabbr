@@ -29,7 +29,7 @@
 
   type StepState =
     "checking" | "missing" | "outdated" | "downloading" | "installing" | "installed" | "error";
-  type BinaryProgress = { downloadedBytes: number; totalBytes?: number };
+  type BinaryProgress = { downloadedBytes: number; totalBytes?: number; message?: string };
 
   let open = $state(true);
   let dismissed = $state(false);
@@ -66,9 +66,10 @@
   const ytDlpBusy = $derived(
     ytDlpState === "checking" || ytDlpState === "downloading" || ytDlpState === "installing",
   );
-  const anyDownloading = $derived(
+  const dismissBlocked = $derived(
     ffmpegState === "downloading" ||
       ffmpegState === "installing" ||
+      pickingExistingFfmpeg ||
       ytDlpState === "downloading" ||
       ytDlpState === "installing",
   );
@@ -107,6 +108,7 @@
           ffmpegProgress = {
             downloadedBytes: payload.downloadedBytes,
             totalBytes: payload.totalBytes,
+            message: payload.message,
           };
         }
       } else if (ytDlpState === "downloading" || ytDlpState === "installing") {
@@ -114,6 +116,7 @@
         ytDlpProgress = {
           downloadedBytes: payload.downloadedBytes,
           totalBytes: payload.totalBytes,
+          message: payload.message,
         };
       }
     };
@@ -187,7 +190,8 @@
       );
       if (result.cancelled) return;
       if (result.status.ffmpegPath) {
-        lastPickedFolder = result.status.ffmpegPath;
+        const parent = result.status.ffmpegPath.replace(/[\\/][^\\/]+$/, "");
+        if (parent) lastPickedFolder = parent;
       }
       applyStatus(result.status);
       if (result.error) {
@@ -266,7 +270,16 @@
           {/if}
         </div>
       {:else if state === "installing"}
-        <p class="text-muted-foreground mt-1 text-xs">Installing…</p>
+        <p class="text-muted-foreground mt-1 text-xs">{progress.message ?? "Installing…"}</p>
+        <div
+          class="setup-progress"
+          role="progressbar"
+          aria-label="Installing {title}"
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div class="setup-progress-indeterminate"></div>
+        </div>
       {:else if state === "installed"}
         <p class="text-muted-foreground mt-1 inline-flex items-center gap-1.5 text-xs">
           <HugeiconsIcon icon={Tick02Icon} class="size-3.5" /> Installed
@@ -331,14 +344,21 @@
   <Dialog
     bind:open
     onOpenChange={(next) => {
-      if (!next && !anyDownloading) {
+      if (!next && !dismissBlocked) {
         dismissed = true;
-      } else if (!next && anyDownloading) {
+      } else if (!next && dismissBlocked) {
         open = true;
       }
     }}
   >
-    <DialogContent class="sm:max-w-md" showCloseButton={false}>
+    <DialogContent
+      class="sm:max-w-md"
+      showCloseButton={false}
+      interactOutsideBehavior="ignore"
+      onEscapeKeydown={(e) => {
+        if (dismissBlocked) e.preventDefault();
+      }}
+    >
       <DialogHeader>
         <DialogTitle>{hasOutdated ? "Update required" : "Welcome to Grabbr"}</DialogTitle>
         <DialogDescription class="text-xs leading-tight">
@@ -376,7 +396,18 @@
                   {/if}
                 </div>
               {:else if ffmpegState === "installing"}
-                <p class="text-muted-foreground mt-1 text-xs">Installing…</p>
+                <p class="text-muted-foreground mt-1 text-xs">
+                  {ffmpegProgress.message ?? "Installing…"}
+                </p>
+                <div
+                  class="setup-progress"
+                  role="progressbar"
+                  aria-label="Installing FFmpeg"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div class="setup-progress-indeterminate"></div>
+                </div>
               {:else if ffmpegState === "installed"}
                 <p class="text-muted-foreground mt-1 inline-flex items-center gap-1.5 text-xs">
                   <HugeiconsIcon icon={Tick02Icon} class="size-3.5" /> Installed

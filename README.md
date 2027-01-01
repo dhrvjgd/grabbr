@@ -18,8 +18,9 @@ Desktop media downloader built on Electron, `yt-dlp`, and `FFmpeg`.
 - Stream sorting handles video codec (`AV1`, `VP9.2`, `VP9`, `H265`, `H264`), audio codec (`Opus`, `AAC`, `FLAC`, `MP3`), dynamic range (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`), max FPS, smaller file size, and custom priority order.
 - Re-encoding in Video settings shows live conversion progress. Choose an encoder (`CPU`, `NVIDIA`, `AMD`, `Intel`, `Apple` VideoToolbox, or `VAAPI`), video codec (including `AV1` where supported), audio codec, and quality tier. `Keep HDR` preserves HDR when present; turning it off tone-maps HDR to SDR using `zscale` while leaving SDR video unchanged.
 - **Advanced** includes player clients, network settings, request delays, speed limits, parallel fragments, retries, external downloaders, browser profiles and session-only `cookies.txt` files. Command preview is available in development builds.
-- For a single file, choose `Skip`, `Keep Both`, or `Replace` when the destination exists. If a playlist conversion would overwrite a file, Grabbr keeps the existing file and the downloaded source, then continues with the remaining entries.
-- Restarting the app restores the queue and marks interrupted downloads as failed so Retry resumes from `.part` files.
+- For a single file, choose `Skip`, `Keep Both`, or `Replace` when the destination exists. Grabbr remembers the conflict and uses the folder shown in the prompt even if you restart the app or change your default folder.
+- If a playlist conversion would overwrite a file, Grabbr keeps the existing file and continues with the remaining entries. Enable **Advanced → Keep intermediate video files** to also save the downloaded source.
+- Restarting the app restores the queue and marks interrupted downloads as failed. Retry starts a new attempt. Grabbr clears temporary files from the previous session.
 - Grabbr checks connectivity before starting downloads and shows online/offline notifications without hard-blocking local or proxy-routed URLs.
 - Common `yt-dlp` errors include plain-language explanations and suggested fixes.
 - General settings cover light, dark, and system themes, ask-each-time or fixed output folders, download history limits, and preference reset with confirmation.
@@ -82,7 +83,7 @@ Run `build:unpack`, `build:linux`, `build:mac`, or `build:win` from `apps/deskto
 
 ## Releases
 
-Pull requests and manual runs trigger [ci.yml](.github/workflows/ci.yml). A push to `main` alone does not repeat the matrix. Lint, web and shared package type checks, and the web build run once on `ubuntu-latest`. Desktop packaging typechecks the app on each of the five targets. Linux and macOS run the full test suite, and Windows runs the cross-platform subset. CI keeps installers for seven days.
+Pull requests and manual runs trigger [ci.yml](.github/workflows/ci.yml). A push to `main` alone does not repeat the matrix. Lint, web and shared package type checks, and the web build run once on `ubuntu-latest`. Desktop packaging typechecks the app on each of the four targets (Linux x64, Linux arm64, macOS arm64, and Windows x64). Linux and macOS run the full test suite, and Windows runs the cross-platform subset. CI keeps installers for seven days.
 
 Pushing a tag matching `v*.*.*` triggers [release.yml](.github/workflows/release.yml). It runs typechecks, lint, tests, and platform builds, then merges and verifies update manifests (including SHA-512 digests, expected tag version, blockmaps, Linux `.deb` packages, and a generated `SHA256SUMS.txt`) before creating a draft GitHub Release with generated release notes.
 

@@ -14,12 +14,16 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import type { BinarySetupProgressPayload } from "@grabbr/contracts/rpc";
+import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
 import { Effect, Fiber, Layer, Stream } from "effect";
 
+import { makeCoreAppLayer, StartupStatus } from "../src/main/runtime.ts";
 import { BinaryResolver } from "../src/main/services/BinaryResolver.ts";
 import { BinarySetup, parseSha256Sums } from "../src/main/services/BinarySetup.ts";
+import { DesktopBridge } from "../src/main/services/DesktopBridge.ts";
 import { NodeChildProcessSpawnerLayer } from "../src/main/services/NodeChildProcessSpawner.ts";
 import { PreferencesRepository } from "../src/main/services/PreferencesRepository.ts";
+import { SystemEncoders } from "../src/main/services/SystemEncoders.ts";
 
 const fakeBinary = (label: string, exitCode = 0) =>
   `#!/bin/sh\necho "${label} 1.0.0"\nexit ${exitCode}\n`;
@@ -127,6 +131,95 @@ describe("BinarySetup", () => {
       );
       expect(status).toMatchObject({ ffmpeg: true, ffmpegPath, ffprobePath });
     });
+  });
+
+  test("startup, encoder detection and downloads use the same working FFmpeg pair", async () => {
+    const userDataDir = makeTempDir();
+    const binDir = join(userDataDir, "bin");
+    const shared = makeTempDir();
+    const broken = makeTempDir();
+    const working = makeTempDir();
+    const codec = process.platform === "darwin" ? "h264_videotoolbox" : "h264_nvenc";
+    const gpu =
+      process.platform === "darwin" ? FFmpegEncoderEnum.VIDEOTOOLBOX : FFmpegEncoderEnum.NVIDIA;
+    writeFakeBinary(binDir, "yt-dlp", "yt-dlp");
+    for (const dir of [shared, broken, working]) {
+      writeFileSync(
+        join(dir, "ffmpeg"),
+        `#!/bin/sh
+echo "$@" >> "$0.log"
+case "$1 $2" in
+  "-version ") echo 'ffmpeg version 7.1' ;;
+  "-hide_banner -encoders") echo ' V....D libx264'; echo ' V....D ${codec}' ;;
+  "-hide_banner -filters") echo ' .S. zscale V->V' ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      writeFakeBinary(dir, "ffprobe", "ffprobe", dir === broken ? 1 : 0);
+    }
+    const resolver = BinaryResolver.makeLayerNoDeps({ userDataDir, ffmpegBinDir: shared });
+    const cachePath = join(userDataDir, "probe.json");
+    const layer = makeCoreAppLayer({
+      dbPath: ":memory:",
+      binaryResolverLayer: resolver,
+      binarySetupLayer: BinarySetup.makeLayer({
+        binDir,
+        userDataDir,
+        ffmpegBinDir: shared,
+        checkResolverFallback: true,
+      }),
+      systemEncodersLayer: SystemEncoders.makeLayer({ driDir: userDataDir, cachePath }).pipe(
+        Layer.provide(NodeChildProcessSpawnerLayer),
+        Layer.provide(resolver),
+      ),
+      desktopBridgeLayer: Layer.succeed(DesktopBridge)({
+        selectFolder: Effect.succeed(null),
+        selectFile: () => Effect.succeed(null),
+        pickFfmpegInstallDir: () => Effect.succeed(null),
+        pickExistingFfmpeg: () => Effect.succeed(null),
+        showItemInFolder: () => Effect.void,
+        openExternalUrl: () => Effect.void,
+        applyUpdate: Effect.void,
+        getLocalVersion: Effect.succeed("test"),
+        getLocalChannel: Effect.succeed("dev"),
+        startAutoUpdater: () => Effect.void,
+      }),
+    });
+    await withIsolatedPath([broken, working].join(delimiter), () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          const binaries = yield* BinaryResolver;
+          const startup = yield* StartupStatus;
+          const repo = yield* PreferencesRepository;
+          const changed = Stream.runHead(startup.encoderChanges);
+          expect((yield* repo.getAll).supportedEncoders).toEqual([FFmpegEncoderEnum.CPU]);
+          const [status] = yield* Effect.all([setup.getStatus, changed, setup.getFfmpegVersion], {
+            concurrency: "unbounded",
+          });
+          expect(yield* binaries.paths).toMatchObject({
+            ffmpeg: status.ffmpegPath,
+            ffprobe: status.ffprobePath,
+          });
+          expect(status.ffmpegPath).toBe(join(working, "ffmpeg"));
+          expect((yield* repo.getAll).supportedEncoders).toContain(gpu);
+          expect(JSON.parse(readFileSync(cachePath, "utf8")).ffmpegPath).toBe(status.ffmpegPath);
+          expect(readFileSync(join(broken, "ffmpeg.log"), "utf8")).toBe("-version\n");
+
+          // A different installation can support a different set of encoders.
+          yield* repo.set("video.custom.postProcessing.postProcessorArgs.encoder", gpu);
+          writeFakeBinary(working, "ffmpeg", " V....D libx264");
+          yield* startup.refreshEncoders;
+          yield* changed;
+          const prefs = yield* repo.getAll;
+          expect(prefs.supportedEncoders).toEqual([FFmpegEncoderEnum.CPU]);
+          expect(prefs.video.custom.postProcessing.postProcessorArgs.encoder).toBe(
+            FFmpegEncoderEnum.CPU,
+          );
+        }).pipe(Effect.provide(layer), Effect.timeout("3 seconds")),
+      ),
+    );
   });
 
   test("detects working binaries and rejects broken ones", async () => {
@@ -700,12 +793,15 @@ describe("BinarySetup", () => {
     });
   });
 
-  test("getStatus uses BinaryResolver fallback when checkResolverFallback is enabled", async () => {
+  test("getStatus also skips a broken pair in the bundled fallback directories", async () => {
     const workDir = makeTempDir();
     const userDataDir = join(workDir, "userData");
     const resourcesDir = join(workDir, "resources");
     const sharedDir = join(workDir, "empty-shared-ffmpeg");
-    const resBinDir = join(resourcesDir, "app.asar.unpacked", "bin");
+    const broken = join(resourcesDir, "app.asar.unpacked", "bin");
+    writeFakeBinary(broken, "ffmpeg", "ffmpeg");
+    writeFakeBinary(broken, "ffprobe", "ffprobe", 1);
+    const resBinDir = join(resourcesDir, "bin");
     writeFakeBinary(resBinDir, "ffmpeg", "ffmpeg");
     writeFakeBinary(resBinDir, "ffprobe", "ffprobe");
     writeFakeBinary(resBinDir, "yt-dlp", "yt-dlp");
@@ -726,7 +822,11 @@ describe("BinarySetup", () => {
       const status = await Effect.runPromise(
         BinarySetup.use((setup) => setup.getStatus).pipe(Effect.provide(setupLayer)),
       );
-      expect(status).toMatchObject({ ffmpeg: true, ytDlp: true });
+      expect(status).toMatchObject({
+        ffmpeg: true,
+        ytDlp: true,
+        ffmpegPath: join(resBinDir, "ffmpeg"),
+      });
     });
   });
 
@@ -812,6 +912,134 @@ describe("BinarySetup", () => {
       expect(after.ffmpeg).toBe(true);
       expect(after.ffmpegSource).toBe("managed");
       expect(after.managedBinariesSizeBytes).toBe(0);
+    });
+  });
+
+  test("retries transient HTTP 502 errors, skips retry on 404, and does not send GITHUB_TOKEN off github.com", async () => {
+    const payload = new TextEncoder().encode(fakeBinary("yt-dlp"));
+    let attempts502 = 0;
+    let attempts404 = 0;
+    const seenAuth: Array<string | null> = [];
+    const seenUserAgent: Array<string | null> = [];
+
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        seenAuth.push(req.headers.get("authorization"));
+        seenUserAgent.push(req.headers.get("user-agent"));
+        if (pathname === "/flaky") {
+          attempts502 += 1;
+          if (attempts502 === 1) {
+            return new Response("bad gateway", { status: 502 });
+          }
+          return new Response(payload);
+        }
+        attempts404 += 1;
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(server);
+
+    const prevToken = process.env["GITHUB_TOKEN"];
+    process.env["GITHUB_TOKEN"] = "secret-test-token";
+    try {
+      const flakyBinDir = join(makeTempDir(), "flaky-bin");
+      const flakyLayer = makeLayer(flakyBinDir, {
+        ytDlpUrl: `http://localhost:${server.port}/flaky`,
+      });
+      await Effect.runPromise(
+        BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(flakyLayer)),
+      );
+      expect(attempts502).toBe(2);
+      expect(existsSync(join(flakyBinDir, "yt-dlp"))).toBe(true);
+
+      const missingBinDir = join(makeTempDir(), "missing-bin");
+      const missingLayer = makeLayer(missingBinDir, {
+        ytDlpUrl: `http://localhost:${server.port}/missing`,
+      });
+      const exit = await Effect.runPromiseExit(
+        BinarySetup.use((setup) => setup.setupYtDlp).pipe(Effect.provide(missingLayer)),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(attempts404).toBe(1);
+
+      expect(seenAuth.every((header) => header === null)).toBe(true);
+      expect(seenUserAgent.every((header) => header === "grabbr")).toBe(true);
+    } finally {
+      if (prevToken === undefined) {
+        delete process.env["GITHUB_TOKEN"];
+      } else {
+        process.env["GITHUB_TOKEN"] = prevToken;
+      }
+    }
+  });
+
+  test("emits granular FFmpeg install stage messages with single-pass checksum verification", async () => {
+    const workDir = makeTempDir();
+    const srcDir = join(workDir, "src");
+    writeFakeBinary(srcDir, "ffmpeg", "ffmpeg");
+    writeFakeBinary(srcDir, "ffprobe", "ffprobe");
+    const archive = join(workDir, "ffmpeg.tar.xz");
+    const tarResult = Bun.spawnSync(["tar", "-cJf", archive, "-C", srcDir, "ffmpeg", "ffprobe"]);
+    expect(tarResult.exitCode).toBe(0);
+
+    const ffmpegBytes = await Bun.file(archive).bytes();
+    const digest = new Bun.CryptoHasher("sha256").update(ffmpegBytes).digest("hex");
+
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === "/checksums.sha256") {
+          return new Response(`${digest}  ffmpeg.tar.xz\n`);
+        }
+        return new Response(ffmpegBytes, {
+          headers: { "content-length": String(ffmpegBytes.byteLength) },
+        });
+      },
+    });
+    servers.push(server);
+
+    const binDir = join(workDir, "bin");
+    const sharedDir = join(workDir, "shared-ffmpeg");
+    const layer = BinarySetup.makeLayer({
+      binDir,
+      ffmpegBinDir: sharedDir,
+      ffmpegUrl: `http://localhost:${server.port}/ffmpeg.tar.xz`,
+      ffmpegChecksumUrl: `http://localhost:${server.port}/checksums.sha256`,
+    }).pipe(Layer.provide(NodeChildProcessSpawnerLayer));
+
+    await withIsolatedPath(makePathWithTar(workDir), async () => {
+      const messages = await Effect.runPromise(
+        Effect.gen(function* () {
+          const setup = yield* BinarySetup;
+          const collected: string[] = [];
+
+          const watcher = yield* setup.subscribeProgress.pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                if (event.binary === "ffmpeg" && event.phase === "installing" && event.message) {
+                  collected.push(event.message);
+                }
+              }),
+            ),
+            Stream.runDrain,
+            Effect.forkChild,
+          );
+
+          yield* Effect.yieldNow;
+          yield* setup.setupFfmpeg();
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(watcher);
+          return collected;
+        }).pipe(Effect.provide(layer)),
+      );
+
+      expect(messages).toContain("Verifying checksum…");
+      expect(messages).toContain("Extracting archive…");
+      expect(messages).toContain("Verifying ffmpeg and ffprobe…");
+      expect(messages).toContain("Installing FFmpeg…");
     });
   });
 });

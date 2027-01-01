@@ -43,7 +43,7 @@ describe("detectPlatform", () => {
     expect(result.build?.filename).toBe("Grabbr-mac-arm64.dmg");
   });
 
-  test("detects Intel macOS via WebGL renderer", async () => {
+  test("does not recommend an Apple Silicon build for Intel macOS", async () => {
     const result = await detectPlatform({
       userAgent:
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
@@ -54,7 +54,7 @@ describe("detectPlatform", () => {
     expect(result.os).toBe("macos");
     expect(result.arch).toBe("x64");
     expect(result.archConfirmed).toBe(true);
-    expect(result.build?.filename).toBe("Grabbr-mac-x64.dmg");
+    expect(result.build).toBeNull();
   });
 
   test("defaults unconfirmed macOS architecture to arm64 cleanly", async () => {
@@ -186,10 +186,9 @@ describe("detectPlatform", () => {
     expect(formatAssetSize(1_500_000)).toBe("1.5 MB");
   });
 
-  test("release catalog contains all 5 official builds with latest download URLs", () => {
+  test("release catalog contains all 4 official builds with latest download URLs", () => {
     expect(PLATFORM_BUILDS.map((b) => b.filename)).toEqual([
       "Grabbr-mac-arm64.dmg",
-      "Grabbr-mac-x64.dmg",
       "Grabbr-win-x64-setup.exe",
       "Grabbr-linux-x86_64.AppImage",
       "Grabbr-linux-arm64.AppImage",

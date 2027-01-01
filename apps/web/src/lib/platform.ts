@@ -135,11 +135,12 @@ export const detectPlatform = async (
   const os = detectOS(probe);
   const desktop = os !== "mobile" && os !== "unknown";
   const cpu = desktop ? await detectArchitecture(probe, os) : null;
+  const unsupportedMacIntel = os === "macos" && cpu?.arch === "x64";
   return {
     os,
     arch: cpu?.arch ?? "unknown",
     archConfirmed: cpu?.confirmed ?? false,
     isMobile: os === "mobile",
-    build: desktop && cpu ? findBuild(os, cpu.arch) : null,
+    build: desktop && cpu && !unsupportedMacIntel ? findBuild(os, cpu.arch) : null,
   };
 };
