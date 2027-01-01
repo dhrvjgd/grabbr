@@ -1,5 +1,6 @@
 import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
-import { Context, Deferred, Effect, Layer } from "effect";
+import type { PreferenceUpdate } from "@grabbr/shared/preferences";
+import { Context, Effect, Layer, Queue, Stream } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { BinaryResolver } from "./services/BinaryResolver.ts";
@@ -16,7 +17,8 @@ import { YtDlpService } from "./services/YtDlpService.ts";
 export class StartupStatus extends Context.Service<
   StartupStatus,
   {
-    readonly awaitReady: Effect.Effect<void>;
+    readonly refreshEncoders: Effect.Effect<void>;
+    readonly encoderChanges: Stream.Stream<void>;
   }
 >()("grabbr/desktop/StartupStatus") {}
 
@@ -49,38 +51,52 @@ export const BootstrapPreferencesLayer = Layer.effect(
       yield* repo.set("appVersion", version).pipe(Effect.ignore);
     }
 
-    const ready = yield* Deferred.make<void>();
-
-    // Run GPU detection in background so BrowserWindow creation is not delayed
-    // (especially on Windows where PowerShell CIM queries can take 1-3 seconds).
-    yield* Effect.gen(function* () {
+    // A cold hardware probe can take several seconds. Serve saved preferences
+    // immediately and notify the window only after the new values are committed.
+    const requests = yield* Queue.sliding<void>(1);
+    const changes = yield* Queue.sliding<void>(1);
+    const refreshEncoders = Queue.offer(requests, undefined).pipe(Effect.asVoid);
+    const detect = Effect.gen(function* () {
       const result = encodersService.detectWithStatus
         ? yield* encodersService.detectWithStatus
         : { encoders: yield* encodersService.detectSupportedEncoders };
+      // FFmpeg changed during detection. Discard the superseded result.
+      if (yield* Queue.size(requests)) return;
       const current = yield* repo.getAll;
-      const nextEncoders = [...result.encoders] as FFmpegEncoderEnum[];
-      if (!arraysEqual(current.supportedEncoders, nextEncoders)) {
-        yield* repo.set("supportedEncoders", nextEncoders).pipe(Effect.ignore);
+      const updates: PreferenceUpdate[] = [];
+      if (!arraysEqual(current.supportedEncoders, result.encoders)) {
+        updates.push({ key: "supportedEncoders", value: result.encoders });
       }
       const nextError = result.error ?? "";
       if ((current.encoderDetectionError ?? "") !== nextError) {
-        yield* repo.set("encoderDetectionError", nextError).pipe(Effect.ignore);
+        updates.push({ key: "encoderDetectionError", value: nextError });
       }
 
       const selectedEncoder = current.video.custom.postProcessing.postProcessorArgs.encoder;
       // Only downgrade the saved encoder when detection succeeded cleanly, never on transient errors.
       if (!result.error && !result.encoders.includes(selectedEncoder)) {
-        yield* repo
-          .set("video.custom.postProcessing.postProcessorArgs.encoder", FFmpegEncoderEnum.CPU)
-          .pipe(Effect.ignore);
+        updates.push({
+          key: "video.custom.postProcessing.postProcessorArgs.encoder",
+          value: FFmpegEncoderEnum.CPU,
+        });
       }
-    }).pipe(
-      Effect.ensuring(Deferred.succeed(ready, void 0).pipe(Effect.ignore)),
-      Effect.forkScoped,
-    );
+      if (updates.length > 0) {
+        yield* repo
+          .setMany(updates)
+          .pipe(Effect.andThen(Queue.offer(changes, undefined)), Effect.ignore);
+      }
+    });
+
+    yield* Effect.gen(function* () {
+      // Setup records broken installations before the first encoder probe.
+      yield* BinarySetup.use((setup) => setup.cleanupLegacyFfmpeg);
+      yield* refreshEncoders;
+      yield* Queue.take(requests).pipe(Effect.andThen(detect), Effect.forever);
+    }).pipe(Effect.forkScoped);
 
     return StartupStatus.of({
-      awaitReady: Deferred.await(ready),
+      refreshEncoders,
+      encoderChanges: Stream.fromQueue(changes),
     });
   }),
 );

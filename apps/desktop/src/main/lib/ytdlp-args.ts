@@ -1436,6 +1436,16 @@ export const buildVideoArgs = (
   return args;
 };
 
+// A pending conflict can outlive the folder, naming rules and title that
+// produced it. Keep the confirmed name but let the media format set the suffix.
+export const computeReplacementOutputLocation = (existingFilePath: string) => {
+  const stem = basename(existingFilePath, extname(existingFilePath));
+  return {
+    homeDir: dirname(existingFilePath),
+    relativeTemplate: `${escapeYtdlpTemplate(stem)}.%(ext)s`,
+  };
+};
+
 /**
  * Builds a unique yt-dlp `--output` template next to `existingFilePath`
  * (e.g. `/dir/Video.mp4` -> `/dir/Video (2).%(ext)s`) while escaping literal `%`
@@ -1562,7 +1572,7 @@ export const buildDownloadArgs = (
     "--newline",
     "--progress",
     "--progress-template",
-    "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+    "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s",
     "--no-quiet",
   ];
 
@@ -1600,12 +1610,12 @@ export const buildDownloadArgs = (
   const playlistResolved = isPlaylistUrl(url)
     ? combinedArgs.filter((arg) => arg !== "--no-playlist")
     : combinedArgs;
-  const outputResolved = options?.outputTemplate
-    ? replaceOutputFlag(playlistResolved, options.outputTemplate)
+  const overwriteResolved = options?.overwrite
+    ? insertBeforeDoubleDash(stripOverwriteNegations(playlistResolved), ["--force-overwrites"])
     : playlistResolved;
-  const effectiveArgs = options?.overwrite
-    ? insertBeforeDoubleDash(stripOverwriteNegations(outputResolved), ["--force-overwrites"])
-    : outputResolved;
+  const effectiveArgs = options?.outputTemplate
+    ? replaceOutputFlag(overwriteResolved, options.outputTemplate)
+    : overwriteResolved;
   return [...resolveConflictingFlags(effectiveArgs.filter((arg) => arg !== "--no-progress")), url];
 };
 

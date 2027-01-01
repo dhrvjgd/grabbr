@@ -3,8 +3,8 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { FFmpegEncoderEnum } from "@grabbr/shared/ffmpeg";
-import { Context, Effect, Layer, Option, Stream } from "effect";
+import { FFmpegEncoderEnum, FFmpegEncoderSchema } from "@grabbr/shared/ffmpeg";
+import { Cache, Context, type Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { findExecutable } from "../lib/which.ts";
@@ -129,12 +129,19 @@ export interface FfmpegCapabilities {
   readonly vaapiDevice?: string;
 }
 
-interface DiskCapabilitiesCache extends FfmpegCapabilities {
-  readonly ffmpegPath: string;
-  readonly ffmpegMtimeMs: number;
-  readonly ffmpegSize: number;
-  readonly renderNodes: ReadonlyArray<string>;
-}
+// Older cache entries may describe a failed probe as a successful CPU-only result.
+const DiskCapabilitiesCache = Schema.Struct({
+  version: Schema.Literal(1),
+  ffmpegPath: Schema.String,
+  ffmpegMtimeMs: Schema.Number,
+  ffmpegSize: Schema.Number,
+  renderNodes: Schema.Array(Schema.String),
+  encoders: Schema.Array(FFmpegEncoderSchema),
+  availableVideoCodecs: Schema.Array(Schema.String),
+  hasZscale: Schema.Boolean,
+  vaapiDevice: Schema.optional(Schema.String),
+});
+const isCapabilitiesCache = Schema.is(DiskCapabilitiesCache);
 
 const resolveCachePath = (): string => {
   if (process.platform === "win32") {
@@ -168,10 +175,14 @@ export class SystemEncoders extends Context.Service<
   {
     readonly detectSupportedEncoders: Effect.Effect<ReadonlyArray<FFmpegEncoderEnum>>;
     readonly detectWithStatus?: Effect.Effect<EncoderDetectionResult>;
-    readonly detectCapabilities?: (ffmpegPath: string) => Effect.Effect<FfmpegCapabilities>;
+    readonly detectCapabilities?: (ffmpegPath: string) => Effect.Effect<FfmpegCapabilities, Error>;
   }
 >()("grabbr/desktop/SystemEncoders") {
-  static makeLayer(options?: { readonly sysfsDir?: string; readonly driDir?: string }) {
+  static makeLayer(options?: {
+    readonly sysfsDir?: string;
+    readonly driDir?: string;
+    readonly cachePath?: string;
+  }) {
     const sysfsDir = options?.sysfsDir ?? "/sys/bus/pci/devices";
     const driDir = options?.driDir ?? "/dev/dri";
     return Layer.effect(
@@ -180,27 +191,22 @@ export class SystemEncoders extends Context.Service<
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const maybeResolver = yield* Effect.serviceOption(BinaryResolver);
 
-        const runOutput = (
-          cmd: ChildProcess.Command,
-          timeout: import("effect").Duration.Input = "6 seconds",
-        ) =>
+        const runCommand = (cmd: ChildProcess.Command, timeout: Duration.Input = "6 seconds") =>
           Effect.scoped(
             Effect.gen(function* () {
               const handle = yield* spawner.spawn(cmd);
-              const [stdout, stderr, exitCode] = yield* Effect.all(
+              const [stdout, stderr, status] = yield* Effect.all(
                 [
                   handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
                   handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
-                  handle.exitCode,
+                  handle.exitStatus,
                 ],
                 { concurrency: "unbounded" },
               );
-              if (exitCode !== ChildProcessSpawner.ExitCode(0)) {
-                return yield* Effect.fail(
-                  new Error(stderr.trim() || `Exited with code ${exitCode}`),
-                );
+              if (status._tag === "Signaled") {
+                return yield* Effect.fail(new Error(`Command interrupted by ${status.signal}`));
               }
-              return stdout;
+              return { stdout, stderr, code: status.code };
             }),
           ).pipe(
             Effect.timeoutOrElse({
@@ -209,8 +215,17 @@ export class SystemEncoders extends Context.Service<
             }),
           );
 
+        const runOutput = (cmd: ChildProcess.Command, timeout?: Duration.Input) =>
+          runCommand(cmd, timeout).pipe(
+            Effect.flatMap(({ stdout, stderr, code }) =>
+              code === ChildProcessSpawner.ExitCode(0)
+                ? Effect.succeed(stdout)
+                : Effect.fail(new Error(stderr.trim() || `Exited with code ${code}`)),
+            ),
+          );
+
         const probeNullEncode = (ffmpegPath: string, encoderName: string, vaapiDevice?: string) =>
-          runOutput(
+          runCommand(
             ChildProcess.make(
               ffmpegPath,
               vaapiDevice
@@ -246,18 +261,20 @@ export class SystemEncoders extends Context.Service<
                     "null",
                     "-",
                   ],
-              { windowsHide: true, stdout: "ignore" },
+              { windowsHide: true, stdout: "ignore", forceKillAfter: "1 second" },
             ),
             "5 seconds",
           ).pipe(
-            Effect.as(true),
-            Effect.catch(() => Effect.succeed(false)),
+            // Only a completed test can rule out a particular encoder. A timeout,
+            // signal or spawn error must leave the saved choice and cache intact.
+            Effect.map(({ code }) => code === ChildProcessSpawner.ExitCode(0)),
+            Effect.mapError(() => new Error(`Could not test FFmpeg encoder ${encoderName}`)),
           );
 
-        const detectCapabilities = (ffmpegPath: string): Effect.Effect<FfmpegCapabilities> =>
+        const probeCapabilities = (ffmpegPath: string): Effect.Effect<FfmpegCapabilities, Error> =>
           Effect.gen(function* () {
             const renderNodes = findVaapiRenderNodes(driDir);
-            const cachePath = resolveCachePath();
+            const cachePath = options?.cachePath ?? resolveCachePath();
             const binStat = yield* Effect.tryPromise({
               try: () => stat(ffmpegPath),
               catch: () => null,
@@ -266,10 +283,10 @@ export class SystemEncoders extends Context.Service<
             if (binStat) {
               const cached = yield* Effect.tryPromise({
                 try: async () => {
-                  const parsed = JSON.parse(
-                    await readFile(cachePath, "utf8"),
-                  ) as DiskCapabilitiesCache;
+                  const parsed: unknown = JSON.parse(await readFile(cachePath, "utf8"));
                   if (
+                    isCapabilitiesCache(parsed) &&
+                    parsed.encoders.includes(FFmpegEncoderEnum.CPU) &&
                     parsed.ffmpegPath === ffmpegPath &&
                     parsed.ffmpegMtimeMs === binStat.mtimeMs &&
                     parsed.ffmpegSize === binStat.size &&
@@ -292,18 +309,21 @@ export class SystemEncoders extends Context.Service<
                     stderr: "ignore",
                   }),
                   "5 seconds",
-                ).pipe(Effect.orElseSucceed(() => "")),
+                ).pipe(Effect.mapError(() => new Error("Could not list FFmpeg encoders"))),
                 runOutput(
                   ChildProcess.make(ffmpegPath, ["-hide_banner", "-filters"], {
                     windowsHide: true,
                     stderr: "ignore",
                   }),
                   "5 seconds",
-                ).pipe(Effect.orElseSucceed(() => "")),
+                ).pipe(Effect.mapError(() => new Error("Could not list FFmpeg filters"))),
               ],
               { concurrency: "unbounded" },
             );
 
+            if (!encodersOut.trim() || !filtersOut.trim()) {
+              return yield* Effect.fail(new Error("FFmpeg returned an empty capability list"));
+            }
             const encoderNames = new Set<string>();
             for (const line of encodersOut.split(/\r?\n/)) {
               const match = /^\s*V\S*\s+(\S+)/.exec(line);
@@ -382,8 +402,9 @@ export class SystemEncoders extends Context.Service<
             };
 
             if (binStat) {
-              const payload: DiskCapabilitiesCache = {
+              const payload: typeof DiskCapabilitiesCache.Type = {
                 ...caps,
+                version: 1,
                 ffmpegPath,
                 ffmpegMtimeMs: binStat.mtimeMs,
                 ffmpegSize: binStat.size,
@@ -400,6 +421,15 @@ export class SystemEncoders extends Context.Service<
 
             return caps;
           });
+
+        // Share only in-flight probes. Later requests recheck the executable
+        // and render devices before trusting the result on disk.
+        const pendingProbes = yield* Cache.make({
+          lookup: probeCapabilities,
+          capacity: 4,
+          timeToLive: 0,
+        });
+        const detectCapabilities = (ffmpegPath: string) => Cache.get(pendingProbes, ffmpegPath);
 
         const getVendorIds = Effect.gen(function* () {
           switch (process.platform) {
@@ -456,11 +486,9 @@ export class SystemEncoders extends Context.Service<
           if (Option.isSome(maybeResolver)) {
             const ffmpegPath = yield* maybeResolver.value
               .resolveBinary("ffmpeg")
-              .pipe(Effect.option);
-            if (Option.isSome(ffmpegPath)) {
-              const caps = yield* detectCapabilities(ffmpegPath.value);
-              return { encoders: caps.encoders };
-            }
+              .pipe(Effect.mapError(() => new Error("FFmpeg is unavailable")));
+            const caps = yield* detectCapabilities(ffmpegPath);
+            return { encoders: caps.encoders };
           }
           const vendorIds = yield* getVendorIds;
           return {

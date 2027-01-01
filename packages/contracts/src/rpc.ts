@@ -197,6 +197,7 @@ export const BinarySetupProgressPayloadSchema = Schema.Struct({
   phase: Schema.Literals(["downloading", "installing"]),
   downloadedBytes: Schema.Number,
   totalBytes: Schema.optional(Schema.Number),
+  message: Schema.optional(Schema.String),
 });
 export type BinarySetupProgressPayload = typeof BinarySetupProgressPayloadSchema.Type;
 
@@ -430,6 +431,7 @@ export interface AppEvents {
 
   binarySetupProgress: BinarySetupProgressPayload;
   binaryUpdateState: BinaryUpdateState;
+  encodersChanged: void;
 
   downloadInit: DownloadInitPayload;
   downloadStart: DownloadStartPayload;

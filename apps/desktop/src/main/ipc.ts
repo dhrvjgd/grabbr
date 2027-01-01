@@ -109,6 +109,7 @@ export const registerIpcHandlers = <E>(
         Effect.gen(function* () {
           yield* updateState.setFfmpeg(stateValue);
           return yield* restore(effect).pipe(
+            Effect.tap(StartupStatus.use((status) => status.refreshEncoders)),
             Effect.ensuring(
               Effect.gen(function* () {
                 yield* updateState.setFfmpeg("idle");
@@ -121,15 +122,7 @@ export const registerIpcHandlers = <E>(
     });
 
   const handlers: Handlers = {
-    getPreferences: () =>
-      runtime.runPromise(
-        Effect.gen(function* () {
-          yield* StartupStatus.use((status) => status.awaitReady).pipe(
-            Effect.timeoutOrElse({ duration: "2 seconds", orElse: () => Effect.void }),
-          );
-          return yield* PreferencesRepository.use((repo) => repo.getAll);
-        }),
-      ),
+    getPreferences: () => runtime.runPromise(PreferencesRepository.use((repo) => repo.getAll)),
 
     setPreferences: (rawParams) =>
       runtime.runPromise(

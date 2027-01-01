@@ -2,6 +2,7 @@ import type { BinaryUpdateState, UpdateStatusPayload } from "@grabbr/contracts/r
 import { toast } from "svelte-sonner";
 
 import { downloads } from "#lib/downloads.svelte";
+import { preferences } from "#lib/preferences.svelte";
 import { rpc } from "#lib/rpc";
 import { applyLiveBinaryUpdateState } from "#lib/update-state.svelte";
 
@@ -109,9 +110,15 @@ export const registerUpdaterListeners = (): (() => void) => {
 
   const offUpdateStatus = rpc.on("updateStatus", onStatus);
   const offBinaryUpdateState = rpc.on("binaryUpdateState", onBinaryUpdateState);
+  const offEncodersChanged = rpc.on("encodersChanged", () => {
+    // Preference loads are queued behind pending edits so a late probe cannot
+    // overwrite an in-progress settings change.
+    void preferences.load();
+  });
 
   return () => {
     offUpdateStatus();
     offBinaryUpdateState();
+    offEncodersChanged();
   };
 };

@@ -54,7 +54,7 @@ describe("yt-dlp argument builder", () => {
       "--progress-template",
     ]);
     expect(args[9]).toBe(
-      "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+      "download:progress:%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s",
     );
     expect(args).toContain("--output");
     expect(args).toContain(

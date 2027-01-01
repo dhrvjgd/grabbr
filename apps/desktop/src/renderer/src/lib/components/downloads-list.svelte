@@ -33,22 +33,15 @@
   } from "#lib/components/ui/dialog";
   import { Input } from "#lib/components/ui/input";
   import { ScrollArea } from "#lib/components/ui/scroll-area";
-  import {
-    buildRetryRequest,
-    type DownloadItem,
-    downloads,
-    ensureOutputDirectory,
-    summaryForPreferences,
-  } from "#lib/downloads.svelte";
+  import { type DownloadItem, downloads } from "#lib/downloads.svelte";
   import { formatBytes, formatDuration, formatEta, formatSpeed } from "#lib/format";
-  import { preferences } from "#lib/preferences.svelte";
   import { rpc } from "#lib/rpc";
   import { isAnyBinaryUpdating } from "#lib/update-state.svelte";
 
   type FilterTab = "all" | "active" | "done" | "failed";
 
   const brokenThumbs = new SvelteSet<string>();
-  const busyRetryIds = new SvelteSet<string>();
+  const busyRetryIds = downloads.busyRetryIds;
   let retryingAll = $state(false);
   let filter = $state<FilterTab>("all");
   let query = $state("");
@@ -75,6 +68,7 @@
 
   // Drop orphaned thumbnail error IDs when items are dismissed/cleared.
   $effect(() => {
+    if (!brokenThumbs.size) return;
     const activeIds = new Set(downloads.items.map((item) => item.id));
     for (const id of brokenThumbs) {
       if (!activeIds.has(id)) brokenThumbs.delete(id);
@@ -83,6 +77,7 @@
 
   const filteredItems = $derived.by(() => {
     const q = query.trim().toLowerCase();
+    if (filter === "all" && !q) return downloads.items;
     return downloads.items.filter((item) => {
       if (filter === "active") {
         if (
@@ -202,27 +197,8 @@
   };
 
   const retry = async (item: DownloadItem, mode: "default" | "replace" | "copy" = "default") => {
-    if (busyRetryIds.has(item.id) || isAnyBinaryUpdating() || !item.url) return;
-    busyRetryIds.add(item.id);
-    try {
-      if (!(await ensureOutputDirectory(false))) return;
-      brokenThumbs.delete(item.id);
-      if (!downloads.items.includes(item)) return;
-      const request = buildRetryRequest(item, mode);
-      const summary = summaryForPreferences(preferences.data, request.overrides);
-      const newId = await rpc.request.startDownload(request);
-      downloads.applyRetry(item, newId, {
-        mediaType: request.overrides.type,
-        summary,
-      });
-    } catch (error) {
-      toast.error(
-        error instanceof Error && error.message ? error.message : "Something went wrong",
-        { richColors: true },
-      );
-    } finally {
-      busyRetryIds.delete(item.id);
-    }
+    if (isAnyBinaryUpdating()) return;
+    await runAction(() => downloads.retry(item, mode));
   };
 
   const retryAllFailed = async () => {
@@ -230,9 +206,7 @@
     retryingAll = true;
     try {
       const failed = downloads.items.filter((item) => item.status === "failed" && item.url);
-      for (const item of failed) {
-        if (downloads.items.includes(item)) await retry(item);
-      }
+      await downloads.runBatch(failed, retry);
     } finally {
       retryingAll = false;
     }
@@ -240,13 +214,10 @@
 
   const pendingReplace = $derived(downloads.pendingReplaceItem);
   const statusAnnouncement = $derived.by(() => {
-    const lastDone = downloads.items.filter((i) => i.status === "done").at(-1);
-    const lastFail = downloads.items.filter((i) => i.status === "failed").at(-1);
-    if (lastDone && (lastDone.completedAt ?? 0) >= (lastFail?.completedAt ?? 0)) {
-      return lastDone.filePath ? `Completed: ${lastDone.title}` : lastDone.title;
-    }
-    if (lastFail) return `Failed: ${lastFail.title}`;
-    return "";
+    const latest = downloads.latestResult;
+    if (!latest) return "";
+    if (latest.status === "failed") return `Failed: ${latest.title}`;
+    return latest.filePath ? `Completed: ${latest.title}` : latest.title;
   });
 </script>
 
@@ -307,7 +278,8 @@
                           : "Video"}</span
                     >
                   </div>
-                  <p class="dl-meta line-clamp-2" title={metaLine(item)}>{metaLine(item)}</p>
+                  {const meta = $derived(metaLine(item))}
+                  <p class="dl-meta line-clamp-2" title={meta}>{meta}</p>
                   {#if item.status === "downloading" || item.status === "paused"}
                     {const pct = $derived(progressPercent(item))}
                     <div

@@ -28,7 +28,7 @@ const DEFAULT_EXPECTED_MANIFESTS = [
   "latest-linux-arm64.yml",
 ] as const;
 
-const DEFAULT_EXPECTED_MAC_ZIP_ARCHES = ["arm64", "x64"] as const;
+const DEFAULT_EXPECTED_MAC_ZIP_ARCHES = ["arm64"] as const;
 const DEFAULT_EXPECTED_LINUX_DEB_ARCHES = ["amd64", "arm64"] as const;
 const HASH_CHUNK_BYTES = 1024 * 1024;
 const BLOCKMAP_EXTENSIONS = [".exe", ".dmg", ".zip"] as const;
@@ -154,82 +154,6 @@ const parseManifest = (raw: string, label: string): UpdateManifest => {
     manifest.releaseDate = parsed.releaseDate;
   }
   return manifest;
-};
-
-const compareMacEntries = (a: UpdateFileEntry, b: UpdateFileEntry): number => {
-  const aZip = a.url.toLowerCase().endsWith(".zip") ? 0 : 1;
-  const bZip = b.url.toLowerCase().endsWith(".zip") ? 0 : 1;
-  if (aZip !== bZip) return aZip - bZip;
-
-  const archRank = (url: string): number => {
-    if (url.includes("arm64")) return 0;
-    if (url.includes("x64")) return 1;
-    return 2;
-  };
-  const rankDiff = archRank(a.url) - archRank(b.url);
-  if (rankDiff !== 0) return rankDiff;
-
-  return a.url.localeCompare(b.url);
-};
-
-export const mergeMacUpdateManifests = (
-  manifests: ReadonlyArray<UpdateManifest>,
-): UpdateManifest => {
-  if (manifests.length === 0) {
-    throw new Error("No latest-mac.yml manifests found to merge");
-  }
-
-  const version = manifests[0]!.version;
-  const byUrl = new Map<string, UpdateFileEntry>();
-  let latestReleaseDate: string | undefined;
-  let latestReleaseTimestamp = Number.NEGATIVE_INFINITY;
-
-  for (const manifest of manifests) {
-    if (manifest.version !== version) {
-      throw new Error(
-        `Version mismatch while merging latest-mac.yml: expected ${version}, got ${manifest.version}`,
-      );
-    }
-
-    if (manifest.releaseDate) {
-      const parsedTs = Date.parse(manifest.releaseDate);
-      if (Number.isNaN(parsedTs)) {
-        throw new Error(`Invalid releaseDate in latest-mac.yml: ${manifest.releaseDate}`);
-      }
-      if (parsedTs > latestReleaseTimestamp) {
-        latestReleaseTimestamp = parsedTs;
-        latestReleaseDate = manifest.releaseDate;
-      }
-    }
-
-    for (const file of manifest.files) {
-      const existing = byUrl.get(file.url);
-      if (existing) {
-        if (existing.sha512 !== file.sha512 || existing.size !== file.size) {
-          throw new Error(`Conflicting latest-mac.yml entries for ${file.url}`);
-        }
-        continue;
-      }
-      byUrl.set(file.url, { ...file });
-    }
-  }
-
-  const files = Array.from(byUrl.values()).sort(compareMacEntries);
-  const primaryZip = files.find((file) => file.url.toLowerCase().endsWith(".zip"));
-  if (!primaryZip) {
-    throw new Error("Merged latest-mac.yml does not contain any .zip update artifact");
-  }
-
-  const merged: UpdateManifest = {
-    version,
-    files,
-    path: primaryZip.url,
-    sha512: primaryZip.sha512,
-  };
-  if (latestReleaseDate) {
-    merged.releaseDate = latestReleaseDate;
-  }
-  return merged;
 };
 
 const verifyAndWriteChecksums = async (
@@ -365,7 +289,6 @@ export const prepareReleaseAssets = async (
 
   await resetOutput(inputDir, outputDir);
 
-  const macManifests: UpdateManifest[] = [];
   const copiedFiles = new Set<string>();
 
   const files = new Bun.Glob("*");
@@ -379,11 +302,6 @@ export const prepareReleaseAssets = async (
     })) {
       const sourcePath = `${cwd}/${name}`;
 
-      if (name === "latest-mac.yml") {
-        macManifests.push(parseManifest(await Bun.file(sourcePath).text(), `${subdir}/${name}`));
-        continue;
-      }
-
       if (copiedFiles.has(name)) {
         throw new Error(`Duplicate release artifact filename detected: ${name} (from ${subdir})`);
       }
@@ -391,14 +309,6 @@ export const prepareReleaseAssets = async (
       await Bun.write(`${outputDir}/${name}`, Bun.file(sourcePath));
       copiedFiles.add(name);
     }
-  }
-
-  if (macManifests.length > 0) {
-    const mergedMac = mergeMacUpdateManifests(macManifests);
-    await Bun.write(`${outputDir}/latest-mac.yml`, `${Bun.YAML.stringify(mergedMac, null, 2)}\n`);
-    copiedFiles.add("latest-mac.yml");
-  } else if ((options.expectedManifests ?? DEFAULT_EXPECTED_MANIFESTS).includes("latest-mac.yml")) {
-    throw new Error("No latest-mac.yml manifests found to merge");
   }
 
   await verifyAndWriteChecksums(outputDir, copiedFiles, options);

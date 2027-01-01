@@ -19,7 +19,7 @@ import {
 
 import icon from "../../resources/icon.png?asset";
 import { registerIpcHandlers } from "./ipc.ts";
-import { AppLiveLayer } from "./runtime.ts";
+import { AppLiveLayer, StartupStatus } from "./runtime.ts";
 import { BinarySetup } from "./services/BinarySetup.ts";
 import { BinaryUpdateStateService } from "./services/BinaryUpdateState.ts";
 import { DesktopBridge } from "./services/DesktopBridge.ts";
@@ -459,9 +459,6 @@ if (gotLock) {
         getLastUpdateStatus: () => lastUpdateStatus,
       });
 
-      // Prune stale per-app FFmpeg copies in userData/bin once a valid shared/system/custom copy is active.
-      appRuntime.runFork(BinarySetup.use((setup) => setup.cleanupLegacyFfmpeg).pipe(Effect.ignore));
-
       // Remove leftover per-job temp staging folders from prior crashes or force quits.
       appRuntime.runFork(
         DownloadManager.use((manager) => manager.cleanupStaleStaging).pipe(Effect.ignore),
@@ -473,6 +470,14 @@ if (gotLock) {
             Effect.sync(() => {
               forwardDownloadEvent(event);
             }),
+          ),
+        ),
+      );
+
+      appRuntime.runFork(
+        StartupStatus.use((startup) =>
+          Stream.runForEach(startup.encoderChanges, () =>
+            Effect.sync(() => sendEvent("encodersChanged", undefined)),
           ),
         ),
       );

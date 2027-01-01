@@ -1,6 +1,7 @@
 name: Build/Release Grabbr
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*.*.*"
@@ -30,8 +31,6 @@ jobs:
           - os: ubuntu-24.04-arm
             build-script: build:linux
           - os: macos-26
-            build-script: build:mac
-          - os: macos-26-intel
             build-script: build:mac
           - os: windows-latest
             build-script: build:win
@@ -95,7 +94,7 @@ jobs:
           retention-days: 7
 
   release:
-    name: Create Draft Release
+    name: Verify & Release Assets
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -116,14 +115,20 @@ jobs:
         with:
           path: release-artifacts
 
-      - name: Merge & Verify Update Manifests
+      - name: Verify Update Manifests & Checksums
         env:
           TAG_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
-          EXPECTED_VERSION="${TAG_NAME#v}"
-          bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist --expected-version "${EXPECTED_VERSION}"
+          if [ "${REF_TYPE}" = "tag" ]; then
+            EXPECTED_VERSION="${TAG_NAME#v}"
+            bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist --expected-version "${EXPECTED_VERSION}"
+          else
+            bun .github/scripts/prepare-release-assets.ts release-artifacts release-dist
+          fi
 
       - name: Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
           draft: true

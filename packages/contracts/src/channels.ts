@@ -36,6 +36,7 @@ export const EVENT_NAMES = [
   "updateStatus",
   "binarySetupProgress",
   "binaryUpdateState",
+  "encodersChanged",
   "downloadInit",
   "downloadStart",
   "downloadProgress",

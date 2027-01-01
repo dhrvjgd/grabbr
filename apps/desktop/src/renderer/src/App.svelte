@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BinariesStatus, DownloadOverrides, MediaProbeResult } from "@grabbr/contracts/rpc";
-  import { DEFAULT_MAX_CONCURRENT_DOWNLOADS, MediaTypeEnum } from "@grabbr/shared/preferences";
+  import { MediaTypeEnum } from "@grabbr/shared/preferences";
   import { isPlaylistUrl, isValidUrl, normalizeMediaUrl, parseMediaUrls } from "@grabbr/shared/url";
   import { FilterHorizontalIcon, FlimSlateIcon, MusicNote04Icon } from "@hugeicons/core-free-icons";
   import { HugeiconsIcon } from "@hugeicons/svelte";
@@ -110,6 +110,8 @@
     };
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("dragend", onDragEnd);
+    const flushHistory = () => downloads.flushPendingHistory();
+    window.addEventListener("pagehide", flushHistory);
     const unregisterListeners = registerListeners();
     const rev = getBinaryUpdateStateRevision();
     void rpc.request
@@ -169,6 +171,8 @@
       document.removeEventListener("contextmenu", preventContextMenu);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dragend", onDragEnd);
+      window.removeEventListener("pagehide", flushHistory);
+      flushHistory();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
       unregisterListeners();
@@ -269,10 +273,7 @@
       id,
       url: normalizedUrl,
       title: normalizedUrl,
-      status:
-        downloads.activeCountExcluding(id) >= DEFAULT_MAX_CONCURRENT_DOWNLOADS
-          ? "waiting"
-          : "downloading",
+      status: downloads.initialStatus(id),
       mediaType,
       source: sourceForUrl(normalizedUrl),
       summary,
@@ -292,9 +293,7 @@
     submitting = true;
     try {
       if (!(await ensureOutputDirectory(true))) return;
-      for (const entry of urls) {
-        await startSingleDownload(entry);
-      }
+      await downloads.runBatch(urls, startSingleDownload);
       if (url === input) url = "";
       toast.success(`Queued ${urls.length} downloads`);
     } catch (error) {
